@@ -410,7 +410,7 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         .limit(20 * 1024 * 1024)
         .read_to_vec()
         .ok()?;
-    std::fs::write(&path, bytes).ok()?;
+    crate::library::write_atomic(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(path)
 }
 
@@ -789,7 +789,7 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
             continue;
         }
         let tile = picture.crop_imm(x, y, trickplay.tile_width, trickplay.tile_height).to_rgb8();
-        let _ = tile.save(dir.join(format!("{}.jpg", sheet * per_sheet + slot)));
+        let _ = crate::library::save_jpeg(&tile, &dir.join(format!("{}.jpg", sheet * per_sheet + slot)));
     }
     frame.exists().then_some(frame)
 }
