@@ -19,8 +19,8 @@ use std::{
 use gpui::{AnyElement, ObjectFit, Window, div, hsla, img, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use crate::{
-    home::{FADE_TIME, MOVE_TIME, ease},
     input::Nav,
+    motion::{self, Curve, Highlight, Presence, Tween, ease},
     jellyfin::{self, Details, Episode, Media, Session},
     sound::{self, Sound},
 };
@@ -38,13 +38,11 @@ const GREEN: u32 = 0xa6e3a1;
 /// out of the black. Closing runs the other way. Fading the whole page at
 /// once would show the layers through each other (the home screen's words
 /// through the page, and the edge of the backdrop as a vertical seam).
-const TO_BLACK: Duration = Duration::from_millis(170);
-const FROM_BLACK: Duration = Duration::from_millis(390);
-const OPEN_TIME: Duration = Duration::from_millis(170 + 390);
-/// Closing is quicker: the page goes to black, then the black goes.
-const PAGE_OUT: Duration = Duration::from_millis(190);
-const BLACK_OUT: Duration = Duration::from_millis(190);
-const CLOSE_TIME: Duration = Duration::from_millis(190 + 190);
+/// The black comes and goes quickly; the page itself takes a panel's time.
+const BLACK_IN: Duration = Duration::from_millis(120);
+const BLACK_OUT: Duration = Duration::from_millis(120);
+/// The focused episode's name and overview fade in when it changes.
+const MOVE_INFO: Duration = motion::QUICK;
 
 /// Episode tiles: the picture inside is exactly 16:9, like the home tiles
 /// (6 padding and 4 ring on each side around it).
@@ -93,37 +91,6 @@ enum Button {
     Episodes,
 }
 
-/// A number that glides to a new value instead of jumping.
-#[derive(Clone, Copy)]
-pub(crate) struct Glide {
-    from: f32,
-    to: f32,
-    at: Instant,
-    length: Duration,
-}
-
-impl Glide {
-    pub(crate) fn new(value: f32, length: Duration) -> Glide {
-        Glide { from: value, to: value, at: Instant::now() - length, length }
-    }
-
-    pub(crate) fn now(&self) -> f32 {
-        self.from + (self.to - self.from) * ease(self.at, self.length)
-    }
-
-    pub(crate) fn set(&mut self, to: f32) {
-        if to != self.to {
-            self.from = self.now();
-            self.to = to;
-            self.at = Instant::now();
-        }
-    }
-
-    pub(crate) fn moving(&self) -> bool {
-        self.at.elapsed() < self.length
-    }
-}
-
 static PAGES: AtomicU64 = AtomicU64::new(1);
 
 /// Whether A on this tile opens its page instead of playing it: shows and
@@ -145,6 +112,15 @@ pub struct Detail {
     details: Option<Details>,
     /// When the details arrived, for fading them in.
     arrived_at: Option<Instant>,
+    /// How far the episode row has faded in after it changed (episodes
+    /// arriving, another season chosen), and the season row it replaced
+    /// (its id, scroll and focused episode) fading out underneath.
+    row_shown: Tween,
+    leaving_row: Option<(String, f32, usize, Tween)>,
+    /// The episode whose name and overview are shown above the row, and
+    /// since when, for fading them in when it changes.
+    info_key: Option<String>,
+    info_at: Instant,
     failed: Option<String>,
     /// The chosen season, as an index into `details.seasons`.
     season: usize,
@@ -156,19 +132,22 @@ pub struct Detail {
     episode: usize,
     /// Whether focus in the episode row has been placed for this season yet.
     placed: bool,
-    opened_at: Instant,
-    closing: Option<Instant>,
-    moved_at: Instant,
-    previous: Option<(Row, usize)>,
+    /// The black under the page, and the page coming up out of it.
+    under: Presence,
+    shown: Presence,
+    closing: bool,
+    /// The focus ring, fading from spot to spot.
+    ring: Highlight<(Row, usize)>,
     /// 0 with the buttons focused, 1 with the seasons or episodes focused:
     /// the episodes rise up and the overview steps aside.
-    lift: Glide,
-    tiles_scroll: Glide,
-    tabs_scroll: Glide,
+    lift: Tween,
+    tiles_scroll: Tween,
+    tabs_scroll: Tween,
 }
 
 impl Detail {
     pub fn open(session: Session, opened: Media, send: impl Fn(Update) + Send + Sync + 'static) -> Detail {
+        let now = Instant::now();
         let page = Detail {
             page: PAGES.fetch_add(1, Ordering::Relaxed),
             session,
@@ -176,6 +155,10 @@ impl Detail {
             opened,
             details: None,
             arrived_at: None,
+            row_shown: Tween::new(1., motion::ENTER),
+            leaving_row: None,
+            info_key: None,
+            info_at: now,
             failed: None,
             season: 0,
             episodes: HashMap::new(),
@@ -183,13 +166,14 @@ impl Detail {
             button: 0,
             episode: 0,
             placed: false,
-            opened_at: Instant::now(),
-            closing: None,
-            moved_at: Instant::now(),
-            previous: None,
-            lift: Glide::new(0., FADE_TIME),
-            tiles_scroll: Glide::new(0., FADE_TIME),
-            tabs_scroll: Glide::new(0., FADE_TIME),
+            under: Presence::entering_at(BLACK_IN, BLACK_OUT, now),
+            // Up out of the black once the black is solid.
+            shown: Presence::entering_at(motion::ENTER, motion::LEAVE, now + BLACK_IN),
+            closing: false,
+            ring: Highlight::at((Row::Buttons, 0), motion::QUICK),
+            lift: Tween::new(0., motion::SLIDE),
+            tiles_scroll: Tween::new(0., motion::SLIDE),
+            tabs_scroll: Tween::new(0., motion::SLIDE),
         };
         page.load_details(Duration::ZERO);
         page
@@ -197,29 +181,32 @@ impl Detail {
 
     /// False once B has been pressed and the page is fading away.
     pub fn is_open(&self) -> bool {
-        self.closing.is_none()
+        !self.closing
     }
 
     /// True once the page has finished fading away after B. Until then it
     /// still covers the screen and takes the presses, so a quick B then A
     /// cannot reach the shelf underneath.
     pub fn is_gone(&self) -> bool {
-        self.closing.is_some_and(|at| at.elapsed() >= CLOSE_TIME)
+        self.closing && self.under.gone_at(Instant::now())
+    }
+
+    /// Starts closing: the page goes back into the black from wherever it
+    /// has got to, then the black goes. B halfway through opening turns
+    /// it around.
+    fn close(&mut self, now: Instant) {
+        self.closing = true;
+        let page_gone = self.shown.hide_at(now);
+        // While the black is still coming, the page has not started: the
+        // black turns around at once.
+        let black_from = if self.under.moving_at(now) { now } else { page_gone };
+        self.under.hide_at(black_from);
     }
 
     /// How opaque the black under the page is, and how opaque the black laid
     /// over the page is: (1, 0) while the page is fully shown.
-    fn blacks(&self) -> (f32, f32) {
-        // Eased progress through one step, starting `after` into the transition.
-        let step = |since: Instant, after: Duration, length: Duration| -> f32 {
-            let t = since.elapsed().saturating_sub(after).as_secs_f32() / length.as_secs_f32();
-            let t = t.min(1.);
-            1. - (1. - t).powi(3)
-        };
-        match self.closing {
-            Some(at) => (1. - step(at, PAGE_OUT, BLACK_OUT), step(at, Duration::ZERO, PAGE_OUT)),
-            None => (step(self.opened_at, Duration::ZERO, TO_BLACK), 1. - step(self.opened_at, TO_BLACK, FROM_BLACK)),
-        }
+    fn blacks(&self, now: Instant) -> (f32, f32) {
+        (self.under.value_at(now), 1. - self.shown.value_at(now))
     }
 
     /// Reads everything again, after something was watched from the page.
@@ -319,7 +306,12 @@ impl Detail {
                     }
                 }
                 let current = self.season_id().as_deref() == Some(season.as_str());
+                let fresh = !self.episodes.contains_key(&season);
                 self.episodes.insert(season, list);
+                if current && fresh {
+                    self.row_shown.jump(0.);
+                    self.row_shown.set(1.);
+                }
                 if current {
                     if !self.placed {
                         self.episode = self.start_episode();
@@ -399,7 +391,7 @@ impl Detail {
     }
 
     pub fn nav(&mut self, nav: Nav) -> Action {
-        if self.closing.is_some() {
+        if self.closing {
             return Action::None;
         }
         let rows = self.rows();
@@ -477,13 +469,16 @@ impl Detail {
             }
             Nav::Back => {
                 sound::play(Sound::Back);
-                self.closing = Some(Instant::now());
+                self.close(Instant::now());
                 return Action::None;
             }
             _ => {}
         }
 
         if self.season != season_before {
+            let now = Instant::now();
+            let old = self.details.as_ref().and_then(|details| details.seasons.get(season_before)).map(|season| season.id.clone());
+            let (old_scroll, old_episode) = (self.tiles_scroll.value_at(now), self.episode);
             self.placed = false;
             self.episode = 0;
             if self.current_episodes().is_empty() {
@@ -494,17 +489,36 @@ impl Detail {
                 self.episode = self.start_episode();
                 self.placed = true;
             }
-            // Snap the new season's row into place rather than sliding
-            // across from where the old season was.
-            self.tiles_scroll = Glide::new(self.tiles_offset(), FADE_TIME);
+            // The new season's row fades in in place over the old one fading
+            // out, rather than sliding across from where the old one was.
+            // Going back to the season still fading out turns it around.
+            self.tiles_scroll.jump(self.tiles_offset());
+            let showing = self.row_shown.value_at(now);
+            let back = self
+                .leaving_row
+                .take()
+                .filter(|(id, _, _, shown)| Some(id) == self.season_id().as_ref() && shown.moving_at(now));
+            let from = match back {
+                Some((_, scroll, episode, shown)) if !self.current_episodes().is_empty() => {
+                    self.episode = episode.min(self.current_episodes().len() - 1);
+                    self.placed = true;
+                    self.tiles_scroll.jump(scroll);
+                    self.tiles_scroll.set_at(self.tiles_offset(), now);
+                    shown.value_at(now)
+                }
+                _ => 0.,
+            };
+            self.leaving_row = old.map(|id| {
+                let mut shown = Tween::new(showing, motion::LEAVE);
+                shown.glide_at(0., now, motion::LEAVE.mul_f32(showing), Curve::EASE_IN);
+                (id, old_scroll, old_episode, shown)
+            });
+            self.row_shown = Tween::new(from, motion::ENTER);
+            self.row_shown.glide_at(1., now, motion::ENTER.mul_f32(1. - from), Curve::EASE_OUT);
         }
         let after = (self.row, self.index());
-        if after != before {
-            if nav != Nav::Back {
-                sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
-            }
-            self.previous = Some(before);
-            self.moved_at = Instant::now();
+        if after != before && nav != Nav::Back {
+            sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
         }
         self.lift.set(if self.row == Row::Buttons { 0. } else { 1. });
         self.tiles_scroll.set(self.tiles_offset());
@@ -529,14 +543,7 @@ impl Detail {
     /// How focused one spot is, 0 to 1: the new one rings in while the old
     /// one fades out.
     fn focus(&self, row: Row, index: usize) -> f32 {
-        let moved = ease(self.moved_at, MOVE_TIME);
-        if self.row == row && self.index() == index {
-            if self.previous.is_some() { moved } else { 1. }
-        } else if self.previous == Some((row, index)) {
-            1. - moved
-        } else {
-            0.
-        }
+        self.ring.now((row, index))
     }
 
     /// The page, or `None` once it has faded away after B.
@@ -544,22 +551,33 @@ impl Detail {
         if self.is_gone() {
             return None;
         }
-        let (under, over) = self.blacks();
+        let now = Instant::now();
+        // Focus that moved without a press (the episode placed once the
+        // episodes arrive) fades there too.
+        if !self.closing {
+            self.ring.focus_at((self.row, self.index()), now);
+        }
+        let (under, over) = self.blacks(now);
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
-        let transition = match self.closing {
-            Some(at) => at.elapsed() < CLOSE_TIME,
-            None => self.opened_at.elapsed() < OPEN_TIME,
-        };
+        let transition = self.under.moving_at(now) || self.shown.moving_at(now);
+        let info_key = self.current_episodes().get(self.episode).map(|episode| episode.media.id.clone());
+        if info_key != self.info_key {
+            self.info_key = info_key;
+            self.info_at = now;
+        }
         // Until the black under it is solid, only the black is drawn.
         if under < 1. {
             window.request_animation_frame();
             return Some(div().absolute().top_0().left_0().size_full().bg(black.opacity(under)).into_any_element());
         }
-        let arrived = self.arrived_at.map_or(1., |at| ease(at, FADE_TIME));
+        let arrived = self.arrived_at.map_or(1., |at| ease(at, motion::ENTER));
         let animating = transition
             || arrived < 1.
-            || self.moved_at.elapsed() < MOVE_TIME
+            || self.row_shown.moving()
+            || self.info_at.elapsed() < MOVE_INFO
+            || self.leaving_row.as_ref().is_some_and(|(_, _, _, shown)| shown.moving())
+            || self.ring.moving_at(now)
             || self.lift.moving()
             || self.tiles_scroll.moving()
             || self.tabs_scroll.moving();
@@ -580,9 +598,16 @@ impl Detail {
             .top(u(-16. + dy * 0.5))
             .w(u(1560.))
             .h(u(1112.))
-            .children(backdrop.map(|path| {
-                img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(0.9 - 0.4 * lift)
+            // The page's own picture fades in over the tile's, and one layer
+            // of black over both dims them.
+            .children(self.opened.hero.clone().filter(|hero| arrived < 1. && backdrop.as_ref() != Some(hero)).map(|path| {
+                img(path).absolute().size_full().object_fit(ObjectFit::Cover)
             }))
+            .children(backdrop.map(|path| {
+                let fade = if self.opened.hero.as_ref() == Some(&path) { 1. } else { arrived };
+                img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(fade)
+            }))
+            .child(div().absolute().size_full().bg(black.opacity(0.1 + 0.4 * lift)))
             .child(div().absolute().top_0().left_0().w(u(1100.)).h_full().bg(linear_gradient(
                 90.,
                 linear_color_stop(black, 0.),
@@ -805,7 +830,7 @@ impl Detail {
             .w(u(1760.))
             .h(u(60.))
             .overflow_hidden()
-            .opacity(if seasons.len() > 1 { 1. } else { 0.8 })
+            .opacity(if seasons.len() > 1 { 1. } else { 0.8 } * self.arrived_at.map_or(0., |at| ease(at, motion::ENTER)))
             .child(tabs);
 
         let list = self.current_episodes();
@@ -828,7 +853,7 @@ impl Detail {
                 .flex()
                 .flex_col()
                 .gap(u(6.))
-                .opacity(lift)
+                .opacity(lift * ease(self.info_at, MOVE_INFO))
                 .child(
                     div()
                         .flex()
@@ -851,25 +876,41 @@ impl Detail {
         });
 
         let in_row = self.row == Row::Episodes;
-        let scroll = self.tiles_scroll.now();
-        // Only the tiles that can be on screen are drawn.
-        let start = ((scroll / TILE_STEP).floor().max(0.) as usize).saturating_sub(1);
-        let tiles = div().absolute().top_0().left(u(start as f32 * TILE_STEP - scroll)).flex().gap(u(TILE_GAP)).children(
-            list.iter().enumerate().skip(start).take(7).map(|(index, episode)| {
-                let focus = self.focus(Row::Episodes, index);
-                // A tile scrolling off the left fades instead of hanging
-                // in the margin.
-                let edge = ((index as f32 * TILE_STEP - scroll) / (TILE_STEP * 0.5) + 1.).clamp(0., 1.);
-                self.tile(episode, focus, in_row, edge, k)
-            }),
-        );
+        // A row of tiles scrolled to `scroll`; `current` is the season
+        // chosen, the other one fading out after a season change.
+        let strip = |list: &[Episode], scroll: f32, current: bool| {
+            // Only the tiles that can be on screen are drawn.
+            let start = ((scroll / TILE_STEP).floor().max(0.) as usize).saturating_sub(1);
+            div().absolute().top_0().left(u(start as f32 * TILE_STEP - scroll)).flex().gap(u(TILE_GAP)).children(
+                list.iter().enumerate().skip(start).take(7).map(|(index, episode)| {
+                    let focus = if current { self.focus(Row::Episodes, index) } else { 0. };
+                    // A tile scrolling off the left fades instead of hanging
+                    // in the margin.
+                    let edge = ((index as f32 * TILE_STEP - scroll) / (TILE_STEP * 0.5) + 1.).clamp(0., 1.);
+                    self.tile(episode, focus, in_row && current, edge, k)
+                }),
+            )
+        };
+        let tiles = strip(list, self.tiles_scroll.now(), true);
+        let old_row = self.leaving_row.as_ref().and_then(|(id, scroll, _, shown)| {
+            let shown = shown.now();
+            let list = self.episodes.get(id).filter(|_| shown > 0.)?;
+            Some(div().absolute().top_0().left_0().size_full().opacity(shown).child(strip(list, *scroll, false)))
+        });
         let row: AnyElement = if list.is_empty() {
             let note = if self.failed.is_some() { "Could not read the episodes" } else { "Loading episodes" };
             div().absolute().top(u(20.)).left(u(8.)).text_size(u(28.)).text_color(rgb(OVERLAY)).child(note).into_any_element()
         } else {
             tiles.into_any_element()
         };
-        let row = div().absolute().top(u(tiles_top)).left_0().w(u(1880.)).h(u(STILL_H + 20. + 80.)).child(row);
+        let row = div()
+            .absolute()
+            .top(u(tiles_top))
+            .left_0()
+            .w(u(1880.))
+            .h(u(STILL_H + 20. + 80.))
+            .children(old_row)
+            .child(div().absolute().top_0().left_0().size_full().opacity(self.row_shown.now()).child(row));
 
         div()
             .absolute()

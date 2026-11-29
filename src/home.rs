@@ -36,6 +36,7 @@ use crate::{
     jellyfin::{self, MediaShelf, PlayerEvent, Session},
     player::{self, PlayerView},
     library::{self, Item, Shelf},
+    motion::{self, Presence, Tween, ease, mix},
     sound::{self, Sound},
     update::{self, State, Status},
     windows::{self, Snapshot},
@@ -54,24 +55,17 @@ const DRIFT_PERIOD: f32 = 420.0;
 /// How far the drift moves, at 1080p. Scales with the screen.
 const DRIFT_REACH: f32 = 14.0;
 
-/// How long focus moves and background crossfades take.
-pub(crate) const MOVE_TIME: Duration = Duration::from_millis(200);
-pub(crate) const FADE_TIME: Duration = Duration::from_millis(420);
-
-/// Eased progress (0 to 1) of something that started at `since`.
-pub(crate) fn ease(since: Instant, length: Duration) -> f32 {
-    let t = (since.elapsed().as_secs_f32() / length.as_secs_f32()).min(1.);
-    1. - (1. - t).powi(3)
-}
+/// How long focus moves take, and pages and larger changes (motion.rs).
+pub(crate) const MOVE_TIME: Duration = motion::QUICK;
+pub(crate) const FADE_TIME: Duration = motion::ENTER;
 
 /// How many shelf names the list on the left shows at once, and the
 /// height of each one's row. More than that scroll.
 const NAMES_SHOWN: usize = 7;
 const NAME_ROW: f32 = 64.;
 
-/// How long a notice stays up, and how long it takes to slide in or out.
+/// How long a notice stays up before it slides away.
 const NOTICE_TIME: Duration = Duration::from_secs(7);
-const NOTICE_SLIDE: Duration = Duration::from_millis(380);
 /// A ready update restarts the home screen only after this long without input.
 const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
 /// After handing the screen to an app, the pads are left to it for this long
@@ -96,7 +90,15 @@ struct Notice {
     /// Small offset from the usual spot, different for each notice, so no
     /// two notices light exactly the same pixels.
     nudge: (f32, f32),
-    shown: Instant,
+    since: Instant,
+    shown: Presence,
+}
+
+/// The Quick Connect code as drawn: kept while it fades away.
+struct ConnectShown {
+    code: String,
+    link: Option<String>,
+    shown: Presence,
 }
 
 pub struct Home {
@@ -140,6 +142,7 @@ pub struct Home {
     /// with the page a phone opens to approve it.
     connect_code: Option<String>,
     connect_link: Option<String>,
+    connect_shown: Option<ConnectShown>,
     events: UnboundedSender<Event>,
     /// When focus last moved and where it was before, for the title's rise
     /// and the shelf change.
@@ -163,13 +166,17 @@ pub struct Home {
     playback: Option<u64>,
     /// The number of the newest short-list read applied.
     shelves_asked: u64,
-    /// The search page, while it is open (search.rs).
+    /// The search page, while it is open (search.rs), and after it is
+    /// closed while it fades away.
     search: Option<search::Search>,
+    search_leaving: Option<search::Search>,
+    /// How dim the screen is for being idle; waking brightens it quickly.
+    dim: Tween,
     /// A show's or movie's details page, drawn over the shelves. The shelves
     /// keep their focus underneath for when it closes.
     detail: Option<Detail>,
     /// How far the list of shelf names is scrolled, in 1080p units.
-    names_scroll: detail::Glide,
+    names_scroll: Tween,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -343,7 +350,7 @@ impl Home {
                     this.restart_pending
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
-                        && this.notice.as_ref().is_none_or(|notice| notice.shown.elapsed() >= Duration::from_secs(3))
+                        && this.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3))
                 });
                 match quit {
                     // The session starts the new version straight away.
@@ -383,6 +390,7 @@ impl Home {
             jellyfin: None,
             connect_code: None,
             connect_link: None,
+            connect_shown: None,
             events,
             moved_at: Instant::now(),
             previous: None,
@@ -397,8 +405,10 @@ impl Home {
             playback: None,
             shelves_asked: 0,
             search: None,
+            search_leaving: None,
+            dim: Tween::new(0., MOVE_TIME),
             detail: None,
-            names_scroll: detail::Glide::new(0., MOVE_TIME),
+            names_scroll: Tween::new(0., MOVE_TIME),
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
@@ -694,12 +704,7 @@ impl Home {
             Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
-                        view.position = position;
-                        view.duration = duration;
-                        if view.paused != paused {
-                            view.show();
-                        }
-                        view.paused = paused;
+                        view.report(position, duration, paused);
                         cx.notify();
                     });
                 }
@@ -838,7 +843,7 @@ impl Home {
             let demo = view.demo.is_some();
             let seek = |view: &mut PlayerView, to: f64| {
                 jellyfin::player_command(json!(["seek", to, "absolute"]));
-                view.position = to;
+                view.seeked(to);
             };
 
             // The tracks panel takes every press while it is open.
@@ -871,7 +876,7 @@ impl Home {
                     Nav::Select if view.next_up() => {
                         play_next = view.close_next(true);
                         if demo && play_next.take().is_some() {
-                            view.note = Some(("The next episode would start now".into(), Instant::now()));
+                            view.say("The next episode would start now");
                             view.show();
                         }
                         return sound::play(Sound::Select);
@@ -924,7 +929,7 @@ impl Home {
                     if view.tracks.is_empty() {
                         // mpv has not said what the file holds yet.
                         jellyfin::player_command(json!(["cycle", "sub"]));
-                        view.note = Some(("Subtitles changed".into(), Instant::now()));
+                        view.say("Subtitles changed");
                     } else {
                         view.open_tracks();
                         sound::play(Sound::Select);
@@ -963,7 +968,7 @@ impl Home {
             view.tick();
             let due = view.next_due()?;
             if view.demo.is_some() {
-                view.note = Some(("The next episode would start now".into(), Instant::now()));
+                view.say("The next episode would start now");
                 view.show();
                 cx.notify();
                 return None;
@@ -1066,7 +1071,7 @@ impl Home {
                     && view.scrubbed_at.elapsed() >= player::SCRUB_SETTLE
                 {
                     jellyfin::player_command(serde_json::json!(["seek", at, "absolute"]));
-                    view.position = at;
+                    view.seeked(at);
                     view.scrub = None;
                     cx.notify();
                 }
@@ -1074,8 +1079,35 @@ impl Home {
         }
     }
 
-    fn connect_view(&self, k: f32) -> Option<gpui::AnyElement> {
-        let code = self.connect_code.as_ref()?;
+    fn connect_view(&mut self, window: &mut Window, k: f32) -> Option<gpui::AnyElement> {
+        // The code comes up over the shelves, and fades away once approved
+        // or put away.
+        let now = Instant::now();
+        match (&self.connect_code, &mut self.connect_shown) {
+            (Some(code), Some(drawn)) => {
+                drawn.code = code.clone();
+                drawn.link = self.connect_link.clone();
+                drawn.shown.show_at(now);
+            }
+            (Some(code), None) => {
+                let shown = Presence::entering_at(motion::ENTER, motion::LEAVE, now);
+                self.connect_shown = Some(ConnectShown { code: code.clone(), link: self.connect_link.clone(), shown });
+            }
+            (None, Some(drawn)) => {
+                drawn.shown.hide_at(now);
+                if drawn.shown.gone_at(now) {
+                    self.connect_shown = None;
+                }
+            }
+            (None, None) => {}
+        }
+        let drawn = self.connect_shown.as_ref()?;
+        let shown = drawn.shown.value_at(now);
+        if drawn.shown.moving_at(now) {
+            window.request_animation_frame();
+        }
+        let code = &drawn.code;
+        let link = &drawn.link;
         let u = |x: f32| px(x * k);
         let spaced: String = code.chars().flat_map(|c| [c, ' ']).collect();
         Some(
@@ -1088,8 +1120,11 @@ impl Home {
                 .items_center()
                 .justify_center()
                 .bg(hsla(0., 0., 0., 0.75))
+                .opacity(shown)
                 .child(
                     div()
+                        .relative()
+                        .top(u(24. * (1. - shown)))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1105,7 +1140,7 @@ impl Home {
                                 .flex()
                                 .items_center()
                                 .gap(u(56.))
-                                .children(self.connect_link.as_deref().and_then(|link| qr_view(link, 300., k)))
+                                .children(link.as_deref().and_then(|link| qr_view(link, 300., k)))
                                 .child(
                                     div()
                                         .flex()
@@ -1120,7 +1155,7 @@ impl Home {
                                                 .text_color(rgb(SUBTEXT))
                                                 .child("Or in any Jellyfin app: your profile, then Quick Connect."),
                                         )
-                                        .children(self.connect_link.clone().map(|link| {
+                                        .children(link.clone().map(|link| {
                                             div().text_size(u(20.)).text_color(rgb(OVERLAY)).child(link)
                                         })),
                                 ),
@@ -1133,19 +1168,22 @@ impl Home {
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         sound::play(if color == RED { Sound::Error } else { Sound::Notice });
-        // A notice that is already up changes in place instead of sliding in again.
-        let (nudge, shown) = match &self.notice {
-            Some(old) if old.shown.elapsed() < NOTICE_TIME - NOTICE_SLIDE => {
-                (old.nudge, Instant::now() - NOTICE_SLIDE)
+        // A notice that is still on screen changes in place instead of
+        // sliding in again; one on its way out comes back from where it is.
+        let now = Instant::now();
+        let (nudge, shown) = match self.notice.take() {
+            Some(mut old) if !old.shown.gone_at(now) => {
+                old.shown.show_at(now);
+                (old.nudge, old.shown)
             }
             _ => {
                 self.notices_shown += 1;
                 // Spread over a few spots without anything random.
                 let n = self.notices_shown as f32;
-                (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Instant::now())
+                (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Presence::entering_at(motion::ENTER, motion::LEAVE, now))
             }
         };
-        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, shown });
+        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, shown });
     }
 
     fn on_update(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -1226,11 +1264,15 @@ impl Home {
         let running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
         let shelf = &mut self.shelves[0];
         let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
+        let before = shelf.items.iter().take_while(|item| item.is_running_game).count();
         shelf.items.retain(|item| !item.is_running_game);
+        let after = running.len();
         for (index, mut game) in running.into_iter().enumerate() {
             game.is_running_game = true;
             shelf.items.insert(index, game);
         }
+        // The other tiles slide over for them rather than jumping.
+        self.ribbon.shift(0, before, after as isize - before as isize, Instant::now());
         // Keep the focus on the same tile when tiles appear or disappear.
         self.item[0] = focused_title
             .and_then(|title| shelf.items.iter().position(|item| item.title == title))
@@ -1387,17 +1429,19 @@ impl Home {
 
 impl Home {
     fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
-        let notice = self.notice.as_ref()?;
-        let age = notice.shown.elapsed();
-        if age >= NOTICE_TIME {
+        let now = Instant::now();
+        let notice = self.notice.as_mut()?;
+        if notice.since.elapsed() >= NOTICE_TIME {
+            notice.shown.hide_at(now);
+        }
+        if notice.shown.gone_at(now) {
             self.notice = None;
             return None;
         }
-        // 0 while hidden, 1 while fully shown, eased in between.
-        let left = NOTICE_TIME - age;
-        let t = (age.min(left).as_secs_f32() / NOTICE_SLIDE.as_secs_f32()).min(1.);
-        let shown = 1. - (1. - t).powi(3);
-        if t < 1. {
+        // 0 while hidden, 1 while fully shown: eases out on the way in, in
+        // on the way out.
+        let shown = notice.shown.value_at(now);
+        if notice.shown.moving_at(now) {
             window.request_animation_frame();
         }
         let u = |x: f32| px(x * k);
@@ -1451,14 +1495,18 @@ impl Render for Home {
             self.detail = None;
         }
 
-        // The search page covers the whole screen.
-        if let Some(page) = self.search_view(window, k, dx, dy) {
-            return self.root(cx).child(page).children(detail).children(notice);
-        }
+        // The search page covers the whole screen once it is fully up; on
+        // its way in or out it is drawn on black over the shelves.
+        let search = match self.search_view(window, k, dx, dy) {
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(notice),
+            Some((page, shown)) => {
+                Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
+            }
+            None => None,
+        };
+        let connect = self.connect_view(window, k);
 
         let moved = ease(self.moved_at, MOVE_TIME);
-        let shelf_changed = self.previous.is_some_and(|(shelf, _)| shelf != self.shelf);
-        let previous_shelf = self.previous.map(|(shelf, _)| shelf).filter(|_| shelf_changed && moved < 1.);
 
         // Idle care (idle.rs): a slow pan after a while, then dimming and
         // other pictures. The first frame after input puts it all back.
@@ -1502,17 +1550,27 @@ impl Render for Home {
         let fade = if self.idle_picture.is_some() { idle::TURN_FADE } else { backdrop::FADE };
         let waiting = self.backdrop.settle(backdrop::SETTLE, fade);
 
-        self.ribbon.follow(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len());
+        let now = Instant::now();
+        self.ribbon.follow(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len(), now);
+        // A new shelf comes in from the side it was moved to, and the one
+        // left goes out the other way (ribbon.rs).
+        let place = self.ribbon.place(now);
+        let leaving = self.ribbon.leaving(now);
         // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
         // focused one in the middle.
         let shown = NAMES_SHOWN.min(self.shelves.len());
         let first = self.shelf.saturating_sub(NAMES_SHOWN / 2).min(self.shelves.len() - shown);
         self.names_scroll.set(first as f32 * NAME_ROW);
-        let dim = dimmed_for.map_or(0., idle::dimmed);
+        match dimmed_for {
+            Some(dimmed_for) => self.dim.jump(idle::dimmed(dimmed_for)),
+            None => self.dim.set(0.),
+        }
+        let dim = self.dim.now();
         if moved < 1.
+            || self.dim.moving()
             || waiting
             || self.backdrop.moving()
-            || self.ribbon.moving()
+            || self.ribbon.moving(now)
             || self.names_scroll.moving()
             || dimmed_for.is_some_and(idle::dimming)
             || (!panning && self.woke_at.elapsed() < FADE_TIME)
@@ -1562,11 +1620,9 @@ impl Render for Home {
         let names_h = shown as f32 * NAME_ROW;
         let shelf_names = div().relative().w(u(900.)).h(u(names_h)).overflow_hidden().children(self.shelves.iter().enumerate().map(|(index, other)| {
             let on = if index == self.shelf {
-                if previous_shelf.is_some() { moved } else { 1. }
-            } else if previous_shelf == Some(index) {
-                1. - moved
+                place.opacity
             } else {
-                0.
+                leaving.iter().find(|(left, _, _)| *left == index).map_or(0., |(_, _, place)| place.opacity)
             };
             let top = index as f32 * NAME_ROW - scroll;
             let outside = (-top).max(top - (names_h - NAME_ROW)).max(0.);
@@ -1596,7 +1652,7 @@ impl Render for Home {
         self.root(cx)
             .child(art)
             .child(readable)
-            .children(self.connect_view(k))
+            .children(connect)
             .child(
                 div()
                     .absolute()
@@ -1635,18 +1691,33 @@ impl Render for Home {
                                             }),
                                     ),
                             )
-                            // A new shelf's tiles slide up into place.
+                            // A new shelf's tiles slide into place as the
+                            // old one's slide away.
                             .child(
                                 div()
                                     .relative()
-                                    .top(u(if shelf_changed { (1. - moved) * 44. } else { 0. }))
-                                    .opacity(if shelf_changed { 0.3 + 0.7 * moved } else { 1. })
-                                    .child(self.ribbon_view(k)),
+                                    // Under the new row, so it never covers it.
+                                    .children(leaving.iter().map(|(shelf, row, place)| {
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top(u(place.top))
+                                            .opacity(place.opacity)
+                                            .child(self.row_view(*shelf, row, k))
+                                    }))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .top(u(place.top))
+                                            .opacity(place.opacity)
+                                            .child(self.ribbon_view(k)),
+                                    ),
                             ),
                     ),
             )
             // Dimmed for being idle: black over everything but the notices.
             .children((dim > 0.).then(|| div().absolute().top_0().left_0().size_full().bg(black.opacity((1. - idle::DIM_TO) * dim))))
+            .children(search)
             // The details page covers the shelves; notices stay on top of both.
             .children(detail)
             .children(notice)
@@ -1710,14 +1781,6 @@ fn player_window_options() -> WindowOptions {
         }),
         ..Default::default()
     }
-}
-
-/// Colour `a` turning into `b` as `t` goes from 0 to 1.
-fn mix(a: u32, b: u32, t: f32) -> gpui::Hsla {
-    let (a, b): (gpui::Rgba, gpui::Rgba) = (rgb(a), rgb(b));
-    let t = t.clamp(0., 1.);
-    let lerp = |x: f32, y: f32| x + (y - x) * t;
-    gpui::Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: 1. }.into()
 }
 
 /// Local wall-clock time as `7:42`.

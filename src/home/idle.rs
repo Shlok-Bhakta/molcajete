@@ -17,7 +17,7 @@ use super::{Home, backdrop::Pan};
 
 /// The screen's brightness once dimmed.
 pub(super) const DIM_TO: f32 = 0.55;
-/// How long dimming takes; waking is instant.
+/// How long dimming takes; waking brightens the screen in a moment.
 const DIM_FADE: Duration = Duration::from_secs(3);
 /// How long the picture takes to turn over while dimmed.
 pub(super) const TURN_FADE: Duration = Duration::from_secs(4);

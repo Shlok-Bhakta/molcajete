@@ -9,6 +9,7 @@ mod input;
 mod jellyfin;
 mod keyboard;
 mod library;
+mod motion;
 mod player;
 mod sound;
 mod steam;

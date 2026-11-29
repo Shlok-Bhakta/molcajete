@@ -10,14 +10,14 @@ use std::{
 
 use gpui::{AnyElement, ObjectFit, div, img, prelude::*, px};
 
-use crate::detail::Glide;
+use crate::motion::{self, Tween};
 
 /// How long focus must rest on a tile before its picture comes up, so moving
 /// along a shelf (or holding the stick) does not flash every picture past.
 pub(super) const SETTLE: Duration = Duration::from_millis(250);
 
 /// How long one picture takes to fade into the next.
-pub(super) const FADE: Duration = Duration::from_millis(600);
+pub(super) const FADE: Duration = motion::CROSSFADE;
 
 /// The home screen's picture is never shown brighter than this.
 const BRIGHTNESS: f32 = 0.85;
@@ -79,7 +79,7 @@ fn mean_light(path: &PathBuf) -> Option<f32> {
 /// One picture and how strongly it shows.
 struct Layer {
     picture: PathBuf,
-    shown: Glide,
+    shown: Tween,
 }
 
 /// The pictures on screen, bottom first: the current one on top, the ones
@@ -149,7 +149,7 @@ impl Backdrop {
         // Everything on screen fades out from wherever it is.
         for layer in &mut self.layers {
             let now = layer.shown.now();
-            layer.shown = Glide::new(now, fade);
+            layer.shown = Tween::new(now, fade);
             layer.shown.set(0.);
         }
         if let Some(picture) = &picture {
@@ -159,7 +159,7 @@ impl Backdrop {
                 Some(index) => self.layers.remove(index).shown.now(),
                 None => 0.,
             };
-            let mut shown = Glide::new(from, fade);
+            let mut shown = Tween::new(from, fade);
             shown.set(1.);
             self.layers.push(Layer { picture: picture.clone(), shown });
         }
