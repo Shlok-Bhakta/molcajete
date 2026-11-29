@@ -129,11 +129,8 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
             .map(|game| {
                 let mut item = game_item(game, game.download_line().unwrap_or_default());
                 // Steam's downloads page is where a download is paused,
-                // started or put first. Started like the Steam tile, so a
-                // stopped Steam opens in Big Picture.
-                item.command = "if pgrep -x steam > /dev/null; then steam steam://open/downloads; \
-                                else steam -gamepadui steam://open/downloads; fi"
-                    .into();
+                // started or put first.
+                item.command = steam_command("steam://open/downloads");
                 item.window = None;
                 item
             })
@@ -162,9 +159,7 @@ fn apps() -> Vec<Item> {
         app(
             "Steam",
             "Games, store and friends, in Big Picture",
-            // A running Steam takes the link; a stopped one has to be started
-            // straight into Big Picture, or it opens its desktop window.
-            "if pgrep -x steam > /dev/null; then steam steam://open/bigpicture; else steam -gamepadui; fi",
+            &steam_command("steam://open/bigpicture"),
             Match::titled("steamwebhelper", "Steam Big Picture Mode"),
             "steam",
             0x171a21,
@@ -193,6 +188,25 @@ fn apps() -> Vec<Item> {
     ]
 }
 
+/// A shell command that opens a `steam://` link in Big Picture.
+///
+/// Steam started at login (`-silent`) or by a link runs in its desktop mode,
+/// and a game started from there gets the desktop overlay on the home button:
+/// small, and made for a mouse. So a stopped Steam is started straight into
+/// Big Picture with the link, and a running one is switched to Big Picture
+/// before the link is passed on.
+fn steam_command(url: &str) -> String {
+    let big_picture = "wlrctl toplevel find app_id:steamwebhelper 'title:Steam Big Picture Mode'";
+    format!(
+        "if ! pgrep -x steam > /dev/null; then exec steam -gamepadui {url}; fi; \
+         if ! {big_picture}; then \
+           steam steam://open/bigpicture; \
+           for i in $(seq 60); do {big_picture} && break; sleep 0.5; done; \
+         fi; \
+         exec steam {url}"
+    )
+}
+
 /// A tile for a Steam game, started through Steam. Its pictures are
 /// Steam's own (see `game_tile`), and the big hero picture goes behind the
 /// screen.
@@ -208,7 +222,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
                 .and_then(|path| tile_picture(&path))
         }),
         hero: steam::art(id, "library_hero.jpg"),
-        command: format!("steam steam://rungameid/{id}"),
+        command: steam_command(&format!("steam://rungameid/{id}")),
         window: Some(Match::app(&format!("steam_app_{id}"))),
         is_running_game: false,
         brand: None,
