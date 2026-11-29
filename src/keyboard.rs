@@ -237,8 +237,9 @@ pub struct KeyboardView {
     /// Sits at the top of the screen instead of the bottom, for text boxes
     /// that the keyboard would cover.
     pub at_top: bool,
-    /// The focus ring glides from this key since `moved_at`.
-    ring_from: usize,
+    /// The focus ring glides from here (x, y, width, height) since
+    /// `moved_at`.
+    ring_from: [f32; 4],
     moved_at: Option<Instant>,
     /// The key last pressed, and when: it lights up for a moment.
     flash: Option<(usize, Instant)>,
@@ -258,8 +259,15 @@ impl KeyboardView {
             }
         })
         .detach();
-        let ring_from = board.focused();
+        let ring_from = rect(&SLOTS[board.focused()]);
         KeyboardView { board, opened: Instant::now(), at_top: false, ring_from, moved_at: None, flash: None, layer_at: None }
+    }
+
+    /// Where the focus ring is drawn now, on its way to key `to`.
+    fn ring(&self, to: usize) -> [f32; 4] {
+        let (from, to) = (self.ring_from, rect(&SLOTS[to]));
+        let glide = ease_out(self.moved_at, RING_TIME);
+        std::array::from_fn(|i| from[i] + (to[i] - from[i]) * glide)
     }
 
     /// A controller press: moves focus or changes layer here, and returns
@@ -270,7 +278,9 @@ impl KeyboardView {
         let now = Instant::now();
         match action {
             Action::Moved => {
-                self.ring_from = before;
+                // From wherever the ring is now, so quick presses and
+                // repeats glide on instead of snapping back a key.
+                self.ring_from = self.ring(before);
                 self.moved_at = Some(now);
             }
             Action::Layer => self.layer_at = Some(now),
@@ -315,6 +325,7 @@ impl Render for KeyboardView {
         let dy = (phase * 0.7).cos() * 3.;
         // Slides in from its edge when it opens.
         let arrived = ease_out(Some(self.opened), SLIDE_TIME);
+        let ring = self.ring(self.board.focused());
         let glide = ease_out(self.moved_at, RING_TIME);
         let layer_in = ease_out(self.layer_at, LAYER_TIME);
         let flash = self.flash.map(|(slot, at)| (slot, 1. - ease_out(Some(at), FLASH_TIME)));
@@ -367,20 +378,9 @@ impl Render for KeyboardView {
                 .when(matches!(slot.cap, Cap::Char(_)), |key| key.opacity(0.35 + 0.65 * layer_in))
                 .child(label)
         });
-        // The focus ring glides from the last key to this one.
-        let ring = {
-            let (from, to) = (rect(&SLOTS[self.ring_from]), rect(&SLOTS[focused]));
-            let at = |i: usize| from[i] + (to[i] - from[i]) * glide;
-            div()
-                .absolute()
-                .left(u(at(0)))
-                .top(u(at(1)))
-                .w(u(at(2)))
-                .h(u(at(3)))
-                .rounded(u(12.))
-                .border_4()
-                .border_color(rgb(LAVENDER))
-        };
+        // The focus ring glides from where it was to the focused key.
+        let [x, y, w, h] = ring;
+        let ring = div().absolute().left(u(x)).top(u(y)).w(u(w)).h(u(h)).rounded(u(12.)).border_4().border_color(rgb(LAVENDER));
         let width = COLUMNS as f32 * UNIT + (COLUMNS - 1) as f32 * GAP;
         let height = ROWS as f32 * KEY_H + (ROWS - 1) as f32 * GAP;
         let grid = div().relative().w(u(width)).h(u(height)).children(keys).child(ring);
