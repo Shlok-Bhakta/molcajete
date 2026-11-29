@@ -632,7 +632,7 @@ impl Detail {
             None => div()
                 .max_w(u(1200.))
                 .line_clamp(2)
-                .line_height(gpui::relative(1.15))
+                .line_height(gpui::relative(1.3))
                 .text_size(u(88. * scale))
                 .text_color(rgb(TEXT))
                 .child(details.map_or(self.opened.title.clone(), |details| details.title.clone()))
