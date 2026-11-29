@@ -238,7 +238,6 @@ impl Home {
                             }
                         });
                     }
-                    sound::ambient(this.screen.home_in_front() && this.player.is_none());
                     this.watch_game_from_home();
                     this.keep_home();
                     this.sync_pads();
@@ -741,13 +740,12 @@ impl Home {
         }
     }
 
-    /// Takes the controls away and brings the background back.
+    /// Takes the controls away.
     fn close_player(&mut self, cx: &mut Context<Self>) {
         self.playback = None;
         if let Some(handle) = self.player.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
-        sound::ambient(self.screen.home_in_front());
     }
 
     /// Opens the details page for something picked from a library shelf or
@@ -1300,6 +1298,13 @@ impl Home {
                 if let (Some(media), Some(session)) = (self.focused().media.clone(), self.jellyfin.clone()) {
                     sound::play(Sound::Select);
                     self.open_detail(session, media);
+                }
+            }
+            // The menu button: search, once Jellyfin is connected.
+            Nav::Search => {
+                if self.jellyfin.is_some() {
+                    sound::play(Sound::Select);
+                    self.open_search(cx);
                 }
             }
             Nav::Home | Nav::HomeButton | Nav::Keyboard => {}

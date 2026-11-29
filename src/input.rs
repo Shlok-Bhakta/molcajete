@@ -40,6 +40,8 @@ pub enum Nav {
     Secondary,
     /// Select + Y: open or close the on-screen keyboard.
     Keyboard,
+    /// Start (the menu button) pressed and let go on its own: search.
+    Search,
     /// Y (the top face button) alone: the details page of the focused show
     /// or movie.
     Details,
@@ -109,6 +111,9 @@ struct Pad {
     dpad: Option<Held<Nav>>,
     select: bool,
     start: bool,
+    /// Start went down with Select up, and Select has not gone down since:
+    /// letting go of it then means search, not half of Select + Start.
+    start_alone: bool,
     /// Buttons down right now. The grab only changes while none are, so no
     /// program sees a press without its release.
     down: HashSet<Button>,
@@ -307,6 +312,7 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
                 EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }
+                    pad.start_alone = button == Button::Start && !pad.select;
                     (pad.select && pad.start && !both_before).then_some(Nav::Home)
                 }
                 EventType::ButtonReleased(Button::Select, _) => {
@@ -315,7 +321,7 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
                 }
                 EventType::ButtonReleased(Button::Start, _) => {
                     pad.start = false;
-                    None
+                    std::mem::take(&mut pad.start_alone).then_some(Nav::Search)
                 }
                 EventType::AxisChanged(axis @ (Axis::LeftStickX | Axis::LeftStickY), value, _) => {
                     if axis == Axis::LeftStickX { pad.x = value } else { pad.y = value }

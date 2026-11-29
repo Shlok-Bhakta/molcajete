@@ -29,9 +29,8 @@ launches things. Everything under "Planned" is not written yet.
   after two minutes; after five the screen dims and the picture turns over
   to other shows' and games' pictures every minute and a half. Any input
   brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
-- Plays short, quiet sounds when focus moves or something opens, and a very
-  soft background of slow notes while the home screen is in front and
-  nothing plays. `MOLCAJETE_MUTE=1` turns all sound off.
+- Plays short, soft "bubble" sounds when focus moves or something opens.
+  `MOLCAJETE_MUTE=1` turns them off.
 
 ## Jellyfin
 
@@ -40,7 +39,7 @@ any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
 it. The home screen then shows Continue watching, Next up and Recently added
 from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
 followed by one shelf per library (Shows, Movies...) with every series and
-movie in it, sorted by name. The **Search** tile opens a search page with the
+movie in it, sorted by name. The **Search** tile, or the Start (menu) button, opens a search page with the
 on-screen keyboard up: type a name and the matching series, movies and
 episodes appear as you type, shows and movies first, then episodes. B puts the
 keyboard away, then goes from the results back to the text field, then leaves
@@ -95,6 +94,7 @@ cargo run -- --windowed
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
+| Start (menu button) | Search your Jellyfin shows, movies and episodes |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
 
 On the keyboard: A types, B deletes, X is a space, Y is shift (twice for caps), LB and RB go to the previous and next field, the triggers move the text cursor, Start is Enter, a right stick click moves it to the top or bottom, and Home or Select + Y closes it.
@@ -147,5 +147,4 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 ## Licence
 
 MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
-`assets/fonts/OFL.txt`. The interface sounds and the background music are
-generated in code.
+`assets/fonts/OFL.txt`. The interface sounds are generated in code.
