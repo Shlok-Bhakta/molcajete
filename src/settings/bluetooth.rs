@@ -196,11 +196,21 @@ pub fn stop_scan() {
     }
 }
 
+/// Whether bluetoothctl answered that it was already done: a line of its own
+/// like "Failed to pair: org.bluez.Error.AlreadyExists", never just the words
+/// somewhere (a nearby device can be named anything).
+fn already(out: &str) -> bool {
+    out.lines().map(str::trim).any(|line| {
+        line.starts_with("Failed to")
+            && (line.ends_with("org.bluez.Error.AlreadyExists") || line.ends_with("org.bluez.Error.AlreadyConnected"))
+    })
+}
+
 /// Whether bluetoothctl's output says it worked: it has to say so (`worked`,
 /// or that it already had), since a run that timed out exits 0 too. When
 /// not, the line starting "Failed", or `otherwise`.
 pub fn outcome(out: &str, worked: &str, otherwise: &str) -> Result<String, String> {
-    if out.contains(worked) || out.contains("org.bluez.Error.AlreadyExists") || out.contains("org.bluez.Error.AlreadyConnected") {
+    if out.contains(worked) || already(out) {
         return Ok(String::new());
     }
     let failed = out.lines().map(str::trim).find(|line| line.starts_with("Failed"));
@@ -266,13 +276,13 @@ impl Pairing {
         match self.stage {
             Stage::Agent if now.contains("Agent registered") => self.next_stage(Stage::Pair, out, "pair"),
             Stage::Agent => Step::Wait,
-            Stage::Pair if now.contains("Pairing successful") || now.contains("org.bluez.Error.AlreadyExists") => {
+            Stage::Pair if now.contains("Pairing successful") || already(now) => {
                 self.next_stage(Stage::Trust, out, "trust")
             }
             Stage::Trust if now.contains("trust succeeded") || now.contains("Failed to set trusted") => {
                 self.next_stage(Stage::Connect, out, "connect")
             }
-            Stage::Connect if now.contains("Connection successful") || now.contains("org.bluez.Error.AlreadyConnected") => Step::Done(Ok(String::new())),
+            Stage::Connect if now.contains("Connection successful") || already(now) => Step::Done(Ok(String::new())),
             Stage::Pair | Stage::Connect => failed().map_or(Step::Wait, |line| Step::Done(Err(line))),
             Stage::Trust => Step::Wait,
         }
@@ -490,8 +500,10 @@ mod tests {
             "Pairing successful\n",
             "Changing F4:6A:00:00:00:01 trust succeeded\n",
             "[NEW] Device 11:22:33:44:55:66 AlreadyConnected\n",
+            "[NEW] Device 11:22:33:44:55:77 org.bluez.Error.AlreadyConnected\n",
         ]);
         assert_eq!(last, Step::Wait);
+        assert!(outcome("[NEW] Device 11:22:33:44:55:77 org.bluez.Error.AlreadyExists\n", "Pairing successful", "no").is_err());
     }
 
     #[test]
