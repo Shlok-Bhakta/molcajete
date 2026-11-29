@@ -96,9 +96,35 @@ cargo run -- --windowed
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button) | Search your Jellyfin shows, movies and episodes |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
-
-On the keyboard: A types, B deletes, X is a space, Y is shift (twice for caps), LB and RB go to the previous and next field, the triggers move the text cursor, Start is Enter, a right stick click moves it to the top or bottom, and Home or Select + Y closes it.
 | Ctrl+Q | Quit |
+
+The on-screen keyboard has ES-DE's layout: digits, then qwerty, asdf and
+zxcv rows with every US symbol, a Delete key, a tall OK key, an Alt key, and
+Shift, Space, Clear and Cancel along the bottom. Left and right wrap around a
+row (a held direction stops at the end instead). Its first eight buttons are
+ES-DE's; the rest are on buttons ES-DE leaves free:
+
+| Button | On the keyboard |
+| --- | --- |
+| D-pad, left stick | Move between keys (repeats when held) |
+| A | Press the key |
+| B | Put the keyboard away |
+| LB | Backspace (repeats when held) |
+| RB | Space |
+| LT | Shift on or off |
+| RT | Accents and symbols (Alt) on or off; search page only |
+| X / Y | Next / previous field (Tab / Shift+Tab); not on the search page |
+| Right stick | Move the text cursor (arrow keys); on the search page, down goes to the results |
+| Start | Enter, keeping the keyboard up |
+| Right stick click | Move the keyboard to the top or bottom of the screen; not on the search page |
+| Select + Y, Home button | Put the keyboard away |
+
+OK presses Enter and puts the keyboard away, Cancel just puts it away, and
+Clear empties the text box (Ctrl+A, then Backspace). Other apps are typed into
+through a virtual US keyboard, which has no keys for accents, so Alt only
+works on the search page, where the keyboard edits the field directly. There,
+OK and Start go to the results. Over the home screen itself OK just puts the
+keyboard away.
 
 ## Updates
 
@@ -148,3 +174,7 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 
 MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
 `assets/fonts/OFL.txt`. The interface sounds are generated in code.
+The on-screen keyboard's layout, layers and controller map are ported from
+[ES-DE](https://gitlab.com/es-de/emulationstation-de)'s
+`GuiTextEditKeyboardPopup` (MIT, © 2014 Alec Lofquist, © 2020-2024 Leon
+Styhre, © 2024-2026 Northwestern Software AB).

@@ -2,10 +2,10 @@
 //! and episodes underneath as a grid of 16:9 tiles, shows and movies first,
 //! then episodes on rows of their own.
 //!
-//! Text arrives as ordinary key presses. The on-screen keyboard types through
-//! uinput into the window that has focus, which is the home screen itself, so
-//! the same handler serves it and a real keyboard. Jellyfin is asked once the
-//! text has been still for a moment, off the interface thread.
+//! Text arrives from the on-screen keyboard, which edits the field directly
+//! (`search_keyboard`), or as ordinary key presses from a real keyboard
+//! (`search_key`). Jellyfin is asked once the text has been still for a
+//! moment, off the interface thread.
 
 use std::{
     ops::Range,
@@ -20,9 +20,10 @@ use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelu
 
 use super::{Event, FADE_TIME, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse, clock, ease};
 use crate::{
+    grab::Dir,
     input::Nav,
     jellyfin::{self, Media},
-    keyboard,
+    keyboard::{self, Action},
     sound::{self, Sound},
 };
 
@@ -183,6 +184,15 @@ impl Search {
     }
 }
 
+/// Adds typed text to the query, unless it would make it too long.
+fn append(query: &mut String, text: &str) -> bool {
+    let fits = query.chars().count() + text.chars().count() <= MAX_QUERY;
+    if fits {
+        query.push_str(text);
+    }
+    fits
+}
+
 /// The total height of some rows, with the gaps between them.
 fn height(lines: &[Line]) -> f32 {
     lines.iter().map(Line::height).sum::<f32>() + ROW_GAP * lines.len().saturating_sub(1) as f32
@@ -278,50 +288,62 @@ impl Home {
         cx.notify();
     }
 
-    /// Whether a key press on the on-screen keyboard is the search page's:
-    /// B there closes the keyboard (its ⌫ key still deletes).
-    pub(super) fn search_keyboard_key(&mut self, key: crate::grab::Key, cx: &mut Context<Self>) -> bool {
-        if self.search_in_front() && key == crate::grab::Key::Erase {
-            self.close_keyboard(cx);
-            cx.notify();
-            return true;
+    /// What the on-screen keyboard did, on the search page: it edits the
+    /// field directly, so any character on it can be typed (accents too),
+    /// and Clear empties the field.
+    pub(super) fn search_keyboard(&mut self, action: Action, cx: &mut Context<Self>) {
+        match action {
+            Action::Type(text) => self.edit_query(|query| append(query, text)),
+            Action::Backspace => self.edit_query(|query| query.pop().is_some()),
+            Action::Clear => self.edit_query(|query| {
+                let had = !query.is_empty();
+                query.clear();
+                had
+            }),
+            // OK and Start go to the results, as Enter does.
+            Action::Accept | Action::Enter => self.search_nav(Nav::Select, cx),
+            Action::Cursor(Dir::Down) => self.search_nav(Nav::Down, cx),
+            Action::Close => self.close_keyboard(cx),
+            // No other fields here, and the text cursor is always at the end.
+            _ => {}
         }
-        false
+        cx.notify();
     }
 
-    /// Typed text: letters, space and Backspace. Arrows, Enter and Escape
-    /// arrive as the usual actions and go through `search_nav`.
+    /// Typed text: letters, space and Backspace from a real keyboard.
+    /// Arrows, Enter and Escape arrive as the usual actions and go through
+    /// `search_nav`.
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         // A details page opened from the results is on top and takes the
         // keys, also while it fades away.
-        if self.detail.is_some() {
+        if self.detail.is_some() || self.search.is_none() {
             return;
         }
-        let Some(search) = self.search.as_mut() else { return };
         let stroke = &event.keystroke;
         if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
             return;
         }
-        let changed = match (stroke.key.as_str(), &stroke.key_char) {
-            ("backspace", _) => search.query.pop().is_some(),
+        match (stroke.key.as_str(), &stroke.key_char) {
+            ("backspace", _) => self.edit_query(|query| query.pop().is_some()),
             (_, Some(text)) if !text.is_empty() && !text.chars().any(char::is_control) => {
-                if search.query.chars().count() + text.chars().count() > MAX_QUERY {
-                    false
-                } else {
-                    search.query.push_str(text);
-                    true
-                }
+                self.edit_query(|query| append(query, text))
             }
-            _ => false,
-        };
-        if !changed {
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Changes the text; when `change` says it changed, focus goes to the
+    /// field and Jellyfin is asked again.
+    fn edit_query(&mut self, change: impl FnOnce(&mut String) -> bool) {
+        let Some(search) = self.search.as_mut() else { return };
+        if !change(&mut search.query) {
             return;
         }
         self.last_input = Instant::now();
         // Typing always belongs to the field.
         search.move_to(None);
         self.ask();
-        cx.notify();
     }
 
     /// Asks Jellyfin about the text once it has been still for `DEBOUNCE`.

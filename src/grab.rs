@@ -3,6 +3,10 @@
 //! While the keyboard is open, every controller is grabbed (EVIOCGRAB), so its
 //! buttons go only to the keyboard and not also to the app behind it. When the
 //! keyboard closes, the grab is released and the pads behave as before.
+//!
+//! The button map follows ES-DE's keyboard (A presses, B goes back, LB is
+//! backspace, RB space, LT shift, RT alt), with its repeat timings. What ES-DE
+//! has no button for sits on the buttons it leaves free; see `Pad::input`.
 
 use std::{
     os::fd::AsRawFd,
@@ -10,40 +14,48 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use evdev::{AbsoluteAxisCode, Device, EventSummary, KeyCode};
 use futures::channel::mpsc::UnboundedSender;
 
-use crate::input::Held;
-
-/// What the keyboard needs from a controller.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Key {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
     Left,
     Right,
     Up,
     Down,
-    /// A: press the key under the cursor.
+}
+
+/// What the keyboard needs from a controller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    /// D-pad or left stick: focus to the next key. Wraps around a row.
+    Move(Dir),
+    /// The same direction still held: stops at the end of a row.
+    Repeat(Dir),
+    /// A: press the focused key.
     Press,
-    /// A still held down: repeats only on keys worth holding (⌫).
-    PressHeld,
-    /// B: delete the character before the text cursor.
-    Erase,
-    /// X: a space.
+    /// B: put the keyboard away.
+    Back,
+    /// LB: delete the character before the text cursor. Repeats.
+    Backspace,
+    /// RB: a space.
     Space,
-    /// Y: shift for the next letter.
+    /// LT: shift on or off.
     Shift,
-    /// The bumpers: previous and next field (Shift+Tab and Tab).
-    PreviousField,
+    /// RT: the accents layer on or off.
+    Alt,
+    /// X: the next field (Tab).
     NextField,
-    /// The triggers: move the text cursor.
-    CursorLeft,
-    CursorRight,
-    /// Start: Enter.
+    /// Y: the previous field (Shift + Tab).
+    PreviousField,
+    /// Right stick: move the text cursor (the arrow keys). Repeats.
+    Cursor(Dir),
+    /// Start: Enter, leaving the keyboard up.
     Enter,
-    /// Select + Y, or the home button: close the keyboard.
+    /// Select + Y, or the home button: put the keyboard away.
     Close,
     /// Right stick click: move the keyboard to the other end of the screen.
     Flip,
@@ -51,6 +63,250 @@ pub enum Key {
 
 /// How far a stick has to tilt before it counts, as a share of its range.
 const TILT: f32 = 0.6;
+
+/// When a held button repeats: after `delay`, then every `every`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    pub delay: Duration,
+    pub every: Duration,
+}
+
+/// Moving focus, and the text cursor (ES-DE's navigation repeat).
+pub const MOVE_REPEAT: Timing = Timing { delay: Duration::from_millis(400), every: Duration::from_millis(70) };
+/// Backspace (ES-DE's delete repeat).
+pub const DELETE_REPEAT: Timing = Timing { delay: Duration::from_millis(600), every: Duration::from_millis(90) };
+
+/// Something held down that repeats.
+#[derive(Clone, Copy, Debug)]
+pub struct Repeat {
+    /// What each repeat sends.
+    pub key: Key,
+    every: Duration,
+    due: Instant,
+}
+
+impl Repeat {
+    /// Pressed at `now`; the first press has been sent already.
+    pub fn new(key: Key, now: Instant, timing: Timing) -> Self {
+        Repeat { key, every: timing.every, due: now + timing.delay }
+    }
+
+    /// What to send if a repeat is due at `now`. Counted from when it was
+    /// due, so a late wake-up keeps the rhythm, but never more than one
+    /// behind: a stalled thread does not send a burst.
+    pub fn tick(&mut self, now: Instant) -> Option<Key> {
+        if now < self.due {
+            return None;
+        }
+        let next = self.due + self.every;
+        self.due = if next > now { next } else { now + self.every };
+        Some(self.key)
+    }
+
+    /// How long until the next repeat, from `now`.
+    pub fn wait(&self, now: Instant) -> Duration {
+        self.due.saturating_duration_since(now)
+    }
+}
+
+/// One event from a pad, with sticks and triggers already scaled to -1..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Button(KeyCode, bool),
+    /// A d-pad reported as a hat: -1, 0 or 1.
+    Hat(AbsoluteAxisCode, i32),
+    Axis(AbsoluteAxisCode, f32),
+}
+
+/// A stick: where it is and the direction it was last counted in.
+#[derive(Default)]
+struct Stick {
+    x: f32,
+    y: f32,
+    dir: Option<Dir>,
+    repeat: Option<Repeat>,
+}
+
+impl Stick {
+    /// Moves one axis; returns the new direction when it changed.
+    fn moved(&mut self, horizontal: bool, value: f32) -> Option<Option<Dir>> {
+        if horizontal { self.x = value } else { self.y = value }
+        let dir = if self.x.abs() >= self.y.abs() {
+            (self.x.abs() > TILT).then_some(if self.x > 0. { Dir::Right } else { Dir::Left })
+        } else {
+            // evdev's Y grows downwards.
+            (self.y.abs() > TILT).then_some(if self.y > 0. { Dir::Down } else { Dir::Up })
+        };
+        (dir != self.dir).then(|| {
+            self.dir = dir;
+            dir
+        })
+    }
+}
+
+/// What one controller is doing, turned into keyboard presses. Pure: the
+/// reading thread feeds it events and the clock.
+#[derive(Default)]
+pub struct Pad {
+    /// The d-pad direction held down (buttons or hat), repeating.
+    dpad: Option<Repeat>,
+    left: Stick,
+    right: Stick,
+    /// LB held: backspace repeating.
+    erase: Option<Repeat>,
+    select: bool,
+    /// Each trigger, as (digital button, analog past halfway). Some pads
+    /// send both for one pull; it counts once.
+    triggers: [(bool, bool); 2],
+}
+
+impl Pad {
+    /// One event at `now`: the press it makes, if any.
+    pub fn input(&mut self, input: Input, now: Instant) -> Option<Key> {
+        match input {
+            Input::Button(code, true) => self.button(code, now),
+            Input::Button(code, false) => {
+                match code {
+                    KeyCode::BTN_SELECT => self.select = false,
+                    KeyCode::BTN_TL => self.erase = None,
+                    KeyCode::BTN_TL2 => self.triggers[0].0 = false,
+                    KeyCode::BTN_TR2 => self.triggers[1].0 = false,
+                    _ => {
+                        if let Some(dir) = dpad_dir(code)
+                            && self.dpad.is_some_and(|held| held.key == Key::Repeat(dir))
+                        {
+                            self.dpad = None;
+                        }
+                    }
+                }
+                None
+            }
+            // Some pads report the d-pad as a hat instead of buttons.
+            Input::Hat(hat, value) => {
+                let (back, forward) = if hat == AbsoluteAxisCode::ABS_HAT0X { (Dir::Left, Dir::Right) } else { (Dir::Up, Dir::Down) };
+                let dir = match value {
+                    ..0 => back,
+                    1.. => forward,
+                    // Centred: ends a hold on this axis only.
+                    0 => {
+                        if self.dpad.is_some_and(|held| held.key == Key::Repeat(back) || held.key == Key::Repeat(forward)) {
+                            self.dpad = None;
+                        }
+                        return None;
+                    }
+                };
+                self.dpad = Some(Repeat::new(Key::Repeat(dir), now, MOVE_REPEAT));
+                Some(Key::Move(dir))
+            }
+            // Analog triggers: a pull past halfway, let go below a third, so
+            // a trigger resting near the middle does not flicker.
+            Input::Axis(axis @ (AbsoluteAxisCode::ABS_Z | AbsoluteAxisCode::ABS_RZ), value) => {
+                let slot = usize::from(axis == AbsoluteAxisCode::ABS_RZ);
+                let pulled = (value + 1.) / 2.;
+                self.trigger(slot, |trigger| trigger.1 = pulled > if trigger.1 { 0.33 } else { 0.5 })
+            }
+            Input::Axis(axis @ (AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y), value) => {
+                let dir = self.left.moved(axis == AbsoluteAxisCode::ABS_X, value)?;
+                self.left.repeat = dir.map(|dir| Repeat::new(Key::Repeat(dir), now, MOVE_REPEAT));
+                dir.map(Key::Move)
+            }
+            Input::Axis(axis @ (AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY), value) => {
+                let dir = self.right.moved(axis == AbsoluteAxisCode::ABS_RX, value)?;
+                self.right.repeat = dir.map(|dir| Repeat::new(Key::Cursor(dir), now, MOVE_REPEAT));
+                dir.map(Key::Cursor)
+            }
+            Input::Axis(..) => None,
+        }
+    }
+
+    fn button(&mut self, code: KeyCode, now: Instant) -> Option<Key> {
+        if let Some(dir) = dpad_dir(code) {
+            self.dpad = Some(Repeat::new(Key::Repeat(dir), now, MOVE_REPEAT));
+            return Some(Key::Move(dir));
+        }
+        Some(match code {
+            KeyCode::BTN_SOUTH => {
+                // Pressing a key stops a held direction where it is, as in
+                // ES-DE: the focus stays on the key just pressed.
+                self.dpad = None;
+                self.left.repeat = None;
+                Key::Press
+            }
+            KeyCode::BTN_EAST => Key::Back,
+            KeyCode::BTN_TL => {
+                self.erase = Some(Repeat::new(Key::Backspace, now, DELETE_REPEAT));
+                Key::Backspace
+            }
+            KeyCode::BTN_TR => Key::Space,
+            KeyCode::BTN_TL2 => return self.trigger(0, |trigger| trigger.0 = true),
+            KeyCode::BTN_TR2 => return self.trigger(1, |trigger| trigger.0 = true),
+            // Linux's names for these two are swapped relative to the labels
+            // on Xbox-style pads: the X button sends BTN_NORTH (0x133) and
+            // the Y button BTN_WEST (0x134).
+            KeyCode::BTN_NORTH => Key::NextField,
+            KeyCode::BTN_WEST if self.select => Key::Close,
+            KeyCode::BTN_WEST => Key::PreviousField,
+            KeyCode::BTN_START => Key::Enter,
+            KeyCode::BTN_MODE => Key::Close,
+            KeyCode::BTN_THUMBR => Key::Flip,
+            KeyCode::BTN_SELECT => {
+                self.select = true;
+                return None;
+            }
+            _ => return None,
+        })
+    }
+
+    /// Changes one trigger's state; a pull (from neither half held to
+    /// either) toggles shift or alt.
+    fn trigger(&mut self, slot: usize, change: impl FnOnce(&mut (bool, bool))) -> Option<Key> {
+        let was = self.triggers[slot].0 || self.triggers[slot].1;
+        change(&mut self.triggers[slot]);
+        let is = self.triggers[slot].0 || self.triggers[slot].1;
+        (is && !was).then_some(if slot == 0 { Key::Shift } else { Key::Alt })
+    }
+
+    fn repeats(&mut self) -> impl Iterator<Item = &mut Repeat> {
+        self.dpad.iter_mut().chain(&mut self.left.repeat).chain(&mut self.right.repeat).chain(&mut self.erase)
+    }
+
+    /// The repeats due at `now`.
+    pub fn tick(&mut self, now: Instant) -> Vec<Key> {
+        self.repeats().filter_map(|held| held.tick(now)).collect()
+    }
+
+    /// How long until the next repeat is due, if anything is held.
+    pub fn wait(&mut self, now: Instant) -> Option<Duration> {
+        self.repeats().map(|held| held.wait(now)).min()
+    }
+}
+
+/// A press by name, for screenshots (`MOLCAJETE_PREVIEW_KEYS`).
+pub fn preview_key(name: &str) -> Option<Key> {
+    Some(match name.trim() {
+        "left" => Key::Move(Dir::Left),
+        "right" => Key::Move(Dir::Right),
+        "up" => Key::Move(Dir::Up),
+        "down" => Key::Move(Dir::Down),
+        "press" => Key::Press,
+        "shift" => Key::Shift,
+        "alt" => Key::Alt,
+        "space" => Key::Space,
+        "backspace" => Key::Backspace,
+        "flip" => Key::Flip,
+        _ => return None,
+    })
+}
+
+fn dpad_dir(code: KeyCode) -> Option<Dir> {
+    match code {
+        KeyCode::BTN_DPAD_LEFT => Some(Dir::Left),
+        KeyCode::BTN_DPAD_RIGHT => Some(Dir::Right),
+        KeyCode::BTN_DPAD_UP => Some(Dir::Up),
+        KeyCode::BTN_DPAD_DOWN => Some(Dir::Down),
+        _ => None,
+    }
+}
 
 /// Starts grabbing every controller and sending keyboard moves until `open`
 /// goes false.
@@ -69,20 +325,6 @@ pub fn grab(open: Arc<AtomicBool>, send: UnboundedSender<Key>) {
     }
 }
 
-/// The buttons that repeat while held, and what they send first. A sends
-/// `PressHeld` when it repeats.
-fn repeating(code: KeyCode) -> Option<Key> {
-    match code {
-        KeyCode::BTN_DPAD_LEFT => Some(Key::Left),
-        KeyCode::BTN_DPAD_RIGHT => Some(Key::Right),
-        KeyCode::BTN_DPAD_UP => Some(Key::Up),
-        KeyCode::BTN_DPAD_DOWN => Some(Key::Down),
-        KeyCode::BTN_SOUTH => Some(Key::Press),
-        KeyCode::BTN_EAST => Some(Key::Erase),
-        _ => None,
-    }
-}
-
 fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
     // The home screen holds the pads while it is in front (input.rs) and
     // lets go within a moment of the keyboard opening.
@@ -92,7 +334,7 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         if tries >= 50 || !open.load(Ordering::Relaxed) {
             return Err(error);
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
     }
     // Stick ranges, to turn raw values into -1..1.
     let ranges = device.get_abs_state().ok();
@@ -101,118 +343,229 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         let (min, max) = (info.minimum as f32, info.maximum as f32);
         if max <= min { 0. } else { (value as f32 - min) / (max - min) * 2. - 1. }
     };
-    let (mut x, mut y) = (0f32, 0f32);
-    // The stick and the buttons that repeat while held (d-pad, A, B) are kept
-    // apart, so a stick resting at the centre does not end a d-pad hold.
-    let mut stick: Option<Held<Key>> = None;
-    let mut button: Option<Held<Key>> = None;
-    let mut select = false;
-    let mut triggers = [false; 2];
+    // Select may still be held from the Select + Y that opened the keyboard;
+    // Y again then closes it.
+    let select = device.get_key_state().is_ok_and(|keys| keys.contains(KeyCode::BTN_SELECT));
+    let mut pad = Pad { select, ..Pad::default() };
     let fd = device.as_raw_fd();
 
     while open.load(Ordering::Relaxed) {
         // Wait up to 50 ms for input, so closing the keyboard is noticed
         // quickly, or less when a repeat is due sooner.
-        let now = Instant::now();
-        let wait = stick.iter().chain(&button).map(|held| held.wait(now).as_micros().div_ceil(1000) as i32).fold(50, i32::min);
+        let wait = pad.wait(Instant::now()).map_or(50, |wait| (wait.as_micros().div_ceil(1000) as i32).min(50));
         let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ready = unsafe { libc::poll(&mut poll, 1, wait) };
         if ready > 0 {
             for event in device.fetch_events()? {
-                let now = Instant::now();
-                let key = match event.destructure() {
-                    EventSummary::Key(_, code, 1) if repeating(code).is_some() => {
-                        let key = repeating(code);
-                        button = key.map(|key| Held::new(key, now));
-                        key
-                    }
-                    EventSummary::Key(_, code, 1) => match code {
-                        // Linux's names for these two are swapped relative to
-                        // the labels on Xbox-style pads: the X button sends
-                        // BTN_NORTH (0x133) and the Y button BTN_WEST (0x134).
-                        KeyCode::BTN_NORTH => Some(Key::Space),
-                        KeyCode::BTN_WEST if select => Some(Key::Close),
-                        KeyCode::BTN_WEST => Some(Key::Shift),
-                        KeyCode::BTN_TL => Some(Key::PreviousField),
-                        KeyCode::BTN_TR => Some(Key::NextField),
-                        KeyCode::BTN_TL2 => Some(Key::CursorLeft),
-                        KeyCode::BTN_TR2 => Some(Key::CursorRight),
-                        KeyCode::BTN_START => Some(Key::Enter),
-                        KeyCode::BTN_MODE => Some(Key::Close),
-                        KeyCode::BTN_THUMBR => Some(Key::Flip),
-                        KeyCode::BTN_SELECT => {
-                            select = true;
-                            None
-                        }
-                        _ => None,
-                    },
-                    EventSummary::Key(_, KeyCode::BTN_SELECT, 0) => {
-                        select = false;
-                        None
-                    }
-                    EventSummary::Key(_, code, 0) => {
-                        if button.is_some_and(|held| Some(held.what) == repeating(code)) {
-                            button = None;
-                        }
-                        None
-                    }
-                    // Some pads report the d-pad as a hat instead of buttons.
+                let input = match event.destructure() {
+                    EventSummary::Key(_, code, 1) => Input::Button(code, true),
+                    EventSummary::Key(_, code, 0) => Input::Button(code, false),
                     EventSummary::AbsoluteAxis(_, hat @ (AbsoluteAxisCode::ABS_HAT0X | AbsoluteAxisCode::ABS_HAT0Y), value) => {
-                        let (back, forward) =
-                            if hat == AbsoluteAxisCode::ABS_HAT0X { (Key::Left, Key::Right) } else { (Key::Up, Key::Down) };
-                        let key = match value {
-                            -1 => Some(back),
-                            1 => Some(forward),
-                            _ => None,
-                        };
-                        match key {
-                            Some(key) => button = Some(Held::new(key, now)),
-                            // Centred: ends a hold on this axis only.
-                            None if button.is_some_and(|held| held.what == back || held.what == forward) => button = None,
-                            None => {}
-                        }
-                        key
+                        Input::Hat(hat, value)
                     }
-                    // Analog triggers: a press past halfway counts once.
-                    EventSummary::AbsoluteAxis(_, axis @ (AbsoluteAxisCode::ABS_Z | AbsoluteAxisCode::ABS_RZ), value) => {
-                        let pressed = (scale(axis, value) + 1.) / 2. > 0.5;
-                        let slot = usize::from(axis == AbsoluteAxisCode::ABS_RZ);
-                        let fire = pressed && !triggers[slot];
-                        triggers[slot] = pressed;
-                        fire.then_some(if slot == 0 { Key::CursorLeft } else { Key::CursorRight })
-                    }
-                    EventSummary::AbsoluteAxis(_, axis @ (AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y), value) => {
-                        if axis == AbsoluteAxisCode::ABS_X { x = scale(axis, value) } else { y = scale(axis, value) }
-                        let tilt = if x.abs() >= y.abs() {
-                            (x.abs() > TILT).then_some(if x > 0. { Key::Right } else { Key::Left })
-                        } else {
-                            // evdev's Y grows downwards.
-                            (y.abs() > TILT).then_some(if y > 0. { Key::Down } else { Key::Up })
-                        };
-                        if tilt == stick.map(|held| held.what) {
-                            None
-                        } else {
-                            stick = tilt.map(|key| Held::new(key, now));
-                            tilt
-                        }
-                    }
-                    _ => None,
+                    EventSummary::AbsoluteAxis(_, axis, value) => Input::Axis(axis, scale(axis, value)),
+                    _ => continue,
                 };
-                if let Some(key) = key
+                if let Some(key) = pad.input(input, Instant::now())
                     && send.unbounded_send(key).is_err()
                 {
                     return Ok(());
                 }
             }
         }
-        let now = Instant::now();
-        for held in stick.iter_mut().chain(&mut button) {
-            if let Some(key) = held.repeat(now)
-                && send.unbounded_send(if key == Key::Press { Key::PressHeld } else { key }).is_err()
-            {
+        for key in pad.tick(Instant::now()) {
+            if send.unbounded_send(key).is_err() {
                 return Ok(());
             }
         }
     }
     device.ungrab()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn press(pad: &mut Pad, code: KeyCode, now: Instant) -> Option<Key> {
+        pad.input(Input::Button(code, true), now)
+    }
+
+    #[test]
+    fn button_map() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        let cases = [
+            (KeyCode::BTN_SOUTH, Some(Key::Press)),
+            (KeyCode::BTN_EAST, Some(Key::Back)),
+            (KeyCode::BTN_TL, Some(Key::Backspace)),
+            (KeyCode::BTN_TR, Some(Key::Space)),
+            (KeyCode::BTN_NORTH, Some(Key::NextField)),
+            (KeyCode::BTN_WEST, Some(Key::PreviousField)),
+            (KeyCode::BTN_START, Some(Key::Enter)),
+            (KeyCode::BTN_MODE, Some(Key::Close)),
+            (KeyCode::BTN_THUMBR, Some(Key::Flip)),
+            (KeyCode::BTN_THUMBL, None),
+            (KeyCode::BTN_DPAD_LEFT, Some(Key::Move(Dir::Left))),
+            (KeyCode::BTN_DPAD_RIGHT, Some(Key::Move(Dir::Right))),
+            (KeyCode::BTN_DPAD_UP, Some(Key::Move(Dir::Up))),
+            (KeyCode::BTN_DPAD_DOWN, Some(Key::Move(Dir::Down))),
+        ];
+        for (code, key) in cases {
+            assert_eq!(press(&mut pad, code, now), key, "{code:?}");
+            pad.input(Input::Button(code, false), now);
+        }
+        // Releases never press anything.
+        assert_eq!(pad.input(Input::Button(KeyCode::BTN_SOUTH, false), now), None);
+    }
+
+    #[test]
+    fn select_and_y_close() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
+        assert_eq!(press(&mut pad, KeyCode::BTN_WEST, now), Some(Key::Close));
+        pad.input(Input::Button(KeyCode::BTN_SELECT, false), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_WEST, now), Some(Key::PreviousField));
+    }
+
+    #[test]
+    fn triggers_toggle_once_per_pull() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        // Analog: past halfway counts, once, until let go.
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, -0.2), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 0.4), now), Some(Key::Shift));
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.0), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, -1.0), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_RZ, 0.9), now), Some(Key::Alt));
+        // A pad that sends a button and an axis for one pull toggles once.
+        assert_eq!(press(&mut pad, KeyCode::BTN_TR2, now), None);
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_RZ, -1.0), now);
+        pad.input(Input::Button(KeyCode::BTN_TR2, false), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_TL2, now), Some(Key::Shift));
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.0), now), None);
+        pad.input(Input::Button(KeyCode::BTN_TL2, false), now);
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, -1.0), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_TL2, now), Some(Key::Shift));
+        pad.input(Input::Button(KeyCode::BTN_TL2, false), now);
+        // Hovering around halfway counts once: it has to come back below a
+        // third before the next pull.
+        let mut pad = Pad::default();
+        let pulls: Vec<_> = [0.1, 0.02, 0.1, -0.2, 0.05, -0.4, 0.1]
+            .into_iter()
+            .filter_map(|value| pad.input(Input::Axis(AbsoluteAxisCode::ABS_Z, value), now))
+            .collect();
+        assert_eq!(pulls, vec![Key::Shift, Key::Shift]);
+    }
+
+    #[test]
+    fn sticks() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        // Left stick moves focus, once per tilt.
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 0.3), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 0.9), now), Some(Key::Move(Dir::Right)));
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 0.95), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 0.0), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Y, -0.9), now), Some(Key::Move(Dir::Up)));
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_Y, 0.), now);
+        // The right stick moves the text cursor.
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_RX, -0.9), now), Some(Key::Cursor(Dir::Left)));
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_RX, 0.), now);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_RY, 0.9), now), Some(Key::Cursor(Dir::Down)));
+    }
+
+    #[test]
+    fn hat_dpad() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        assert_eq!(pad.input(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, -1), now), Some(Key::Move(Dir::Left)));
+        assert_eq!(pad.input(Input::Hat(AbsoluteAxisCode::ABS_HAT0Y, 1), now), Some(Key::Move(Dir::Down)));
+        // Centring the other axis does not end this hold.
+        assert_eq!(pad.input(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 0), now), None);
+        assert_eq!(pad.tick(now + ms(400)), vec![Key::Repeat(Dir::Down)]);
+        pad.input(Input::Hat(AbsoluteAxisCode::ABS_HAT0Y, 0), now + ms(410));
+        assert_eq!(pad.tick(now + ms(500)), vec![]);
+    }
+
+    #[test]
+    fn movement_repeats_after_400_then_every_70() {
+        let t0 = Instant::now();
+        let mut pad = Pad::default();
+        assert_eq!(press(&mut pad, KeyCode::BTN_DPAD_RIGHT, t0), Some(Key::Move(Dir::Right)));
+        assert_eq!(pad.wait(t0), Some(ms(400)));
+        assert_eq!(pad.tick(t0 + ms(399)), vec![]);
+        assert_eq!(pad.tick(t0 + ms(400)), vec![Key::Repeat(Dir::Right)]);
+        assert_eq!(pad.tick(t0 + ms(469)), vec![]);
+        assert_eq!(pad.tick(t0 + ms(470)), vec![Key::Repeat(Dir::Right)]);
+        assert_eq!(pad.wait(t0 + ms(470)), Some(ms(70)));
+        pad.input(Input::Button(KeyCode::BTN_DPAD_RIGHT, false), t0 + ms(500));
+        assert_eq!(pad.tick(t0 + ms(1000)), vec![]);
+        assert_eq!(pad.wait(t0 + ms(1000)), None);
+        // The left stick repeats the same way.
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_Y, 1.), t0);
+        assert_eq!(pad.tick(t0 + ms(400)), vec![Key::Repeat(Dir::Down)]);
+        assert_eq!(pad.tick(t0 + ms(470)), vec![Key::Repeat(Dir::Down)]);
+    }
+
+    #[test]
+    fn backspace_repeats_after_600_then_every_90() {
+        let t0 = Instant::now();
+        let mut pad = Pad::default();
+        assert_eq!(press(&mut pad, KeyCode::BTN_TL, t0), Some(Key::Backspace));
+        assert_eq!(pad.tick(t0 + ms(599)), vec![]);
+        assert_eq!(pad.tick(t0 + ms(600)), vec![Key::Backspace]);
+        assert_eq!(pad.tick(t0 + ms(689)), vec![]);
+        assert_eq!(pad.tick(t0 + ms(690)), vec![Key::Backspace]);
+        pad.input(Input::Button(KeyCode::BTN_TL, false), t0 + ms(700));
+        assert_eq!(pad.tick(t0 + ms(2000)), vec![]);
+    }
+
+    #[test]
+    fn cursor_repeats_like_movement() {
+        let t0 = Instant::now();
+        let mut pad = Pad::default();
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_RX, 1.), t0);
+        assert_eq!(pad.tick(t0 + ms(400)), vec![Key::Cursor(Dir::Right)]);
+        assert_eq!(pad.tick(t0 + ms(470)), vec![Key::Cursor(Dir::Right)]);
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_RX, 0.), t0 + ms(480));
+        assert_eq!(pad.tick(t0 + ms(1000)), vec![]);
+    }
+
+    #[test]
+    fn a_late_wake_up_sends_one_repeat_not_a_burst() {
+        let t0 = Instant::now();
+        let mut held = Repeat::new(Key::Backspace, t0, DELETE_REPEAT);
+        assert_eq!(held.tick(t0 + ms(2000)), Some(Key::Backspace));
+        assert_eq!(held.tick(t0 + ms(2000)), None);
+        assert_eq!(held.wait(t0 + ms(2000)), ms(90));
+    }
+
+    #[test]
+    fn pressing_a_stops_a_held_direction() {
+        let t0 = Instant::now();
+        let mut pad = Pad::default();
+        press(&mut pad, KeyCode::BTN_DPAD_RIGHT, t0);
+        press(&mut pad, KeyCode::BTN_SOUTH, t0 + ms(100));
+        assert_eq!(pad.tick(t0 + ms(1000)), vec![]);
+        // A stick still tilted does not start moving again on its own.
+        pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), t0);
+        press(&mut pad, KeyCode::BTN_SOUTH, t0 + ms(100));
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 0.98), t0 + ms(200)), None);
+        assert_eq!(pad.tick(t0 + ms(1000)), vec![]);
+    }
+
+    #[test]
+    fn releasing_another_direction_keeps_the_hold() {
+        let t0 = Instant::now();
+        let mut pad = Pad::default();
+        press(&mut pad, KeyCode::BTN_DPAD_LEFT, t0);
+        press(&mut pad, KeyCode::BTN_DPAD_DOWN, t0);
+        pad.input(Input::Button(KeyCode::BTN_DPAD_LEFT, false), t0);
+        assert_eq!(pad.tick(t0 + ms(400)), vec![Key::Repeat(Dir::Down)]);
+    }
 }
