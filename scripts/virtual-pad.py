@@ -10,6 +10,7 @@ screen see one steady controller rather than one per press:
     virtual-pad.py combo select start # hold both, then let go
     virtual-pad.py tilt left 0.5      # left stick to the left for 0.5 s
     virtual-pad.py stop
+    virtual-pad.py grabs              # which pads some program holds (EVIOCGRAB)
 
 Buttons: a b x y lb rb lt rt select start home ls rs up down left right.
 Needs python-evdev and write access to /dev/uinput:
@@ -116,11 +117,29 @@ def serve():
         os.unlink(FIFO)
 
 
+def grabs():
+    import evdev
+
+    for path in evdev.list_devices():
+        device = evdev.InputDevice(path)
+        if evdev.ecodes.BTN_SOUTH not in device.capabilities().get(evdev.ecodes.EV_KEY, []):
+            continue
+        try:
+            device.grab()
+            device.ungrab()
+            state = "free"
+        except OSError:
+            state = "grabbed"
+        print(path, device.name, state)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     if sys.argv[1] == "serve":
         return serve()
+    if sys.argv[1] == "grabs":
+        return grabs()
     if not os.path.exists(FIFO):
         sys.exit("no pad: start `virtual-pad.py serve` first")
     with open(FIFO, "w") as commands:

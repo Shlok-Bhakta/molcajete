@@ -178,7 +178,12 @@ fn pad_files() -> HashMap<std::path::PathBuf, Vec<RawFd>> {
                 libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
             }
         }
-        files.entry(target).or_default().push(fd);
+        // gilrs also opens a write-only file for rumble on pads that have
+        // it. Nothing is read through that one.
+        let write_only = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE == libc::O_WRONLY;
+        if !write_only {
+            files.entry(target).or_default().push(fd);
+        }
     }
     files
 }
