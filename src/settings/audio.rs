@@ -1,0 +1,182 @@
+//! Sound output and volume, through WirePlumber's `wpctl`.
+//!
+//! `wpctl status` draws a tree; the outputs are the lines under "Sinks:" in
+//! the "Audio" part, the default one marked with `*`:
+//!
+//! ```text
+//! Audio
+//!  ├─ Sinks:
+//!  │  *   79. GA106 High Definition Audio Controller Digital Stereo (HDMI) [vol: 0.92]
+//!  │      81. Soundbar [vol: 0.40 MUTED]
+//!  │
+//!  ├─ Sources:
+//! ```
+
+use super::run;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    /// PipeWire's id for it. Ids change when PipeWire restarts, so they
+    /// are read again each time.
+    pub id: u32,
+    pub name: String,
+    pub default: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Audio {
+    pub outputs: Vec<Output>,
+    /// The default output's volume, 0 to 1 (it can go above 1; shown as 100).
+    pub volume: f32,
+    pub muted: bool,
+}
+
+pub fn parse_status(text: &str) -> Vec<Output> {
+    let mut outputs = Vec::new();
+    let mut section = "";
+    let mut in_sinks = false;
+    for line in text.lines() {
+        // Top-level parts start at the left edge: "Audio", "Video", "Settings".
+        if line.chars().next().is_some_and(|c| c.is_alphabetic()) {
+            section = line.trim();
+            in_sinks = false;
+            continue;
+        }
+        // Drop the tree drawing.
+        let body = line.trim_start_matches(|c: char| c.is_whitespace() || "│├└─".contains(c));
+        if body.ends_with(':') && !body.chars().next().is_some_and(|c| c == '*' || c.is_ascii_digit()) {
+            in_sinks = section == "Audio" && body == "Sinks:";
+            continue;
+        }
+        if !in_sinks || body.is_empty() {
+            continue;
+        }
+        let (default, body) = match body.strip_prefix('*') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, body),
+        };
+        let Some((id, rest)) = body.split_once(". ") else { continue };
+        let Ok(id) = id.trim().parse() else { continue };
+        let name = rest.rsplit_once(" [vol:").map_or(rest, |(name, _)| name).trim().to_string();
+        outputs.push(Output { id, name, default });
+    }
+    outputs
+}
+
+/// `wpctl get-volume @DEFAULT_AUDIO_SINK@`: "Volume: 0.45" or "Volume: 0.45 [MUTED]".
+pub fn parse_volume(text: &str) -> Option<(f32, bool)> {
+    let rest = text.trim().strip_prefix("Volume:")?.trim();
+    let volume = rest.split_whitespace().next()?.parse().ok()?;
+    Some((volume, rest.contains("[MUTED]")))
+}
+
+/// A name for the TV: "GA106 High Definition Audio Controller Digital Stereo
+/// (HDMI)" says little; "TV speakers (HDMI)" says what it is.
+pub fn friendly(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.contains("hdmi") || lower.contains("displayport") {
+        "TV (HDMI)".into()
+    } else if lower.contains("sunshine") {
+        "Streaming (Sunshine)".into()
+    } else if lower.contains("headphone") {
+        "Headphones".into()
+    } else if lower.contains("analog stereo") || lower.contains("speaker") {
+        "Laptop speakers".into()
+    } else {
+        name.to_string()
+    }
+}
+
+pub fn read() -> Result<Audio, String> {
+    let outputs = parse_status(&run::read("wpctl", &["status"])?);
+    let (volume, muted) = parse_volume(&run::read("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap_or_default()).unwrap_or((0., false));
+    Ok(Audio { outputs, volume, muted })
+}
+
+/// Volume as wpctl takes it: "0.65".
+pub fn volume_arg(volume: f32) -> String {
+    format!("{:.2}", volume.clamp(0., 1.))
+}
+
+pub fn set_volume(volume: f32) -> Result<String, String> {
+    run::change("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &volume_arg(volume)], None)
+}
+
+pub fn set_mute(muted: bool) -> Result<String, String> {
+    run::change("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }], None)
+}
+
+pub fn set_default(id: u32) -> Result<String, String> {
+    run::change("wpctl", &["set-default", &id.to_string()], None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATUS: &str = "PipeWire 'pipewire-0' [1.6.6, shlok@guac, cookie:510496258]\n \
+└─ Clients:\n        33. WirePlumber                         [1.6.6, shlok@guac, pid:397656]\n\n\
+Audio\n \
+├─ Devices:\n \
+│      42. GA106 High Definition Audio Controller [alsa]\n \
+│  \n \
+├─ Sinks:\n \
+│  *   79. GA106 High Definition Audio Controller Digital Stereo (HDMI) [vol: 0.92]\n \
+│      81. Soundbar [vol: 0.40 MUTED]\n \
+│  \n \
+├─ Sources:\n \
+│      51. 500 Series Chipset Family HD Audio Stereo Microphone [vol: 1.00]\n \
+│  *   52. 500 Series Chipset Family HD Audio Digital Microphone [vol: 0.46]\n \
+│  \n \
+├─ Filters:\n \
+│  \n \
+└─ Streams:\n        66. PipeWire ALSA [.molcajete-wrapped]\n             71. output_FL       > S85F:playback_FL\t[active]\n\n\
+Video\n \
+├─ Devices:\n \
+│      47. Integrated Camera                   [v4l2]\n \
+├─ Sinks:\n \
+│  \n \
+├─ Sources:\n \
+│  *   49. Integrated Camera (V4L2)\n\n\
+Settings\n \
+└─ Default Configured Devices:\n         0. Audio/Sink    sink-sunshine-stereo\n";
+
+    #[test]
+    fn outputs_are_the_audio_sinks() {
+        let outputs = parse_status(STATUS);
+        assert_eq!(
+            outputs,
+            vec![
+                Output { id: 79, name: "GA106 High Definition Audio Controller Digital Stereo (HDMI)".into(), default: true },
+                Output { id: 81, name: "Soundbar".into(), default: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_sinks() {
+        assert!(parse_status("Audio\n ├─ Sinks:\n │  \n ├─ Sources:\n │  *   52. Mic [vol: 0.46]\n").is_empty());
+        assert!(parse_status("").is_empty());
+    }
+
+    #[test]
+    fn volume_and_mute() {
+        assert_eq!(parse_volume("Volume: 0.92\n"), Some((0.92, false)));
+        assert_eq!(parse_volume("Volume: 0.40 [MUTED]\n"), Some((0.40, true)));
+        assert_eq!(parse_volume("Connection failure\n"), None);
+    }
+
+    #[test]
+    fn names_for_the_tv() {
+        assert_eq!(friendly("GA106 High Definition Audio Controller Digital Stereo (HDMI)"), "TV (HDMI)");
+        assert_eq!(friendly("Built-in Audio Analog Stereo"), "Laptop speakers");
+        assert_eq!(friendly("WH-1000XM4"), "WH-1000XM4");
+    }
+
+    #[test]
+    fn volume_is_kept_within_range() {
+        assert_eq!(volume_arg(0.654), "0.65");
+        assert_eq!(volume_arg(1.4), "1.00");
+        assert_eq!(volume_arg(-0.1), "0.00");
+    }
+}

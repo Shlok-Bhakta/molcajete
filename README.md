@@ -30,7 +30,49 @@ launches things. Everything under "Planned" is not written yet.
   to other shows' and games' pictures every minute and a half. Any input
   brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
-  `MOLCAJETE_MUTE=1` turns them off.
+  `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound.
+
+## Settings
+
+The **Settings** tile, always last on the top row, opens a full-screen page
+with the sections down the left. Up and down pick a section, right or A go
+into its rows, B goes back out and then closes the page. Left and right
+change a choice or a slider; A opens, toggles or asks.
+
+- **Network:** the cable (A shows its address and can disconnect or
+  reconnect it), the Wi-Fi switch, and the networks in range, strongest
+  first. A on a new network asks for its password on the on-screen keyboard;
+  on a saved one it offers Connect or Forget; on the one in use, Disconnect
+  or Forget. "Look for networks again" rescans, and "Join a hidden network"
+  asks for a name and a password. Turning off the only connection asks first.
+- **Bluetooth:** the switch, the paired devices (connect, disconnect,
+  forget), and "Look for devices", which lists what is nearby for 30 seconds;
+  A on one pairs, trusts and connects it.
+- **Controllers:** the controllers plugged in or paired, a shortcut to pair a
+  Bluetooth one, and the buttons worth knowing.
+- **Sound:** the output, the volume, mute, and the interface sounds.
+- **Picture:** resolution, refresh rate, scale and variable refresh. Each
+  change is tried first and goes back by itself after 15 seconds unless A
+  keeps it. The session's own display setup applies again when it restarts.
+- **Power:** the battery, where charging stops, the laptop's performance
+  mode (MSI's msi-ec driver), sleep, restart and turn off (each asks first),
+  and restarting the home screen.
+- **Storage:** each drive's free space, the installed Steam games' size and
+  the home screen's picture cache.
+- **Activity:** live graphs of the last two minutes: processor, graphics,
+  memory, temperatures, network and power, sampled once a second only while
+  the page is open.
+- **About:** the machine, its system and hardware, its address on the
+  network, this home screen's version and the updater's status.
+
+It works through the system's own tools: `nmcli` (NetworkManager),
+`bluetoothctl` (BlueZ), `wpctl` (PipeWire), `wlr-randr`, `systemctl` and
+`nvidia-smi`. Wi-Fi passwords are handed to NetworkManager on standard input,
+never on a command line. Writing the charge limit and the performance mode
+needs the system to let the user write those files; until then the page says
+so. A test copy (`MOLCAJETE_DRY_LAUNCH`) only logs what it would change.
+`MOLCAJETE_PREVIEW_SETTINGS=network` (or `sound:2`, `network:password`) opens
+the page at start, for screenshots.
 
 ## Jellyfin
 
@@ -168,7 +210,6 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 - An on-screen keyboard that types into any app.
 - Jellyfin shows and movies on the home screen, played through mpv.
 - Phones as extra controllers, joined by scanning a QR code.
-- System settings: network, Bluetooth, sound, picture.
 
 ## Licence
 

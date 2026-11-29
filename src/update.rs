@@ -58,6 +58,11 @@ fn status_file() -> Option<PathBuf> {
     Some(state.join("molcajete/update"))
 }
 
+/// The updater's status as it is now, if it has written one.
+pub fn read_status() -> Option<Status> {
+    parse(&fs::read_to_string(status_file()?).ok()?)
+}
+
 /// Sends the updater's status each time the file changes.
 pub fn watch() -> UnboundedReceiver<Status> {
     let (send, receive) = unbounded();

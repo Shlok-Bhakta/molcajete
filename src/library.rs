@@ -32,6 +32,8 @@ pub struct Item {
     pub connects_jellyfin: bool,
     /// The tile that opens the search page.
     pub opens_search: bool,
+    /// The tile that opens the Settings page, always the last on Home.
+    pub opens_settings: bool,
     /// For Steam games: what Steam's files say about it, for the download
     /// bar on its tile.
     pub game: Option<steam::Game>,
@@ -78,7 +80,14 @@ pub fn shelves() -> Vec<Shelf> {
     }
     // The game shelves come a moment later from the home screen's watcher
     // (home/games.rs), which may first have tile pictures to make.
+    apps.push(settings_tile());
     vec![Shelf { name: "Home".into(), items: apps, kind: Kind::Home }]
+}
+
+/// Adds a tile to the Home shelf, before the Settings tile, which stays last.
+pub fn add_to_home(items: &mut Vec<Item>, item: Item) {
+    let at = items.iter().position(|item| item.opens_settings).unwrap_or(items.len());
+    items.insert(at, item);
 }
 
 /// How many games Jump back in shows, as on a console's home screen: the
@@ -153,6 +162,7 @@ fn apps() -> Vec<Item> {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        opens_settings: false,
         game: None,
     };
     vec![
@@ -267,6 +277,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        opens_settings: false,
         game: Some(game.clone()),
     }
 }
@@ -305,6 +316,7 @@ pub fn connect_jellyfin() -> Item {
         media: None,
         connects_jellyfin: true,
         opens_search: false,
+        opens_settings: false,
         game: None,
     }
 }
@@ -323,8 +335,49 @@ pub fn search_tile() -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: true,
+        opens_settings: false,
         game: None,
     }
+}
+
+/// The tile that opens Settings, at the end of the Home shelf.
+pub fn settings_tile() -> Item {
+    Item {
+        title: "Settings".into(),
+        line: "Network, Bluetooth, sound, picture and power".into(),
+        tile: None,
+        hero: None,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: Some(Brand { icon: gear(), from: 0x1a1d2b, to: 0x10161f }),
+        media: None,
+        connects_jellyfin: false,
+        opens_search: false,
+        opens_settings: true,
+        game: None,
+    }
+}
+
+/// A gear for the Settings tile, drawn like the magnifier: thin lavender
+/// lines only, written once to the cache as an SVG.
+fn gear() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/settings.svg");
+    if !path.exists() {
+        fs::create_dir_all(path.parent()?).ok()?;
+        let teeth: String = (0..8)
+            .map(|tooth| {
+                let angle = tooth as f32 * std::f32::consts::TAU / 8.;
+                let (sin, cos) = angle.sin_cos();
+                format!("M{:.1} {:.1} L{:.1} {:.1} ", 32. + cos * 17., 32. + sin * 17., 32. + cos * 25., 32. + sin * 25.)
+            })
+            .collect();
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="32" cy="32" r="15"/><circle cx="32" cy="32" r="6"/><path d="{teeth}"/></g></svg>"##
+        );
+        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+    }
+    Some(path)
 }
 
 /// A magnifying glass for the Search tile, written once to the cache as an
@@ -359,6 +412,7 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, kind: Kind) -> Shelf {
                 media: Some(media),
                 connects_jellyfin: false,
                 opens_search: false,
+        opens_settings: false,
                 game: None,
             })
             .collect(),
