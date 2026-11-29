@@ -29,13 +29,20 @@ pub struct Shelf {
 }
 
 pub fn shelves() -> Vec<Shelf> {
-    let mut shelves = Vec::new();
+    let mut apps = apps();
+    // Games live in Steam Big Picture. The Steam tile borrows a picture from
+    // an installed game, a different one each start.
     let games = steam_games();
     if !games.is_empty() {
-        shelves.push(Shelf { name: "Games", items: games });
+        let pick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_secs() as usize)
+            .unwrap_or(0)
+            % games.len();
+        apps[0].hero = games[pick].hero.clone();
+        apps[0].tile = games[pick].tile.clone();
     }
-    shelves.push(Shelf { name: "Apps", items: apps() });
-    shelves
+    vec![Shelf { name: "Home", items: apps }]
 }
 
 fn apps() -> Vec<Item> {
@@ -50,8 +57,10 @@ fn apps() -> Vec<Item> {
     vec![
         app(
             "Steam",
-            "Store, friends and settings",
-            "steam steam://open/bigpicture",
+            "Games, store and friends, in Big Picture",
+            // A running Steam takes the link; a stopped one has to be started
+            // straight into Big Picture, or it opens its desktop window.
+            "if pgrep -x steam > /dev/null; then steam steam://open/bigpicture; else steam -gamepadui; fi",
             Match::titled("steamwebhelper", "Steam Big Picture Mode"),
         ),
         app(

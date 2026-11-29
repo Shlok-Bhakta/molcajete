@@ -21,6 +21,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// True when Steam (Big Picture or a game it started) has the focus.
+    pub fn steam_in_front(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|window| window.app_id == "steamwebhelper" || window.app_id.starts_with("steam_app_"))
+    }
+
     /// True when nothing else covers the home screen.
     pub fn home_in_front(&self) -> bool {
         self.active.as_ref().is_none_or(|window| window.app_id == HOME_APP_ID)

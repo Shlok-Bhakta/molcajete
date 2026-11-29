@@ -19,9 +19,11 @@ pub enum Nav {
     Select,
     Back,
     /// Select and Start held together: back to the home screen from
-    /// anywhere, leaving any game running behind it. The controller's own
-    /// home button is left to Steam, which uses it for its in-game overlay.
+    /// anywhere, Steam included, leaving whatever was open running.
     Home,
+    /// The controller's home button. Steam owns it while Steam is in front;
+    /// everywhere else it means home.
+    HomeButton,
     /// X (the left face button): close the focused tile's app, from the home
     /// screen only.
     Secondary,
@@ -88,6 +90,7 @@ fn read_pads(send: UnboundedSender<Nav>) {
                 EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
                 EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
                 EventType::ButtonPressed(Button::West, _) => Some(Nav::Secondary),
+                EventType::ButtonPressed(Button::Mode, _) => Some(Nav::HomeButton),
                 EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }

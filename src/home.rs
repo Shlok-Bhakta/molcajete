@@ -91,12 +91,19 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
-                    if nav == Nav::Home {
-                        // Works from inside a game or app; the game keeps running.
+                    // Steam borrows the controllers while it is in front:
+                    // Big Picture and Steam games handle the home button
+                    // themselves. Select + Start always comes back.
+                    let go_home = match nav {
+                        Nav::Home => true,
+                        Nav::HomeButton => !this.screen.steam_in_front(),
+                        _ => false,
+                    };
+                    if go_home {
                         if !this.screen.home_in_front() {
                             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
                         }
-                    } else if this.screen.home_in_front() {
+                    } else if this.screen.home_in_front() && nav != Nav::HomeButton {
                         this.nav(nav, cx);
                     }
                 });
@@ -221,7 +228,7 @@ impl Home {
                     launch(&find.stop());
                 }
             }
-            Nav::Back | Nav::Home => {}
+            Nav::Back | Nav::Home | Nav::HomeButton => {}
         }
         cx.notify();
     }
@@ -411,7 +418,8 @@ impl Render for Home {
                     .flex_col()
                     .justify_between()
                     .child(div().flex().justify_end().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()))
-                    .child(shelf_names)
+                    // One shelf needs no list of shelves.
+                    .children((self.shelves.len() > 1).then_some(shelf_names))
                     .child(
                         div()
                             .flex()
