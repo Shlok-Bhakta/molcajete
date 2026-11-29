@@ -24,7 +24,11 @@ launches things. Everything under "Planned" is not written yet.
 Select **Connect Jellyfin** on the home screen. It shows a six-digit code; in
 any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
 it. The home screen then shows Continue watching, Next up and Recently added
-from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`).
+from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
+followed by one shelf per library (Shows, Movies...) with every series and
+movie in it, sorted by name. The **Search** tile opens a search page with the
+on-screen keyboard up: type a name and the matching series, movies and
+episodes appear as you type. B puts the keyboard away, then leaves the page.
 Selecting something plays it full screen in mpv, straight from the file when
 it is on the same machine, and reports the position back so Jellyfin's own
 apps stay in step. While it plays: A pauses, left and right skip 10 seconds,

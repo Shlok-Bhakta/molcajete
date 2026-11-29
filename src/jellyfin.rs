@@ -147,6 +147,8 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 #[derive(Clone, Debug)]
 pub struct Media {
     pub id: String,
+    /// Jellyfin's item type: `Series`, `Movie`, `Episode`...
+    pub kind: String,
     pub title: String,
     pub line: String,
     pub tile: Option<PathBuf>,
@@ -157,6 +159,16 @@ pub struct Media {
     /// Chapter starts in seconds, with their names.
     pub chapters: Vec<(f64, String)>,
     pub trickplay: Option<Trickplay>,
+    /// Where the tile and background pictures come from, for items read
+    /// without their pictures (see `fetch_tile` and `fetch_hero`).
+    pub art: Art,
+}
+
+/// The item and image type of a picture on the server: `(owner id, kind)`.
+#[derive(Clone, Debug, Default)]
+pub struct Art {
+    pub tile: Option<(String, &'static str)>,
+    pub hero: Option<(String, &'static str)>,
 }
 
 /// Jellyfin's seek preview pictures: sheets of small frames, one every
@@ -173,7 +185,7 @@ pub struct Trickplay {
 }
 
 pub struct MediaShelf {
-    pub name: &'static str,
+    pub name: String,
     pub items: Vec<Media>,
 }
 
@@ -195,7 +207,10 @@ pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     Ok(shelves
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
-        .map(|(name, items)| MediaShelf { name, items: items.iter().filter_map(|item| media(item, token)).collect() })
+        .map(|(name, items)| MediaShelf {
+            name: name.into(),
+            items: items.iter().filter_map(|item| media(item, token, true)).collect(),
+        })
         .filter(|shelf| !shelf.items.is_empty())
         .collect())
 }
@@ -204,7 +219,10 @@ fn list(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
 }
 
-fn media(item: &Value, token: Option<&str>) -> Option<Media> {
+/// Reads one item. With `download` false, pictures not yet in the cache are
+/// left out (and can be fetched later from `Media::art`), so long lists read
+/// quickly.
+fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
     let id = item["Id"].as_str()?.to_string();
     let kind = item["Type"].as_str().unwrap_or("");
     let name = item["Name"].as_str().unwrap_or("").to_string();
@@ -217,7 +235,13 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
                 item["IndexNumber"].as_u64().unwrap_or(0)
             ),
         ),
-        "Series" => (name.clone(), "Series".to_string()),
+        "Series" => (
+            name.clone(),
+            match item["ProductionYear"].as_u64() {
+                Some(year) => format!("Series  ·  {year}"),
+                None => "Series".to_string(),
+            },
+        ),
         _ => (name.clone(), item["ProductionYear"].as_u64().map(|year| year.to_string()).unwrap_or_default()),
     };
     let resume_ticks = item["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0);
@@ -235,12 +259,12 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
     } else {
         item["ParentThumbItemId"].as_str().map(|parent| (parent.to_string(), "Thumb"))
     };
-    let tile = thumb
-        .clone()
-        .or_else(|| backdrop.clone())
-        .and_then(|(owner, kind)| picture(&owner, kind, 720, token))
-        .and_then(|path| crate::library::tile_picture(&path));
-    let hero = backdrop.and_then(|(owner, kind)| picture(&owner, kind, 1920, token));
+    // Thumb is made for wide tiles; a backdrop is wide too; a primary
+    // picture (a poster, for movies) is cut down to 16:9 as a last resort.
+    let primary = has("Primary").then(|| (id.clone(), "Primary"));
+    let art = Art { tile: thumb.or_else(|| backdrop.clone()).or(primary), hero: backdrop };
+    let tile = art.tile.as_ref().and_then(|(owner, kind)| tile(owner, kind, token, download));
+    let hero = art.hero.as_ref().and_then(|(owner, kind)| picture(owner, kind, 1920, token, download));
 
     let chapters = item["Chapters"]
         .as_array()
@@ -269,6 +293,7 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
     });
     Some(Media {
         id,
+        kind: kind.to_string(),
         title,
         line,
         tile,
@@ -277,15 +302,94 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
         resume_ticks,
         chapters,
         trickplay,
+        art,
     })
 }
 
-/// Downloads a picture once and returns where it is kept.
-fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>) -> Option<PathBuf> {
+fn tile(owner: &str, kind: &str, token: Option<&str>, download: bool) -> Option<PathBuf> {
+    crate::library::tile_picture(&picture(owner, kind, 720, token, download)?)
+}
+
+/// Downloads a tile picture left out when the item was read.
+pub fn fetch_tile(session: &Session, media: &Media) -> Option<PathBuf> {
+    let (owner, kind) = media.art.tile.as_ref()?;
+    tile(owner, kind, Some(&session.token), true)
+}
+
+/// Downloads a background picture left out when the item was read.
+pub fn fetch_hero(session: &Session, media: &Media) -> Option<PathBuf> {
+    let (owner, kind) = media.art.hero.as_ref()?;
+    picture(owner, kind, 1920, Some(&session.token), true)
+}
+
+/// Every series and movie in each of the user's libraries, sorted by name,
+/// one shelf per library. Pictures already in the cache are filled in; the
+/// rest are left for `fetch_tile`, so this returns in a moment even for a
+/// large library.
+pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let views = get(&format!("/UserViews?userId={user}"), token)?;
+    let mut shelves = Vec::new();
+    for view in list(&views["Items"]) {
+        // Music, photos, playlists and the like have no series or movies.
+        if !matches!(view["CollectionType"].as_str(), None | Some("tvshows" | "movies" | "mixed")) {
+            continue;
+        }
+        let (Some(id), Some(name)) = (view["Id"].as_str(), view["Name"].as_str()) else { continue };
+        let items = get(
+            &format!(
+                "/Items?userId={user}&parentId={id}&recursive=true&includeItemTypes=Series,Movie\
+                 &sortBy=SortName&sortOrder=Ascending&fields=Path,ParentId,Chapters,Trickplay"
+            ),
+            token,
+        )?;
+        let items: Vec<Media> = list(&items["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
+        if !items.is_empty() {
+            shelves.push(MediaShelf { name: name.to_string(), items });
+        }
+    }
+    Ok(shelves)
+}
+
+/// Series, movies and episodes whose name matches `term`. Series and movies
+/// come first. Pictures not in the cache are left for `fetch_tile`.
+pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let reply = get(
+        &format!(
+            "/Items?userId={user}&searchTerm={}&recursive=true&includeItemTypes=Series,Movie,Episode\
+             &limit=40&fields=Path,ParentId,Chapters,Trickplay",
+            encode(term)
+        ),
+        token,
+    )?;
+    let mut found: Vec<Media> = list(&reply["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
+    found.sort_by_key(|media| media.kind == "Episode");
+    Ok(found)
+}
+
+/// Percent-encodes text for a URL query.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// Downloads a picture once and returns where it is kept. With `download`
+/// false, only a picture already kept is returned.
+fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: bool) -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/jellyfin");
     let path = dir.join(format!("{owner}-{kind}-{width}.jpg"));
     if path.exists() {
         return Some(path);
+    }
+    if !download {
+        return None;
     }
     std::fs::create_dir_all(&dir).ok()?;
     let bytes = ureq::get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))

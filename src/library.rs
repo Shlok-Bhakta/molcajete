@@ -30,6 +30,8 @@ pub struct Item {
     pub media: Option<crate::jellyfin::Media>,
     /// The tile that signs in to Jellyfin.
     pub connects_jellyfin: bool,
+    /// The tile that opens the search page.
+    pub opens_search: bool,
 }
 
 #[derive(Clone)]
@@ -41,8 +43,11 @@ pub struct Brand {
 }
 
 pub struct Shelf {
-    pub name: &'static str,
+    pub name: String,
     pub items: Vec<Item>,
+    /// One of Jellyfin's libraries in full, rather than a short list such as
+    /// Continue watching.
+    pub whole_library: bool,
 }
 
 pub fn shelves() -> Vec<Shelf> {
@@ -58,7 +63,7 @@ pub fn shelves() -> Vec<Shelf> {
             % games.len();
         apps[0].hero = games[pick].hero.clone();
     }
-    vec![Shelf { name: "Home", items: apps }]
+    vec![Shelf { name: "Home".into(), items: apps, whole_library: false }]
 }
 
 fn apps() -> Vec<Item> {
@@ -73,6 +78,7 @@ fn apps() -> Vec<Item> {
         brand: Some(Brand { icon: icon_path(icon), from, to }),
         media: None,
         connects_jellyfin: false,
+        opens_search: false,
     };
     vec![
         app(
@@ -174,6 +180,7 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
         brand: None,
         media: None,
         connects_jellyfin: false,
+        opens_search: false,
         title,
     }
 }
@@ -200,12 +207,46 @@ pub fn connect_jellyfin() -> Item {
         brand: Some(Brand { icon: icon_path("org.jellyfin.JellyfinDesktop"), from: 0x1d0f2a, to: 0x062636 }),
         media: None,
         connects_jellyfin: true,
+        opens_search: false,
     }
 }
 
+/// The tile that opens the search page, shown once Jellyfin is signed in.
+pub fn search_tile() -> Item {
+    Item {
+        title: "Search".into(),
+        line: "Find a show, a movie or an episode".into(),
+        tile: None,
+        hero: None,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: Some(Brand { icon: magnifier(), from: 0x1e1b2e, to: 0x14202e }),
+        media: None,
+        connects_jellyfin: false,
+        opens_search: true,
+    }
+}
+
+/// A magnifying glass for the Search tile, written once to the cache as an
+/// SVG so it is drawn like the app icons. Thin lavender lines only.
+pub fn magnifier() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/search.svg");
+    if !path.exists() {
+        fs::create_dir_all(path.parent()?).ok()?;
+        fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="27" cy="27" r="16"/><path d="M39 39 L54 54"/></g></svg>"##,
+        )
+        .ok()?;
+    }
+    Some(path)
+}
+
 /// A shelf of things from Jellyfin.
-pub fn media_shelf(shelf: crate::jellyfin::MediaShelf) -> Shelf {
+pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, whole_library: bool) -> Shelf {
     Shelf {
+        whole_library,
         name: shelf.name,
         items: shelf
             .items
@@ -221,6 +262,7 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf) -> Shelf {
                 brand: None,
                 media: Some(media),
                 connects_jellyfin: false,
+                opens_search: false,
             })
             .collect(),
     }

@@ -176,6 +176,10 @@ pub struct KeyboardView {
     /// Sits at the top of the screen instead of the bottom, for text boxes
     /// that the keyboard would cover.
     pub at_top: bool,
+    /// B closes the keyboard instead of deleting (on the search page, where
+    /// the field is the home screen's own). Only changes the help line; the
+    /// home screen handles the key.
+    pub b_closes: bool,
 }
 
 impl KeyboardView {
@@ -199,6 +203,7 @@ impl KeyboardView {
             typist,
             opened: Instant::now(),
             at_top: false,
+            b_closes: false,
         }
     }
 
@@ -364,7 +369,11 @@ impl Render for KeyboardView {
                         div()
                             .text_size(u(18.))
                             .text_color(rgb(SUBTEXT))
-                            .child("A type · B delete · X space · Y shift · LB/RB previous/next field · triggers move cursor · Start enter · right stick moves up/down · Home closes"),
+                            .child(if self.b_closes {
+                                "A type · ⌫ delete · X space · Y shift · Start to the results · right stick moves up/down · B or Home closes"
+                            } else {
+                                "A type · B delete · X space · Y shift · LB/RB previous/next field · triggers move cursor · Start enter · right stick moves up/down · Home closes"
+                            }),
                     ),
             )
     }
