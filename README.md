@@ -18,6 +18,9 @@ launches things. Everything under "Planned" is not written yet.
   opens the focused item.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
   which matters on an OLED TV.
+- Plays short, quiet sounds when focus moves or something opens, and a very
+  soft background of slow notes while the home screen is in front and
+  nothing plays. `MOLCAJETE_MUTE=1` turns all sound off.
 
 ## Jellyfin
 
@@ -113,4 +116,8 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 ## Licence
 
 MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
-`assets/fonts/OFL.txt`.
+`assets/fonts/OFL.txt`. The interface sounds in `assets/sounds` come from
+Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) pack,
+which is public domain (CC0); see `assets/sounds/License.txt`.
+`scripts/sounds.sh` shows how they were converted. The background music is
+generated in code.

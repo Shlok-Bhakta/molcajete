@@ -140,6 +140,7 @@ impl Home {
             while let Some(snapshot) = screen.next().await {
                 if this.update(cx, |this, cx| {
                     this.screen = snapshot;
+                    sound::ambient(this.screen.home_in_front() && this.player.is_none());
                     this.place_running_games();
                     cx.notify();
                 })
@@ -468,6 +469,7 @@ impl Home {
                 if let Some(handle) = self.player.take() {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
+                sound::ambient(self.screen.home_in_front());
                 // Continue watching and Next up have changed.
                 if let Some(session) = self.jellyfin.clone() {
                     let events = self.events.clone();
