@@ -201,14 +201,12 @@ impl Home {
     /// the dimmed screen to turn through (idle.rs). One at a time, off the
     /// interface thread; each is claimed through the same bookkeeping as
     /// `want_hero` only as its download starts, so the two never fetch one
-    /// picture twice at once and a slow one never holds up the rest.
+    /// picture twice at once, and a slow download here never stops focus
+    /// fetching a later one.
     pub(super) fn fetch_heroes(&mut self, count: usize) {
         let Some(session) = self.jellyfin.clone() else { return };
         let mut asked: Vec<jellyfin::Media> = Vec::new();
         for media in self.shelves.iter().flat_map(|shelf| shelf.items.iter()).filter_map(|item| item.media.as_ref()) {
-            if asked.len() >= count {
-                break;
-            }
             // The same item can sit on several shelves.
             if media.hero.is_none() && media.art.hero.is_some() && !asked.iter().any(|one| one.id == media.id) {
                 asked.push(media.clone());
@@ -219,11 +217,17 @@ impl Home {
         }
         let events = self.events.clone();
         std::thread::spawn(move || {
+            // Only downloads count: ones skipped below leave room for later shelves.
+            let mut fetched = 0;
             for media in asked {
+                if fetched >= count {
+                    return;
+                }
                 // Focus may have fetched it, or be fetching it, meanwhile.
                 if !hero_asks().ask(&media.id, Instant::now()) {
                     continue;
                 }
+                fetched += 1;
                 let hero = jellyfin::fetch_hero(&session, &media);
                 hero_asks().finish(&media.id, hero.is_some(), Instant::now());
                 if let Some(hero) = hero
