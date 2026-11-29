@@ -223,12 +223,13 @@ fn the_network_in_use_offers_to_leave_or_forget_it() {
     assert!(matches!(acts[0], Act::Down { uuid, .. } if uuid == "u-home"));
     assert!(matches!(acts[1], Act::Forget { uuid, .. } if uuid == "u-home"));
     assert_eq!(acts[2], &Act::Close);
-    // Down to Close and press it: nothing happens.
-    press(&mut page, &[Nav::Down, Nav::Down, Nav::Down, Nav::Select]);
+    // Close is chosen to start, so a stray A changes nothing.
+    assert!(matches!(&page.popup, Some(Popup::Ask { at: 2, .. })));
+    press(&mut page, &[Nav::Select]);
     assert!(page.popup.is_none());
     assert!(page.busy.is_empty());
     // Forget it this time.
-    press(&mut page, &[Nav::Select, Nav::Down, Nav::Select]);
+    press(&mut page, &[Nav::Select, Nav::Up, Nav::Select]);
     assert_eq!(page.busy, vec![(Key::Wifi("Home".into()), "Forgetting…".to_string())]);
     // A press on a row that is busy goes nowhere.
     press(&mut page, &[Nav::Select]);

@@ -37,6 +37,11 @@ impl Wifi {
         self.security.contains("802.1X")
     }
 
+    /// WPA3 and nothing older: joins with SAE instead of a WPA2 key.
+    pub fn wpa3_only(&self) -> bool {
+        self.security.contains("WPA3") && !self.security.contains("WPA2") && !self.security.contains("WPA1")
+    }
+
     /// Signal as bars, 0 to 4.
     pub fn bars(&self) -> u8 {
         match self.signal {
@@ -323,7 +328,7 @@ pub fn password_file(password: &str) -> String {
 /// straight away; a secured one gets a profile without the password, which
 /// is then brought up with the password on standard input. If that fails
 /// (a wrong password, most likely) the new profile is removed again.
-pub fn join(ssid: &str, password: Option<&str>, hidden: bool, device: Option<&str>) -> Result<String, String> {
+pub fn join(ssid: &str, password: Option<&str>, hidden: bool, sae: bool, device: Option<&str>) -> Result<String, String> {
     let mut args: Vec<&str> = vec!["-w", "45", "dev", "wifi", "connect", ssid];
     if let Some(device) = device {
         args.extend(["ifname", device]);
@@ -334,7 +339,7 @@ pub fn join(ssid: &str, password: Option<&str>, hidden: bool, device: Option<&st
     let Some(password) = password else {
         return run::change("nmcli", &args, None);
     };
-    let mut add: Vec<&str> = vec!["con", "add", "type", "wifi", "con-name", ssid, "ssid", ssid, "wifi-sec.key-mgmt", "wpa-psk"];
+    let mut add: Vec<&str> = vec!["con", "add", "type", "wifi", "con-name", ssid, "ssid", ssid, "wifi-sec.key-mgmt", if sae { "sae" } else { "wpa-psk" }];
     add.extend(["ifname", device.unwrap_or("*")]);
     if hidden {
         add.extend(["802-11-wireless.hidden", "yes"]);
@@ -352,7 +357,8 @@ pub fn join(ssid: &str, password: Option<&str>, hidden: bool, device: Option<&st
 
 /// The new profile's UUID from "Connection 'Home' (6c1c...) successfully added."
 pub fn parse_added(text: &str) -> Option<String> {
-    let start = text.find('(')? + 1;
+    // The last brackets: a name can have its own, "Cafe (5G)".
+    let start = text.rfind('(')? + 1;
     let end = start + text[start..].find(')')?;
     let uuid = &text[start..end];
     (uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then(|| uuid.to_string())
@@ -421,6 +427,15 @@ mod tests {
     }
 
     #[test]
+    fn wpa3_only_networks() {
+        let wifi = |security: &str| Wifi { ssid: String::new(), signal: 50, security: security.into(), in_use: false, saved: None };
+        assert!(wifi("WPA3").wpa3_only());
+        assert!(!wifi("WPA2 WPA3").wpa3_only());
+        assert!(!wifi("WPA2").wpa3_only());
+        assert!(!wifi("").wpa3_only());
+    }
+
+    #[test]
     fn signal_bars() {
         let bars = |signal| Wifi { ssid: String::new(), signal, security: String::new(), in_use: false, saved: None }.bars();
         assert_eq!([bars(0), bars(19), bars(20), bars(44), bars(45), bars(70), bars(100)], [1, 1, 2, 2, 3, 4, 4]);
@@ -477,6 +492,10 @@ mod tests {
             Some("6c1c2bd5-1a5b-4b5e-9a66-4f6f2b4b2f1a")
         );
         assert_eq!(parse_added("Connection 'A (b)' (oops) successfully added."), None);
+        assert_eq!(
+            parse_added("Connection 'Cafe (5G)' (6c1c2bd5-1a5b-4b5e-9a66-4f6f2b4b2f1a) successfully added.").as_deref(),
+            Some("6c1c2bd5-1a5b-4b5e-9a66-4f6f2b4b2f1a")
+        );
     }
 
     #[test]

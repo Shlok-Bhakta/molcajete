@@ -60,6 +60,8 @@ const NOTE_TIME: Duration = Duration::from_secs(4);
 const TRIAL_TIME: Duration = Duration::from_secs(15);
 /// The page dims after this long with no input, to rest the panel.
 pub const DIM_AFTER: Duration = Duration::from_secs(180);
+/// A volume read sooner than this after a change here may be from before it.
+const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 /// The longest Wi-Fi password (WPA allows 63).
 const MAX_TEXT: usize = 63;
 
@@ -345,6 +347,25 @@ pub enum Act {
     RevertPicture,
 }
 
+impl Act {
+    /// Cuts a connection off, forgets something or stops the machine.
+    fn risky(&self) -> bool {
+        matches!(
+            self,
+            Act::WifiOff
+                | Act::Down { .. }
+                | Act::Forget { .. }
+                | Act::DeviceDown(_)
+                | Act::BtOff
+                | Act::BtDisconnect { .. }
+                | Act::BtForget { .. }
+                | Act::Sleep
+                | Act::Restart
+                | Act::TurnOff
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickFor {
     Resolution,
@@ -515,16 +536,21 @@ impl Settings {
         matches!(self.popup, Some(Popup::Text { .. }))
     }
 
-    /// Whether the graphs are on screen, so the page should repaint often
-    /// for them to scroll smoothly.
+    /// Whether the page should repaint often (about 15 times a second,
+    /// from the home screen's timer): the graphs scroll, and a picture
+    /// trial counts down.
     pub fn moving(&self) -> bool {
-        self.section() == Section::Activity
-            || self.opened.elapsed() < OPEN_TIME
+        self.section() == Section::Activity || matches!(self.popup, Some(Popup::Trial { .. })) || self.animating()
+    }
+
+    /// Whether something is coming in, going or sliding: drawn every frame.
+    pub fn animating(&self) -> bool {
+        self.opened.elapsed() < OPEN_TIME
             || self.closing.is_some()
             || self.popup_at.elapsed() < POPUP_TIME
             || self.moved_at.elapsed() < MOVE_TIME
             || self.section_at.elapsed() < MOVE_TIME
-            || matches!(self.popup, Some(Popup::Trial { .. }))
+            || self.note.as_ref().is_some_and(|(_, _, at)| at.elapsed() < Duration::from_millis(250) || at.elapsed() > NOTE_TIME - Duration::from_millis(250))
     }
 
     /// Stops the background reading. Called when the page goes away.
@@ -575,7 +601,7 @@ impl Settings {
             Update::Bluetooth(bluetooth) => self.state.bluetooth = Some(bluetooth),
             Update::Audio(audio) => {
                 // A read from before the last change here would undo the slider.
-                let settling = self.volume.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(1500));
+                let settling = self.volume.is_some_and(|(_, at)| at.elapsed() < VOLUME_SETTLE);
                 let mut audio = audio;
                 if settling
                     && let (Ok(audio), Some((volume, _))) = (&mut audio, self.volume)
@@ -610,6 +636,10 @@ impl Settings {
                 }
             }
             Err(error) => match done.failed {
+                // Only over nothing: a picture being tried must keep its
+                // countdown, and a box the user did not just ask for would
+                // come out of nowhere.
+                Failed::AskAgain { .. } if self.popup.is_some() => self.say(network::join_error(&error), true),
                 Failed::AskAgain { ssid, hidden } => {
                     sound::play(Sound::Error);
                     self.popup = Some(Popup::Text {
@@ -829,7 +859,7 @@ impl Settings {
         if audio.outputs.is_empty() {
             rows.push(Row::new(Key::Info("no-output"), "No sound output", Kind::Info(String::new())));
         }
-        let volume = self.volume.map_or(audio.volume, |(volume, _)| volume);
+        let volume = self.volume.filter(|(_, at)| at.elapsed() < VOLUME_SETTLE).map_or(audio.volume, |(volume, _)| volume);
         rows.push(Row::new(Key::Volume, "Volume", Kind::Slider(volume.clamp(0., 1.))));
         rows.push(Row::new(Key::Mute, "Mute", Kind::Toggle(audio.muted)));
         rows.push(Row::new(Key::UiSounds, "Interface sounds", Kind::Toggle(sound::enabled())).sub("The soft bubbles as you move"));
@@ -863,7 +893,11 @@ impl Settings {
         if let Some(battery) = &power.battery {
             rows.push(Row::new(Key::Battery, "Battery", Kind::Info(power::battery_words(battery, power.plugged_in))));
         }
-        if let Some(limit) = power.charge_limit {
+        // Without permission to change them, the limit and the mode are just shown.
+        if let (Some(limit), None) = (power.charge_limit, &power.charge_limit_file) {
+            rows.push(Row::new(Key::ChargeLimit, "Stops charging at", Kind::Info(format!("{limit}%"))).sub("Set in the system's configuration"));
+        }
+        if let (Some(limit), Some(_)) = (power.charge_limit, &power.charge_limit_file) {
             let options: Vec<String> = power::CHARGE_LIMITS.iter().map(|limit| format!("{limit}%")).collect();
             let at = power::CHARGE_LIMITS.iter().position(|option| *option == limit).unwrap_or(1);
             rows.push(
@@ -872,16 +906,20 @@ impl Settings {
             );
         }
         if let Some(mode) = &power.performance
+            && power.performance_modes.is_empty()
+        {
+            rows.push(Row::new(Key::Performance, "Performance", Kind::Info(power::performance_words(mode))).sub("Set in the system's configuration"));
+        }
+        if let Some(mode) = &power.performance
             && !power.performance_modes.is_empty()
         {
             let options: Vec<String> = power.performance_modes.iter().map(|mode| power::performance_words(mode)).collect();
             let at = power.performance_modes.iter().position(|option| option == mode).unwrap_or(0);
             rows.push(Row::new(Key::Performance, "Performance", Kind::Choose { options, at }).sub("Fans and speed"));
         }
-        let sleep = Row::new(Key::Sleep, "Sleep now", Kind::Action);
         rows.push(match power.can_sleep.as_str() {
-            "no" | "na" => sleep.sub("Sleep is turned off on this machine"),
-            _ => sleep.sub("Any button wakes it"),
+            "no" | "na" => Row::new(Key::Sleep, "Sleep", Kind::Info("Off".into())).sub("Turned off in this machine's configuration"),
+            _ => Row::new(Key::Sleep, "Sleep now", Kind::Action).sub("Any button wakes it"),
         });
         rows.push(Row::new(Key::Restart, "Restart", Kind::Action));
         rows.push(Row::new(Key::TurnOff, "Turn off", Kind::Action));
@@ -1042,6 +1080,9 @@ impl Settings {
             return;
         }
         self.volume = Some((to, Instant::now()));
+        if let Some(Ok(audio)) = &mut self.state.audio {
+            audio.volume = to;
+        }
         *self.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(to);
         // The move sound plays at the new volume: a way to hear it.
         sound::play(Sound::Move);
@@ -1190,7 +1231,13 @@ impl Settings {
         let Some(Ok(network)) = &self.state.network else { return Outcome::Stay };
         let Some(wifi) = network.networks.iter().find(|wifi| wifi.ssid == ssid).cloned() else { return Outcome::Stay };
         let only = network.only_wifi_online();
-        let profile = network.profile_for(&ssid).cloned();
+        // The one in use is found by the device's connection, whatever its
+        // profile is called.
+        let in_use = wifi.in_use.then(|| network.wifi_device.as_ref().map(|device| device.connection.clone())).flatten();
+        let profile = network
+            .profile_for(&ssid)
+            .or_else(|| in_use.and_then(|name| network.profiles.iter().find(|profile| profile.name == name)))
+            .cloned();
         if wifi.in_use {
             let mut body = vec![format!("Connected, signal {}%", wifi.signal)];
             if let Some(address) = &network.wifi_details.address {
@@ -1328,7 +1375,10 @@ impl Settings {
     fn ask(&mut self, title: &str, body: Vec<String>, mut buttons: Vec<(String, Act)>) {
         sound::play(Sound::Select);
         buttons.push(("Close".into(), Act::Close));
-        self.popup = Some(Popup::Ask { title: title.into(), body, buttons, at: 0 });
+        // A stray A must not drop the connection or turn the machine off:
+        // when the first choice is one of those, Close is chosen to start.
+        let at = if buttons[0].1.risky() { buttons.len() - 1 } else { 0 };
+        self.popup = Some(Popup::Ask { title: title.into(), body, buttons, at });
         self.popup_at = Instant::now();
     }
 
@@ -1498,10 +1548,15 @@ impl Settings {
             _ => None,
         };
         let failed = if password.is_some() { Failed::AskAgain { ssid: ssid.clone(), hidden } } else { Failed::Say };
+        // A WPA3-only network takes SAE, not a WPA2 key.
+        let sae = match &self.state.network {
+            Some(Ok(network)) => network.networks.iter().find(|wifi| wifi.ssid == ssid).is_some_and(network::Wifi::wpa3_only),
+            _ => false,
+        };
         let key = if hidden { Key::WifiHidden } else { Key::Wifi(ssid.clone()) };
         let worked = format!("Connected to {ssid}");
         self.spawn(key, "Joining…".into(), worked, part::NETWORK, failed, move || {
-            network::join(&ssid, password.as_deref(), hidden, device.as_deref()).map_err(|error| network::join_error(&error))
+            network::join(&ssid, password.as_deref(), hidden, sae, device.as_deref()).map_err(|error| network::join_error(&error))
         });
     }
 

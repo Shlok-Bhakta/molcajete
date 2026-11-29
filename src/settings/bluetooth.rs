@@ -196,23 +196,33 @@ pub fn stop_scan() {
     }
 }
 
+/// Whether bluetoothctl's output says it worked: it has to say so (`worked`,
+/// or that it already had), since a run that timed out exits 0 too. When
+/// not, the line starting "Failed", or `otherwise`.
+pub fn outcome(out: &str, worked: &str, otherwise: &str) -> Result<String, String> {
+    if out.contains(worked) || out.contains("AlreadyExists") || out.contains("AlreadyConnected") {
+        return Ok(String::new());
+    }
+    let failed = out.lines().map(str::trim).find(|line| line.starts_with("Failed"));
+    Err(failed.unwrap_or(otherwise).to_string())
+}
+
 /// Pairs with a device found nearby, then trusts and connects it.
 pub fn pair(address: &str) -> Result<String, String> {
-    let paired = run::change("bluetoothctl", &["--timeout", "30", "pair", address], None)?;
-    if !run::dry() && !paired.contains("Pairing successful") && !paired.contains("AlreadyExists") {
-        let reason = paired.lines().rev().map(str::trim).find(|line| line.starts_with("Failed")).unwrap_or("Pairing did not finish");
-        return Err(reason.to_string());
+    let paired = run::change_all("bluetoothctl", &["--timeout", "30", "pair", address])?;
+    if !run::dry() {
+        outcome(&paired, "Pairing successful", "Pairing did not finish. Is it in pairing mode?")?;
     }
     let _ = run::change("bluetoothctl", &["trust", address], None);
     connect(address)
 }
 
 pub fn connect(address: &str) -> Result<String, String> {
-    let out = run::change("bluetoothctl", &["--timeout", "20", "connect", address], None)?;
-    if !run::dry() && out.contains("Failed to connect") {
-        return Err("It did not connect. Is it on and nearby?".into());
+    let out = run::change_all("bluetoothctl", &["--timeout", "20", "connect", address])?;
+    if run::dry() {
+        return Ok(out);
     }
-    Ok(out)
+    outcome(&out, "Connection successful", "It did not connect. Is it on and nearby?")
 }
 
 pub fn disconnect(address: &str) -> Result<String, String> {
@@ -288,6 +298,18 @@ mod tests {
         sort(&mut list);
         let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, vec!["ant", "Bee", "Cat", "zed"]);
+    }
+
+    #[test]
+    fn only_a_run_that_says_so_worked() {
+        assert_eq!(outcome("Attempting to connect to F4:6A:00:00:00:01\nConnection successful\n", "Connection successful", "no"), Ok(String::new()));
+        assert_eq!(
+            outcome("Attempting to connect to F4:6A:00:00:00:01\nFailed to connect: org.bluez.Error.Failed br-connection-page-timeout\n", "Connection successful", "no"),
+            Err("Failed to connect: org.bluez.Error.Failed br-connection-page-timeout".into())
+        );
+        // The timeout ran out (exit 0, nothing said).
+        assert_eq!(outcome("Attempting to pair with F4:6A:00:00:00:01\n", "Pairing successful", "Not paired"), Err("Not paired".into()));
+        assert!(outcome("Failed to pair: org.bluez.Error.AlreadyExists\n", "Pairing successful", "x").is_ok());
     }
 
     #[test]

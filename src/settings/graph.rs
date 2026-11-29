@@ -36,7 +36,9 @@ pub fn card(title: &str, value: String, lines: Vec<Line>, top: f32, scale_words:
     let graph_h = h - 108.;
     let runs: Vec<(Runs, Hsla)> = lines
         .iter()
-        .map(|line| (stats::points(&line.values, top, graph_w, graph_h, slide), color(line.color, 0.85)))
+        // Two units in from the top and bottom, so a line at 0 or at the top
+        // of the scale is not cut in half by the edge.
+        .map(|line| (stats::points(&line.values, top, graph_w, graph_h - 4., slide), color(line.color, 0.85)))
         .collect();
     let keys = (lines.len() > 1).then(|| {
         div().flex().gap(u(18.)).children(lines.iter().map(|line| {
@@ -59,7 +61,7 @@ pub fn card(title: &str, value: String, lines: Vec<Line>, top: f32, scale_words:
                         continue;
                     }
                     let mut path = PathBuilder::stroke(px(2.5 * k));
-                    let at = |(x, y): (f32, f32)| point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k));
+                    let at = |(x, y): (f32, f32)| point(bounds.origin.x + px(x * k), bounds.origin.y + px((y + 2.) * k));
                     path.move_to(at(run[0]));
                     for &point in &run[1..] {
                         path.line_to(at(point));

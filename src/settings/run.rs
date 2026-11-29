@@ -27,6 +27,24 @@ pub fn change(program: &str, args: &[&str], input: Option<&str>) -> Result<Strin
     output(program, args, input)
 }
 
+/// Runs a change and returns everything it printed, whether or not it says
+/// it worked: bluetoothctl prints its errors on standard output and its exit
+/// code does not always tell (it exits 0 when its timeout runs out). A test
+/// copy gets nothing back.
+pub fn change_all(program: &str, args: &[&str]) -> Result<String, String> {
+    if dry() {
+        eprintln!("molcajete: settings would run: {program} {}", shown(args));
+        return Ok(String::new());
+    }
+    let out = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    Ok(strip_ansi(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+}
+
 /// Whether changes are only pretended: in a test copy, and always in the
 /// unit tests, which run on the real machine.
 pub fn dry() -> bool {

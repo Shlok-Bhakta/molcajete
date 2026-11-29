@@ -37,7 +37,7 @@ impl Settings {
             return None;
         }
         let u = |x: f32| px(x * k);
-        if self.moving() || self.note.is_some() {
+        if self.animating() {
             window.request_animation_frame();
         }
         let section = self.section();
@@ -69,7 +69,7 @@ impl Settings {
                     .text_color(rgb(SUBTEXT))
                     .child(clock),
             )
-            .child(self.foot_view(k, dx, dy, hue))
+            .child(self.foot_view(k, dx, dy))
             .children(self.popup_view(k, dx, dy, hue));
         Some(page.into_any_element())
     }
@@ -183,12 +183,12 @@ impl Settings {
             .unwrap_or_else(|| "–".into());
         let line = |name: &'static str, color: u32, pick: fn(&stats::Sample) -> Option<f32>| Line { values: history.series(pick), color, name };
         let cards = vec![
-            graph::card("Processor", percent(latest.cpu), vec![line("CPU", 0xfab387, |s| s.cpu)], 1., "100%".into(), slide, w, h, k),
-            graph::card("Graphics", percent(latest.gpu), vec![line("GPU", 0xa6e3a1, |s| s.gpu)], 1., "100%".into(), slide, w, h, k),
-            graph::card("Memory", memory_words, vec![line("In use", 0xcba6f7, |s| s.memory)], 1., "100%".into(), slide, w, h, k),
+            graph::card("Processor", percent(latest.cpu), vec![line("CPU", 0xfab387, |s| s.cpu)], 1., String::new(), slide, w, h, k),
+            graph::card("Graphics", percent(latest.gpu), vec![line("GPU", 0xa6e3a1, |s| s.gpu)], 1., String::new(), slide, w, h, k),
+            graph::card("Memory", memory_words, vec![line("In use", 0xcba6f7, |s| s.memory)], 1., String::new(), slide, w, h, k),
             graph::card(
                 "Temperature",
-                format!("{}  {}", degrees(latest.cpu_temp), degrees(latest.gpu_temp)),
+                format!("CPU {}   GPU {}", degrees(latest.cpu_temp), degrees(latest.gpu_temp)),
                 vec![line("CPU", 0xfab387, |s| s.cpu_temp), line("GPU", 0xa6e3a1, |s| s.gpu_temp)],
                 100.,
                 "100°".into(),
@@ -234,7 +234,7 @@ impl Settings {
             .into_any_element()
     }
 
-    fn foot_view(&self, k: f32, dx: f32, dy: f32, hue: u32) -> Div {
+    fn foot_view(&self, k: f32, dx: f32, dy: f32) -> Div {
         let u = |x: f32| px(x * k);
         let hint = if self.popup.is_some() {
             ""
@@ -242,6 +242,8 @@ impl Settings {
             let rows = self.rows();
             match rows.get(self.row).map(|row| &row.kind) {
                 Some(Kind::Choose { .. } | Kind::Slider(_)) => "Left and right change it    B back",
+                // The cable's details open with A.
+                Some(Kind::Info(_)) if rows[self.row].key == super::Key::Cable => "A details    B back",
                 Some(Kind::Info(_) | Kind::Bar { .. }) => "B back",
                 _ => "A choose    B back",
             }
@@ -256,7 +258,7 @@ impl Settings {
             let shown = (age.as_secs_f32() / fade.as_secs_f32()).min(1.).min((super::NOTE_TIME.saturating_sub(age)).as_secs_f32() / fade.as_secs_f32());
             div()
                 .text_size(u(34.))
-                .text_color(if *error { rgb(RED) } else { rgb(hue) })
+                .text_color(if *error { rgb(RED) } else { rgb(TEXT) })
                 .opacity(shown.clamp(0., 1.))
                 .child(text.clone())
         });
@@ -288,7 +290,7 @@ impl Settings {
         // Text boxes sit high, above the keyboard.
         let (top, width) = match popup {
             Popup::Text { .. } => (110., 1000.),
-            Popup::List { .. } => (150., 760.),
+            Popup::List { .. } => (210., 760.),
             _ => (250., 900.),
         };
         let card = div()
@@ -366,7 +368,14 @@ impl Settings {
                                 .map(|(index, name)| button(name, *focus == TextFocus::Button(index), hue, k).px(u(28.))),
                         ),
                     )
-                    .child(line("A on the box brings up the keyboard. Start on the keyboard joins.".into(), OVERLAY))
+                    .child(line(
+                        match purpose {
+                            TextFor::Password { .. } => "A on the box brings up the keyboard. Start on the keyboard joins.",
+                            TextFor::HiddenName => "A on the box brings up the keyboard. Start on the keyboard goes on to the password.",
+                        }
+                        .into(),
+                        OVERLAY,
+                    ))
             }
             Popup::Trial { until, at, .. } => {
                 let left = until.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;
@@ -437,7 +446,7 @@ fn row_view(row: &Row, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32)
                 .items_center()
                 .gap(u(22.))
                 .child(meter(*value, hue, focused, k))
-                .child(div().w(u(64.)).text_size(u(34.)).text_color(right_tone).child(format!("{:.0}", value * 100.)))
+                .child(div().w(u(64.)).flex().justify_end().text_size(u(34.)).text_color(right_tone).child(format!("{:.0}", value * 100.)))
                 .into_any_element(),
             Kind::Radio(on) => div()
                 .text_size(u(34.))
@@ -549,7 +558,8 @@ fn pads_view(pads: &[super::controllers::Pad], k: f32) -> Div {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(div().size(u(22.)).rounded_full().bg(color(dot, if empty { 0.3 } else { 1. })))
+            // A ring, so it is not taken for the focus mark.
+            .child(div().flex_none().size(u(22.)).rounded_full().border_2().border_color(color(dot, if empty { 0.3 } else { 0.9 })))
             .child(div().text_size(u(30.)).line_height(relative(1.15)).text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
             .child(div().text_size(u(24.)).text_color(color(TEXT, 0.5)).child(link))
     };

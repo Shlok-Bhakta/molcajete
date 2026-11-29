@@ -28,8 +28,10 @@ pub struct Drive {
 }
 
 impl Drive {
+    /// How full it looks: everything that is not free, as the words say
+    /// ("free of"), so space kept back for root counts as taken.
     pub fn used_share(&self) -> f32 {
-        if self.size == 0 { 0. } else { (self.used as f64 / self.size as f64) as f32 }
+        if self.size == 0 { 0. } else { (self.size.saturating_sub(self.free) as f64 / self.size as f64) as f32 }
     }
 
     /// "This machine" for the system drive, else the folder it is mounted at.
@@ -252,7 +254,7 @@ mod tests {
         assert_eq!(drives[0], Drive { mount: "/".into(), size: 988620103680, used: 496545038336, free: 441780490240 });
         assert_eq!(drives[0].label(), "This machine");
         assert_eq!(drive_words(&drives[0]), "442 GB free of 989 GB");
-        assert!((drives[0].used_share() - 0.5022).abs() < 0.001);
+        assert!((drives[0].used_share() - 0.5531).abs() < 0.001);
         assert_eq!(drives[1].mount, "/mnt/Media Drive");
         assert_eq!(drives[1].label(), "Media Drive");
     }

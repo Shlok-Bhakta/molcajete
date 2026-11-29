@@ -14,10 +14,12 @@ use super::{run, stats};
 pub struct Power {
     pub battery: Option<stats::Battery>,
     pub plugged_in: Option<bool>,
-    /// Where charging stops, in percent, and the file that holds it.
+    /// Where charging stops, in percent, and the file that holds it when
+    /// this user may write it.
     pub charge_limit: Option<u8>,
     pub charge_limit_file: Option<PathBuf>,
-    /// msi-ec's "shift mode" (eco, comfort, turbo...) and the ones on offer.
+    /// msi-ec's "shift mode" (eco, comfort, turbo...) and the ones on offer,
+    /// which are empty when this user may not change it.
     pub performance: Option<String>,
     pub performance_modes: Vec<String>,
     /// What logind says about sleeping: "yes", "no", "challenge" (needs a
@@ -39,11 +41,23 @@ pub fn read() -> Power {
         .find(|path| read_trim(&path.join("type")).as_deref() == Some("Mains"))
         .and_then(|path| read_trim(&path.join("online")))
         .map(|online| online == "1");
-    let charge_limit_file = battery_dir.map(|path| path.join("charge_control_end_threshold")).filter(|path| path.exists());
-    let charge_limit = charge_limit_file.as_ref().and_then(|path| read_trim(path)?.parse().ok());
-    let performance = read_trim(&PathBuf::from(MSI_EC).join("shift_mode"));
-    let performance_modes = parse_modes(&read_trim(&PathBuf::from(MSI_EC).join("available_shift_modes")).unwrap_or_default());
+    let limit_path = battery_dir.map(|path| path.join("charge_control_end_threshold"));
+    let charge_limit = limit_path.as_ref().and_then(|path| read_trim(path)?.parse().ok());
+    let charge_limit_file = limit_path.filter(|path| writable(path));
+    let shift = PathBuf::from(MSI_EC).join("shift_mode");
+    let performance = read_trim(&shift);
+    let performance_modes = if writable(&shift) {
+        parse_modes(&read_trim(&PathBuf::from(MSI_EC).join("available_shift_modes")).unwrap_or_default())
+    } else {
+        Vec::new()
+    };
     Power { battery, plugged_in, charge_limit, charge_limit_file, performance, performance_modes, can_sleep: can("CanSuspend") }
+}
+
+/// Whether this user may write a file (a test copy pretends it may).
+fn writable(path: &std::path::Path) -> bool {
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return false };
+    path.exists() && (run::dry() || unsafe { libc::access(name.as_ptr(), libc::W_OK) } == 0)
 }
 
 fn read_trim(path: &std::path::Path) -> Option<String> {
