@@ -13,6 +13,7 @@ use crate::{
     Back, Down, Left, Right, Secondary, Select, Up,
     input::{self, Nav},
     library::{Item, Shelf},
+    update::{self, State, Status},
     windows::{self, Snapshot},
 };
 
@@ -22,11 +23,29 @@ const SUBTEXT: u32 = 0xa6adc8;
 const OVERLAY: u32 = 0x6c7086;
 const LAVENDER: u32 = 0xb4befe;
 const GREEN: u32 = 0xa6e3a1;
+const RED: u32 = 0xf38ba8;
 
 /// Seconds for one loop of the whole-screen drift that keeps pixels from resting.
 const DRIFT_PERIOD: f32 = 420.0;
 /// How far the drift moves, at 1080p. Scales with the screen.
 const DRIFT_REACH: f32 = 14.0;
+
+/// How long a notice stays up, and how long it takes to slide in or out.
+const NOTICE_TIME: Duration = Duration::from_secs(7);
+const NOTICE_SLIDE: Duration = Duration::from_millis(380);
+/// A ready update restarts the home screen only after this long without input.
+const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
+
+/// A short message that slides in from a corner and leaves on its own.
+struct Notice {
+    title: String,
+    detail: String,
+    color: u32,
+    /// Small offset from the usual spot, different for each notice, so no
+    /// two notices light exactly the same pixels.
+    nudge: (f32, f32),
+    shown: Instant,
+}
 
 pub struct Home {
     shelves: Vec<Shelf>,
@@ -39,6 +58,12 @@ pub struct Home {
     /// straight from the kernel, so this is how the home screen knows to stop
     /// steering while a game is in front.
     screen: Snapshot,
+    notice: Option<Notice>,
+    notices_shown: usize,
+    last_input: Instant,
+    /// Set when a newer version is installed; the home screen restarts into
+    /// it once it is in front and idle.
+    restart_pending: bool,
 }
 
 impl Home {
@@ -91,12 +116,36 @@ impl Home {
         })
         .detach();
 
-        // Repaint twice a second: moves the drift along and keeps the clock right.
+        let mut updates = update::watch();
+        cx.spawn(async move |this, cx| {
+            while let Some(status) = updates.next().await {
+                if this.update(cx, |this, cx| this.on_update(status, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Repaint twice a second: moves the drift along, keeps the clock right
+        // and checks whether a pending update can restart now.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
+                let quit = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.restart_pending
+                        && this.screen.home_in_front()
+                        && this.last_input.elapsed() >= RESTART_AFTER_IDLE
+                        && this.notice.as_ref().is_none_or(|notice| notice.shown.elapsed() >= Duration::from_secs(3))
+                });
+                match quit {
+                    // The session starts the new version straight away.
+                    Ok(true) => {
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(_) => break,
                 }
             }
         })
@@ -109,11 +158,50 @@ impl Home {
             started: Instant::now(),
             focus,
             screen: Snapshot::default(),
+            notice: None,
+            notices_shown: 0,
+            last_input: Instant::now(),
+            restart_pending: false,
         }
     }
 
     fn focused(&self) -> &Item {
         &self.shelves[self.shelf].items[self.item[self.shelf]]
+    }
+
+    fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
+        // A notice that is already up changes in place instead of sliding in again.
+        let (nudge, shown) = match &self.notice {
+            Some(old) if old.shown.elapsed() < NOTICE_TIME - NOTICE_SLIDE => {
+                (old.nudge, Instant::now() - NOTICE_SLIDE)
+            }
+            _ => {
+                self.notices_shown += 1;
+                // Spread over a few spots without anything random.
+                let n = self.notices_shown as f32;
+                (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Instant::now())
+            }
+        };
+        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, shown });
+    }
+
+    fn on_update(&mut self, status: Status, cx: &mut Context<Self>) {
+        let running = update::running_version();
+        if running.as_deref() == Some(status.version.as_str()) {
+            return; // Already running this one.
+        }
+        let version = status.short_version().to_string();
+        match status.state {
+            State::Downloading => self.notify(format!("Updating to {version}"), status.message, LAVENDER),
+            State::Ready => {
+                // Test builds and runs outside the TV session do not restart.
+                self.restart_pending = running.is_some();
+                let when = if self.restart_pending { "Restarting in a moment" } else { "Installed" };
+                self.notify(format!("Updated to {version}"), format!("{when}  ·  {}", status.message), GREEN);
+            }
+            State::Failed => self.notify("Update failed", status.message, RED),
+        }
+        cx.notify();
     }
 
     /// Whether the item's app or game has a window open.
@@ -122,6 +210,7 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
         let count = self.shelves[self.shelf].items.len();
         let item = &mut self.item[self.shelf];
         match nav {
@@ -147,6 +236,56 @@ impl Home {
     }
 }
 
+impl Home {
+    fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
+        let notice = self.notice.as_ref()?;
+        let age = notice.shown.elapsed();
+        if age >= NOTICE_TIME {
+            self.notice = None;
+            return None;
+        }
+        // 0 while hidden, 1 while fully shown, eased in between.
+        let left = NOTICE_TIME - age;
+        let t = (age.min(left).as_secs_f32() / NOTICE_SLIDE.as_secs_f32()).min(1.);
+        let shown = 1. - (1. - t).powi(3);
+        if t < 1. {
+            window.request_animation_frame();
+        }
+        let u = |x: f32| px(x * k);
+        // Always top right, under the clock; slides in from the right edge.
+        let right = 72. + notice.nudge.0 - dx - (1. - shown) * 140.;
+        let top = 150. + notice.nudge.1 + dy;
+
+        let card = div()
+            .absolute()
+            .w(u(560.))
+            .flex()
+            .gap(u(18.))
+            .items_center()
+            .px(u(26.))
+            .py(u(18.))
+            .rounded(u(22.))
+            // True black inside, a thin coloured line around: nothing bright
+            // and solid for the panel to remember.
+            .bg(hsla(0., 0., 0., 0.92))
+            .border_2()
+            .border_color(rgb(notice.color))
+            .opacity(shown)
+            .child(div().size(u(14.)).flex_none().rounded_full().bg(rgb(notice.color)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
+                    .children((!notice.detail.is_empty()).then(|| {
+                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).truncate().child(notice.detail.clone())
+                    })),
+            );
+        Some(card.top(u(top)).right(u(right)).into_any_element())
+    }
+}
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Everything is laid out for 1920x1080 and scaled to the real screen.
@@ -157,6 +296,7 @@ impl Render for Home {
         // Slow loop that shifts the whole interface, so no bright pixel stays put.
         let phase = self.started.elapsed().as_secs_f32() / DRIFT_PERIOD * std::f32::consts::TAU;
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
+        let notice = self.notice_view(window, k, dx, dy);
 
         let shelf = &self.shelves[self.shelf];
         let focused_index = self.item[self.shelf];
@@ -268,6 +408,7 @@ impl Render for Home {
             .bg(black)
             .font_family("Patrick Hand")
             .children(art)
+            .children(notice)
             .child(
                 div()
                     .absolute()

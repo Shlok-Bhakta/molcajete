@@ -50,6 +50,17 @@ cargo run -- --windowed
 | Select + Start together | Close the app or game in front and return here |
 | Ctrl+Q | Quit |
 
+## Updates
+
+Every push to `main` is built by CI. On the machine it was written for, a
+timer checks GitHub once a minute, downloads a new build as soon as CI has
+published it, and the home screen restarts into it the next time it is in
+front and idle. A notice in the top right says what is happening. The NixOS
+side is in
+[`system/features/molcajete-update`](https://github.com/Shlok-Bhakta/nixos-config/tree/main/system/features/molcajete-update).
+The home screen only reads the status file the updater writes
+(`~/.local/state/molcajete/update`), so any updater can drive it.
+
 ## Use it as the session on NixOS
 
 Add the flake as an input and start `molcajete` from a small Wayland

@@ -5,6 +5,7 @@
 mod home;
 mod input;
 mod library;
+mod update;
 mod windows;
 
 use std::borrow::Cow;
