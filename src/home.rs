@@ -9,8 +9,6 @@ mod ribbon;
 mod search;
 
 use std::{
-    cell::RefCell,
-    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -34,7 +32,7 @@ use crate::{
     detail::{self, Detail},
     grab::{self, Key},
     input::{self, Nav},
-    keyboard::{self, KeyboardView, Typist},
+    keyboard::{self, Action, Board, KeyboardView, Typist},
     jellyfin::{self, MediaShelf, PlayerEvent, Session},
     player::{self, PlayerView},
     library::{self, Item, Shelf},
@@ -133,7 +131,7 @@ pub struct Home {
     /// window has been seen yet. When it closes, the home screen comes back.
     game_from_home: Option<(windows::Match, bool)>,
     keys: UnboundedSender<Key>,
-    typist: Option<Rc<RefCell<Typist>>>,
+    typist: Option<Typist>,
     jellyfin: Option<Session>,
     /// A Quick Connect code waiting to be approved, shown in the middle,
     /// with the page a phone opens to approve it.
@@ -424,6 +422,21 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.open_search(cx));
             });
         }
+        // For screenshots: controller presses for the keyboard opened above,
+        // by name ("right,down,shift"), as if from a pad.
+        // Only in a test copy, which types nothing for real.
+        if let Ok(names) = std::env::var("MOLCAJETE_PREVIEW_KEYS")
+            && crate::dry_launch()
+        {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| {
+                    for key in names.split(',').filter_map(grab::preview_key) {
+                        home.keyboard_key(key, cx);
+                    }
+                });
+            });
+        }
         home
     }
 
@@ -432,25 +445,28 @@ impl Home {
     }
 
     fn open_keyboard(&mut self, cx: &mut Context<Self>) {
-        self.open_keyboard_at(false, cx);
+        self.open_keyboard_at(false, None, cx);
     }
 
     /// The overlay's edge is fixed when it is created, so moving it means
-    /// closing it and opening it again at the other end.
-    fn open_keyboard_at(&mut self, at_top: bool, cx: &mut Context<Self>) {
+    /// closing it and opening it again at the other end, with the same
+    /// `board` (focus and layer).
+    fn open_keyboard_at(&mut self, at_top: bool, board: Option<Board>, cx: &mut Context<Self>) {
         if self.keyboard.is_some() {
             return;
         }
-        if self.typist.is_none() {
+        // On the search page the keyboard edits the home screen's own
+        // field; anywhere else it types through a virtual keyboard.
+        let searching = self.search_in_front() && self.screen.home_in_front();
+        if !searching && self.typist.is_none() {
             match Typist::new() {
-                Ok(typist) => self.typist = Some(Rc::new(RefCell::new(typist))),
+                Ok(typist) => self.typist = Some(typist),
                 Err(error) => {
                     self.notify("Keyboard unavailable", error.to_string(), RED);
                     return;
                 }
             }
         }
-        let Some(typist) = self.typist.clone() else { return };
         let options = WindowOptions {
             titlebar: None,
             focus: false,
@@ -472,16 +488,14 @@ impl Home {
             ..Default::default()
         };
         let already_grabbed = self.keyboard_open.load(Ordering::Relaxed);
-        let searching = self.search_in_front();
         if searching {
             self.search_to_field();
         }
+        let board = board.unwrap_or_else(|| Board::new(searching));
         let view = |cx: &mut gpui::App| {
             cx.new(|cx| {
-                let mut view = KeyboardView::new(typist, cx);
+                let mut view = KeyboardView::new(board, cx);
                 view.at_top = at_top;
-                view.b_closes = searching;
-                view.opaque = searching;
                 view
             })
         };
@@ -511,20 +525,53 @@ impl Home {
     }
 
     fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.search_keyboard_key(key, cx) {
+        let Some(handle) = self.keyboard else {
+            // The pads must never stay grabbed with no keyboard to show for it.
+            self.close_keyboard(cx);
+            return;
+        };
+        let Ok((action, at_top, board)) =
+            handle.update(cx, |view, _, cx| (view.key(key, cx), view.at_top, view.board.clone()))
+        else {
+            // The window went away underneath us.
+            self.keyboard = None;
+            self.close_keyboard(cx);
+            return;
+        };
+        // On the search page the keyboard stays at the bottom: at the top it
+        // would cover the field.
+        if key == Key::Flip && !board.direct {
+            // Keep the grab and the board; only the window moves.
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            self.keyboard = None;
+            self.open_keyboard_at(!at_top, Some(board), cx);
+            if self.keyboard.is_none() {
+                self.close_keyboard(cx);
+            }
             return;
         }
-        if key == Key::Close {
-            self.close_keyboard(cx);
-        } else if key == Key::Flip {
-            // Keep the grab; only the window moves.
-            let at_top = self.keyboard.and_then(|handle| handle.read_with(cx, |view, _| view.at_top).ok()).unwrap_or(false);
-            if let Some(handle) = self.keyboard.take() {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+        if board.direct {
+            self.search_keyboard(action, cx);
+            return;
+        }
+        match action {
+            Action::Close => self.close_keyboard(cx),
+            // OK: Enter, and done with the keyboard. Not over the home screen
+            // itself, which would take that Enter, arriving after the
+            // keyboard is gone, as a press on the focused tile.
+            Action::Accept => {
+                if !self.screen.home_in_front() {
+                    self.type_out(action);
+                }
+                self.close_keyboard(cx);
             }
-            self.open_keyboard_at(!at_top, cx);
-        } else if let Some(handle) = &self.keyboard {
-            let _ = handle.update(cx, |view, _, cx| view.key(key, cx));
+            _ => self.type_out(action),
+        }
+    }
+
+    fn type_out(&mut self, action: Action) {
+        if let Some(typist) = self.typist.as_mut() {
+            typist.act(action);
         }
     }
 
@@ -1200,9 +1247,9 @@ impl Home {
 
     /// A press from a keyboard: a real one, or the on-screen keyboard, which
     /// types into whichever window has focus, this one while the home screen
-    /// is in front. What it types is text, not commands: only the search page
-    /// takes it. Escape exists only on a real keyboard; it puts the on-screen
-    /// one away.
+    /// is in front (except on the search page, which it edits directly).
+    /// What it types is text, not commands: only the search page takes it.
+    /// Escape exists only on a real keyboard; it puts the on-screen one away.
     fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         if self.keyboard.is_some() && !self.search_in_front() {
             if nav == Nav::Back {
