@@ -86,14 +86,16 @@ pub struct Home {
     keys: UnboundedSender<Key>,
     typist: Option<Rc<RefCell<Typist>>>,
     jellyfin: Option<Session>,
-    /// A Quick Connect code waiting to be approved, shown in the middle.
+    /// A Quick Connect code waiting to be approved, shown in the middle,
+    /// with the page a phone opens to approve it.
     connect_code: Option<String>,
+    connect_link: Option<String>,
     events: UnboundedSender<Event>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
 enum Event {
-    Code(String),
+    Code(String, String),
     SignedIn(Session),
     Shelves(Vec<MediaShelf>),
     Failed(String),
@@ -237,6 +239,7 @@ impl Home {
             typist: None,
             jellyfin: None,
             connect_code: None,
+            connect_link: None,
             events,
         };
         home.start_jellyfin();
@@ -358,7 +361,8 @@ impl Home {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let result = jellyfin::quick_connect_start().and_then(|(code, secret)| {
-                let _ = events.unbounded_send(Event::Code(code));
+                let link = format!("{}/web/#/quickconnect", jellyfin::phone_address());
+                let _ = events.unbounded_send(Event::Code(code, link));
                 jellyfin::quick_connect_finish(&secret)
             });
             let _ = events.unbounded_send(match result {
@@ -388,8 +392,12 @@ impl Home {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Code(code) => self.connect_code = Some(code),
+            Event::Code(code, link) => {
+                self.connect_code = Some(code);
+                self.connect_link = Some(link);
+            }
             Event::SignedIn(session) => {
+                self.connect_link = None;
                 let fresh = self.connect_code.take().is_some();
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
@@ -448,12 +456,30 @@ impl Home {
                         .border_2()
                         .border_color(rgb(LAVENDER))
                         .child(div().text_size(u(40.)).text_color(rgb(TEXT)).child("Connect Jellyfin"))
-                        .child(div().text_size(u(120.)).text_color(rgb(TEXT)).child(spaced.trim().to_string()))
                         .child(
                             div()
-                                .text_size(u(28.))
-                                .text_color(rgb(SUBTEXT))
-                                .child("In Jellyfin (this TV or your phone): your profile, then Quick Connect. Enter this code."),
+                                .flex()
+                                .items_center()
+                                .gap(u(56.))
+                                .children(self.connect_link.as_deref().and_then(|link| qr_view(link, 300., k)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(14.))
+                                        .max_w(u(620.))
+                                        .child(div().text_size(u(24.)).text_color(rgb(SUBTEXT)).child("Scan with your phone, sign in, and enter"))
+                                        .child(div().text_size(u(110.)).text_color(rgb(TEXT)).child(spaced.trim().to_string()))
+                                        .child(
+                                            div()
+                                                .text_size(u(22.))
+                                                .text_color(rgb(SUBTEXT))
+                                                .child("Or in any Jellyfin app: your profile, then Quick Connect."),
+                                        )
+                                        .children(self.connect_link.clone().map(|link| {
+                                            div().text_size(u(20.)).text_color(rgb(OVERLAY)).child(link)
+                                        })),
+                                ),
                         )
                         .child(div().text_size(u(22.)).text_color(rgb(OVERLAY)).child("B to put this away")),
                 )
@@ -829,6 +855,34 @@ fn clock() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + offset;
     let (hour, minute) = ((now / 3600).rem_euclid(24), (now / 60).rem_euclid(60));
     format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
+}
+
+/// A QR code drawn from squares: dark modules on a light card, since some
+/// phone cameras will not read light-on-dark codes. It is only up while
+/// signing in, so the light square is no burn-in risk.
+fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let quiet = 2;
+    let cells = width + quiet * 2;
+    let cell = size / cells as f32;
+    let u = |x: f32| px(x * k);
+    let rows = (0..width).map(|y| {
+        div().flex().children((0..width).map(|x| {
+            let dark = colors[y * width + x] == qrcode::Color::Dark;
+            div().w(u(cell)).h(u(cell)).bg(rgb(if dark { 0x11111b } else { TEXT }))
+        }))
+    });
+    Some(
+        div()
+            .flex_none()
+            .p(u(cell * quiet as f32))
+            .rounded(u(12.))
+            .bg(rgb(TEXT))
+            .child(div().flex().flex_col().children(rows))
+            .into_any_element(),
+    )
 }
 
 /// The controller while mpv plays: A pauses, left and right skip 10 seconds,

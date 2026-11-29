@@ -55,6 +55,23 @@ fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
     Ok(response.body_mut().read_json().unwrap_or(Value::Null))
 }
 
+/// The address a phone should use for this server: the machine's Tailscale
+/// name when it has one (works from anywhere on the tailnet), else the
+/// configured address.
+pub fn phone_address() -> String {
+    let tailscale = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+        .ok()
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .and_then(|status| status["Self"]["DNSName"].as_str().map(|name| name.trim_end_matches('.').to_string()))
+        .filter(|name| !name.is_empty());
+    match tailscale {
+        Some(name) => format!("http://{name}:8096"),
+        None => server(),
+    }
+}
+
 // ------------------------------------------------------------- signing in --
 
 #[derive(Clone, Serialize, Deserialize)]
