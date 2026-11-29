@@ -200,7 +200,7 @@ pub fn stop_scan() {
 /// or that it already had), since a run that timed out exits 0 too. When
 /// not, the line starting "Failed", or `otherwise`.
 pub fn outcome(out: &str, worked: &str, otherwise: &str) -> Result<String, String> {
-    if out.contains(worked) || out.contains("AlreadyExists") || out.contains("AlreadyConnected") {
+    if out.contains(worked) || out.contains("org.bluez.Error.AlreadyExists") || out.contains("org.bluez.Error.AlreadyConnected") {
         return Ok(String::new());
     }
     let failed = out.lines().map(str::trim).find(|line| line.starts_with("Failed"));
@@ -266,13 +266,13 @@ impl Pairing {
         match self.stage {
             Stage::Agent if now.contains("Agent registered") => self.next_stage(Stage::Pair, out, "pair"),
             Stage::Agent => Step::Wait,
-            Stage::Pair if now.contains("Pairing successful") || now.contains("AlreadyExists") => {
+            Stage::Pair if now.contains("Pairing successful") || now.contains("org.bluez.Error.AlreadyExists") => {
                 self.next_stage(Stage::Trust, out, "trust")
             }
             Stage::Trust if now.contains("trust succeeded") || now.contains("Failed to set trusted") => {
                 self.next_stage(Stage::Connect, out, "connect")
             }
-            Stage::Connect if now.contains("Connection successful") || now.contains("AlreadyConnected") => Step::Done(Ok(String::new())),
+            Stage::Connect if now.contains("Connection successful") || now.contains("org.bluez.Error.AlreadyConnected") => Step::Done(Ok(String::new())),
             Stage::Pair | Stage::Connect => failed().map_or(Step::Wait, |line| Step::Done(Err(line))),
             Stage::Trust => Step::Wait,
         }
@@ -481,6 +481,17 @@ mod tests {
         ]);
         assert_eq!(typed, vec!["pair F4:6A:00:00:00:01", "trust F4:6A:00:00:00:01", "connect F4:6A:00:00:00:01"]);
         assert_eq!(last, Step::Done(Ok(String::new())));
+    }
+
+    #[test]
+    fn a_device_named_like_an_answer_is_not_one() {
+        let (_, last) = pair_through(&[
+            "Agent registered\n",
+            "Pairing successful\n",
+            "Changing F4:6A:00:00:00:01 trust succeeded\n",
+            "[NEW] Device 11:22:33:44:55:66 AlreadyConnected\n",
+        ]);
+        assert_eq!(last, Step::Wait);
     }
 
     #[test]
