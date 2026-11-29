@@ -100,6 +100,15 @@ impl Ribbon {
     }
 }
 
+/// How full a tile's bar is, and its colour.
+fn progress(item: &Item) -> Option<(f32, u32)> {
+    if let Some(done) = item.media.as_ref().and_then(|media| media.progress) {
+        return Some((done, LAVENDER));
+    }
+    let download = item.game.as_ref()?.download;
+    Some((download.bar()?, if download.running() { GREEN } else { OVERLAY }))
+}
+
 /// How far to slide the row so the focused tile is second, without leaving
 /// a gap after the last tile.
 fn scroll_for(focused: usize, count: usize) -> f32 {
@@ -191,8 +200,10 @@ impl Home {
             .relative()
             .size_full()
             .child(face)
-            // How far through a show or movie, as on the details page.
-            .children(item.media.as_ref().and_then(|media| media.progress).map(|done| {
+            // How far through a show or movie, as on the details page, or
+            // how far along a game's download is: green while it moves,
+            // grey while paused.
+            .children(progress(item).map(|(done, color)| {
                 div()
                     .absolute()
                     .bottom(u(10.))
@@ -201,7 +212,7 @@ impl Home {
                     .h(u(6.))
                     .rounded_full()
                     .bg(hsla(0., 0., 0., 0.7))
-                    .child(div().h_full().w(gpui::relative(done.max(0.03))).rounded_full().bg(rgb(LAVENDER)))
+                    .child(div().h_full().w(gpui::relative(done.max(0.03))).rounded_full().bg(rgb(color)))
             }))
             .children((shade > 0.001).then(|| div().absolute().top_0().left_0().size_full().rounded(u(14.)).bg(black.opacity(shade))));
 

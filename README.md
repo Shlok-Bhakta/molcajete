@@ -12,7 +12,14 @@ launches things. Everything under "Planned" is not written yet.
 
 ## What it does today
 
-- Shows the installed Steam games (read from Steam's own files) and a few apps.
+- Shows a few apps, with Steam Big Picture first, and the installed Steam
+  games, read from Steam's own files: **Jump back in** has the games played
+  last, newest first ("Played 2 days ago · 115 h"); **Downloads** appears
+  while Steam is downloading, updating or has an update waiting, with a bar
+  on each tile ("Updating · 340 MB of 1.2 GB"), and a notice says when one
+  is ready; **Games** has them all, A to Z, after the Jellyfin libraries.
+  Tools such as Proton and the Steam Linux Runtime are left out.
+  `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - The focused item's art fills the screen and fades into true black.
 - Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
   opens the focused item.

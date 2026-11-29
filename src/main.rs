@@ -11,6 +11,7 @@ mod keyboard;
 mod library;
 mod player;
 mod sound;
+mod steam;
 mod update;
 mod windows;
 
