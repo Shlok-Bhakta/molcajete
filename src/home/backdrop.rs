@@ -22,6 +22,60 @@ pub(super) const FADE: Duration = Duration::from_millis(600);
 /// The home screen's picture is never shown brighter than this.
 const BRIGHTNESS: f32 = 0.85;
 
+/// A mostly white picture (Mini Metro's, say) is a large bright field on an
+/// OLED: such pictures are dimmed until their mean light (linear, 0 to 1)
+/// comes down to about this. Typical film and game art is well under it.
+const MEAN_LIGHT: f32 = 0.2;
+
+/// How strongly to show `picture`: `BRIGHTNESS`, or less for a bright one.
+/// Measured once per picture, off the interface thread; until then (or if
+/// it cannot be read) the plain limit.
+fn brightness(picture: &PathBuf) -> f32 {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+    };
+    static MEASURED: OnceLock<Mutex<HashMap<PathBuf, Option<f32>>>> = OnceLock::new();
+    let measured = MEASURED.get_or_init(Default::default);
+    let Ok(mut known) = measured.lock() else { return BRIGHTNESS };
+    match known.get(picture) {
+        Some(Some(value)) => *value,
+        Some(None) => BRIGHTNESS,
+        None => {
+            // Noted as being measured, so it is measured once.
+            known.insert(picture.clone(), None);
+            let picture = picture.clone();
+            std::thread::spawn(move || {
+                let value = mean_light(&picture).map(|light| {
+                    // Showing at opacity o over black scales the encoded
+                    // values by o, so the light by about o^2.2.
+                    if light > MEAN_LIGHT { BRIGHTNESS.min((MEAN_LIGHT / light).powf(1. / 2.2)) } else { BRIGHTNESS }
+                });
+                if let Ok(mut known) = measured.lock() {
+                    known.insert(picture, Some(value.unwrap_or(BRIGHTNESS)));
+                }
+            });
+            BRIGHTNESS
+        }
+    }
+}
+
+/// The mean relative luminance of a picture, from a small copy of it.
+fn mean_light(path: &PathBuf) -> Option<f32> {
+    let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let linear = |c: u8| {
+        let c = c as f32 / 255.;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let small = picture.thumbnail(128, 128).to_rgb8();
+    let count = small.pixels().len();
+    if count == 0 {
+        return None;
+    }
+    let sum: f32 = small.pixels().map(|p| 0.2126 * linear(p.0[0]) + 0.7152 * linear(p.0[1]) + 0.0722 * linear(p.0[2])).sum();
+    Some(sum / count as f32)
+}
+
 /// One picture and how strongly it shows.
 struct Layer {
     picture: PathBuf,
@@ -64,6 +118,10 @@ impl Backdrop {
     /// the wait.
     pub(super) fn want(&mut self, picture: Option<&PathBuf>) {
         if self.wanted.as_ref() != picture {
+            // Start measuring it now, so it is known by the time it shows.
+            if let Some(picture) = picture {
+                brightness(picture);
+            }
             self.wanted = picture.cloned();
             self.wanted_since = Instant::now();
         }
@@ -145,7 +203,7 @@ impl Backdrop {
             .h(u(h))
             .overflow_hidden()
             .children(waiting.map(|path| picture(path, 0.)))
-            .children(self.layers.iter().map(|layer| picture(layer.picture.clone(), layer.shown.now() * BRIGHTNESS)))
+            .children(self.layers.iter().map(|layer| picture(layer.picture.clone(), layer.shown.now() * brightness(&layer.picture))))
             .into_any_element()
     }
 }
