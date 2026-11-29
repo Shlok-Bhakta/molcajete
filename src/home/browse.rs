@@ -5,8 +5,9 @@
 //! the tile first gets focus.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -23,6 +24,43 @@ const FETCHERS: usize = 4;
 /// Fetched pictures are sent in batches at most this often, so the screen
 /// redraws a few times a second rather than once per picture.
 const BATCH_EVERY: Duration = Duration::from_millis(400);
+
+/// How long after a failed background download the next focus tries again.
+const HERO_RETRY: Duration = Duration::from_secs(30);
+
+/// Background pictures being downloaded, and ones whose download failed
+/// (with when), by item id. An item that got its picture is left out: its
+/// tile has the picture from then on.
+#[derive(Default)]
+struct HeroAsks(HashMap<String, Option<Instant>>);
+
+impl HeroAsks {
+    /// Whether to start a download for `id` now; notes it if so.
+    fn ask(&mut self, id: &str, now: Instant) -> bool {
+        match self.0.get(id) {
+            // Already downloading.
+            Some(None) => false,
+            Some(Some(failed)) if now.saturating_duration_since(*failed) < HERO_RETRY => false,
+            _ => {
+                self.0.insert(id.to_string(), None);
+                true
+            }
+        }
+    }
+
+    fn finish(&mut self, id: &str, worked: bool, now: Instant) {
+        if worked {
+            self.0.remove(id);
+        } else {
+            self.0.insert(id.to_string(), Some(now));
+        }
+    }
+}
+
+fn hero_asks() -> std::sync::MutexGuard<'static, HeroAsks> {
+    static ASKS: OnceLock<Mutex<HeroAsks>> = OnceLock::new();
+    ASKS.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// A picture that arrived for a Jellyfin item.
 pub struct Picture {
@@ -160,21 +198,49 @@ impl Home {
     }
 
     /// Fetches the focused tile's background picture if it was left out
-    /// when the shelf was read. Asked once per item.
+    /// when the shelf was read. Asked once per item at a time; a download
+    /// that failed is tried again when the tile gets focus after
+    /// `HERO_RETRY`.
     pub(super) fn want_hero(&mut self) {
         let Some(session) = self.jellyfin.clone() else { return };
-        let Some(item) = self.shelves.get_mut(self.shelf).and_then(|shelf| shelf.items.get_mut(self.item[self.shelf])) else {
+        let Some(item) = self.shelves.get(self.shelf).and_then(|shelf| shelf.items.get(self.item[self.shelf])) else {
             return;
         };
-        let Some(media) = item.media.as_mut().filter(|media| media.hero.is_none()) else { return };
-        let Some(art) = media.art.hero.take() else { return };
-        let mut asked = media.clone();
-        asked.art.hero = Some(art);
+        let Some(media) = item.media.as_ref().filter(|media| media.hero.is_none() && media.art.hero.is_some()) else {
+            return;
+        };
+        if !hero_asks().ask(&media.id, Instant::now()) {
+            return;
+        }
+        let asked = media.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
-            if let Some(hero) = jellyfin::fetch_hero(&session, &asked) {
+            let hero = jellyfin::fetch_hero(&session, &asked);
+            hero_asks().finish(&asked.id, hero.is_some(), Instant::now());
+            if let Some(hero) = hero {
                 let _ = events.unbounded_send(Event::Pictures(vec![Picture { id: asked.id, tile: None, hero: Some(hero) }]));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_background_is_tried_again_later() {
+        let start = Instant::now();
+        let mut asks = HeroAsks::default();
+        assert!(asks.ask("a", start));
+        // Not twice while the first download runs.
+        assert!(!asks.ask("a", start + Duration::from_secs(1)));
+        asks.finish("a", false, start + Duration::from_secs(2));
+        assert!(!asks.ask("a", start + Duration::from_secs(20)));
+        assert!(asks.ask("a", start + Duration::from_secs(32)));
+        asks.finish("a", true, start + Duration::from_secs(33));
+        assert!(asks.0.is_empty());
+        // Other items are not held up.
+        assert!(asks.ask("b", start));
     }
 }
