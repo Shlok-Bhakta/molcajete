@@ -800,6 +800,12 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
 /// playback's number, which is also returned; events from any other playback
 /// should be ignored.
 pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) + Send + Sync + 'static) -> u64 {
+    if crate::dry_launch() {
+        eprintln!("molcajete: would play: {} ({})", media.title, media.id);
+        let playback = NEXT_PLAYBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        on_event(playback, PlayerEvent::Failed("Test copy: playback not started".into()));
+        return playback;
+    }
     let on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync> = std::sync::Arc::new(on_event);
     // One player at a time: claim the player now, so a second press cannot
     // start another, and end the old one before starting (they share the
@@ -951,5 +957,44 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
 pub fn player_command(command: Value) {
     if let Some((playback, _)) = CURRENT_PLAYER.lock().ok().and_then(|current| *current) {
         send_to(playback, &command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_copy_never_starts_mpv() {
+        // Nothing else in the tests reads these. A server nobody answers on,
+        // in case the switch were ever ignored.
+        unsafe {
+            std::env::set_var("MOLCAJETE_DRY_LAUNCH", "1");
+            std::env::set_var("MOLCAJETE_JELLYFIN", "http://127.0.0.1:9");
+        }
+        assert!(crate::dry_launch(), "refusing to try playback without the dry switch");
+        let media = Media {
+            id: "test".into(),
+            kind: "Movie".into(),
+            series_id: None,
+            season_id: None,
+            title: "Test".into(),
+            line: String::new(),
+            tile: None,
+            hero: None,
+            path: Some("/nonexistent".into()),
+            resume_ticks: 0,
+            chapters: Vec::new(),
+            trickplay: None,
+            art: Art::default(),
+        };
+        let session = Session { token: "none".into(), user_id: "none".into() };
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = events.clone();
+        let playback = play(session, media, move |playback, event| heard.lock().unwrap().push((playback, event)));
+        // Refused at once, on this thread, and no player was claimed.
+        let events = events.lock().unwrap();
+        assert!(matches!(events.as_slice(), [(number, PlayerEvent::Failed(_))] if *number == playback));
+        assert!(CURRENT_PLAYER.lock().unwrap().is_none());
     }
 }

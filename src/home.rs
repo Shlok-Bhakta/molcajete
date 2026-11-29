@@ -1333,6 +1333,11 @@ fn ask_number() -> u64 {
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.
 fn launch(command: &str) {
+    // Window commands only reach the compositor this copy runs in, so a test
+    // copy keeps them; anything else is only logged.
+    if crate::dry_launch() && !command.starts_with("wlrctl toplevel ") {
+        return eprintln!("molcajete: would run: {command}");
+    }
     match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || {

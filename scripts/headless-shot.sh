@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run molcajete in a hidden 1080p Wayland session and save a screenshot.
 # Needs labwc, wlr-randr and grim on PATH. The copy it runs ignores the
-# controllers, so it never reacts to (or grabs) a real session's pads.
+# controllers, so it never reacts to (or grabs) a real session's pads, and
+# only logs the apps and videos it would start (Steam and Chrome would hand
+# them to the copy running in the real session).
 #   usage: scripts/headless-shot.sh OUT.png [seconds to wait, default 4] [keys to press with wtype, optional] \
 #            [seconds to wait, keys]...
 # Each later pair waits, then presses more keys, so a test can open a page
@@ -27,7 +29,7 @@ for _ in $(seq 1 50); do
   [ -n "$sock" ] && break; sleep 0.2
 done
 [ -n "$sock" ] || { cat "$dir/labwc.log"; echo "labwc did not start" >&2; exit 1; }
-export WAYLAND_DISPLAY=$sock MOLCAJETE_NO_CONTROLLERS=1 MOLCAJETE_MUTE=1
+export WAYLAND_DISPLAY=$sock MOLCAJETE_NO_CONTROLLERS=1 MOLCAJETE_DRY_LAUNCH=1 MOLCAJETE_MUTE=1
 wlr-randr --output HEADLESS-1 --custom-mode 1920x1080@60Hz
 "$bin" > "$dir/app.log" 2>&1 &
 sleep "$wait"
