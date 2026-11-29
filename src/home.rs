@@ -114,6 +114,8 @@ pub struct Home {
     previous_hero: Option<std::path::PathBuf>,
     /// The controls drawn over a playing video.
     player: Option<WindowHandle<PlayerView>>,
+    /// Which playback the controls belong to.
+    playback: Option<u64>,
     /// The search page, while it is open (search.rs).
     search: Option<search::Search>,
     /// A show's or movie's details page, drawn over the shelves. The shelves
@@ -133,8 +135,10 @@ enum Event {
     /// Search results for the question with this number (search.rs).
     Found(u64, Result<Vec<jellyfin::Media>, String>),
     Failed(String),
-    Player(PlayerEvent),
-    Preview(f64, std::path::PathBuf),
+    /// From playback number `u64`; others' events are ignored.
+    Player(u64, PlayerEvent),
+    /// A preview frame for item `String` at the given second.
+    Preview(String, f64, std::path::PathBuf),
     Detail(detail::Update),
 }
 
@@ -156,6 +160,15 @@ impl Home {
             while let Some(snapshot) = screen.next().await {
                 if this.update(cx, |this, cx| {
                     this.screen = snapshot;
+                    let player_in_front = this.screen.player_in_front();
+                    if let Some(handle) = this.player {
+                        let _ = handle.update(cx, |view, _, cx| {
+                            if view.in_front != player_in_front {
+                                view.in_front = player_in_front;
+                                cx.notify();
+                            }
+                        });
+                    }
                     sound::ambient(this.screen.home_in_front() && this.player.is_none());
                     this.place_running_games();
                     cx.notify();
@@ -284,6 +297,7 @@ impl Home {
             previous: None,
             previous_hero: None,
             player: None,
+            playback: None,
             search: None,
             detail: None,
         };
@@ -483,7 +497,8 @@ impl Home {
             Event::Library(media) => self.set_media_shelves(media, true),
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
-            Event::Player(PlayerEvent::Position { position, duration, paused }) => {
+            Event::Player(playback, _) if self.playback != Some(playback) => {}
+            Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
                         view.position = position;
@@ -496,11 +511,12 @@ impl Home {
                     });
                 }
             }
-            Event::Player(PlayerEvent::Stopped) => {
-                if let Some(handle) = self.player.take() {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-                sound::ambient(self.screen.home_in_front());
+            Event::Player(_, PlayerEvent::Failed(error)) => {
+                self.close_player(cx);
+                self.notify("Could not play", error, RED);
+            }
+            Event::Player(_, PlayerEvent::Stopped) => {
+                self.close_player(cx);
                 // Continue watching and Next up have changed, and so has an
                 // open details page.
                 if let Some(page) = &self.detail {
@@ -509,18 +525,20 @@ impl Home {
                 if let Some(session) = self.jellyfin.clone() {
                     let events = self.events.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs(2));
                         if let Ok(shelves) = jellyfin::shelves(&session) {
                             let _ = events.unbounded_send(Event::Shelves(shelves));
                         }
                     });
                 }
             }
-            Event::Preview(at, path) => {
+            Event::Preview(id, at, path) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
-                        view.preview = Some((at, path));
-                        cx.notify();
+                        // Only the frame for this video and the scrub still shown.
+                        if view.media.id == id && view.scrub == Some(at) {
+                            view.preview = Some((at, path));
+                            cx.notify();
+                        }
                     });
                 }
             }
@@ -565,9 +583,19 @@ impl Home {
             self.player = Some(handle);
         }
         let events = self.events.clone();
-        jellyfin::play(session, media, move |event| {
-            let _ = events.unbounded_send(Event::Player(event));
+        let playback = jellyfin::play(session, media, move |playback, event| {
+            let _ = events.unbounded_send(Event::Player(playback, event));
         });
+        self.playback = Some(playback);
+    }
+
+    /// Takes the controls away and brings the background back.
+    fn close_player(&mut self, cx: &mut Context<Self>) {
+        self.playback = None;
+        if let Some(handle) = self.player.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        sound::ambient(self.screen.home_in_front());
     }
 
     /// Opens the details page for something picked from a library shelf or
@@ -610,18 +638,20 @@ impl Home {
                         let id = view.media.id.clone();
                         std::thread::spawn(move || {
                             if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
-                                let _ = events.unbounded_send(Event::Preview(at, path));
+                                let _ = events.unbounded_send(Event::Preview(id, at, path));
                             }
                         });
                     }
                 }
                 Nav::Up => {
+                    view.scrub = None;
                     let to = view.next_chapter().unwrap_or(view.position + 60.);
                     jellyfin::player_command(json!(["seek", to, "absolute"]));
                     view.position = to;
                     sound::play(Sound::Shelf);
                 }
                 Nav::Down => {
+                    view.scrub = None;
                     let to = view.previous_chapter().unwrap_or((view.position - 60.).max(0.));
                     jellyfin::player_command(json!(["seek", to, "absolute"]));
                     view.position = to;
@@ -793,11 +823,13 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
-        if self.search.is_some() {
+        // An open details page takes every press until B closes it, also when
+        // it was opened from search (B then returns to the results).
+        let detail_open = self.detail.as_ref().is_some_and(|page| page.is_open());
+        if self.search.is_some() && !detail_open {
             return self.search_nav(nav, cx);
         }
         self.last_input = Instant::now();
-        // An open details page takes every press until B closes it.
         if let Some(action) = self.detail.as_mut().filter(|page| page.is_open()).map(|page| page.nav(nav)) {
             if let detail::Action::Play(media) = action
                 && let Some(session) = self.jellyfin.clone()
@@ -942,7 +974,7 @@ impl Render for Home {
 
         // The search page covers the whole screen.
         if let Some(page) = self.search_view(window, k, dx, dy) {
-            return self.root(cx).child(page).children(notice);
+            return self.root(cx).child(page).children(detail).children(notice);
         }
 
         let moved = ease(self.moved_at, MOVE_TIME);
@@ -1181,11 +1213,18 @@ impl Home {
             .on_action(cx.listener(|this, _: &Down, _, cx| this.nav(Nav::Down, cx)))
             .on_action(cx.listener(|this, _: &Select, _, cx| this.nav(Nav::Select, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.nav(Nav::Back, cx)))
-            .on_action(cx.listener(|this, _: &Details, _, cx| this.nav(Nav::Details, cx)))
+            .on_action(cx.listener(|this, _: &Details, _, cx| {
+                // Y is bound to Details; on the search page it is a letter.
+                if this.search.is_some() && !this.detail.as_ref().is_some_and(|page| page.is_open()) {
+                    cx.propagate();
+                } else {
+                    this.nav(Nav::Details, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Secondary, _, cx| {
                 // X is bound to Secondary; on the search page it is a letter,
                 // so let the key press go on to `search_key`.
-                if this.search.is_some() {
+                if this.search.is_some() && !this.detail.as_ref().is_some_and(|page| page.is_open()) {
                     cx.propagate();
                 } else {
                     this.nav(Nav::Secondary, cx);

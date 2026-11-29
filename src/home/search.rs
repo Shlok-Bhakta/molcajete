@@ -55,7 +55,7 @@ pub struct Search {
 enum Looking {
     /// Nothing typed yet.
     Idle,
-    /// Asked; the results shown are for the previous text.
+    /// Asked; no results until the answer comes.
     Waiting,
     Found,
     Failed(String),
@@ -180,6 +180,10 @@ impl Home {
     /// Typed text: letters, space and Backspace. Arrows, Enter and Escape
     /// arrive as the usual actions and go through `search_nav`.
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        // A details page opened from the results is on top and takes the keys.
+        if self.detail.as_ref().is_some_and(|page| page.is_open()) {
+            return;
+        }
         let Some(search) = self.search.as_mut() else { return };
         let stroke = &event.keystroke;
         if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
@@ -218,6 +222,11 @@ impl Home {
             return;
         }
         search.looking = Looking::Waiting;
+        // Old results would stay selectable and open something from the
+        // previous text.
+        search.results.clear();
+        search.focus = None;
+        search.top_row = 0;
         let Some(session) = self.jellyfin.clone() else {
             search.looking = Looking::Failed("Not signed in to Jellyfin".into());
             return;

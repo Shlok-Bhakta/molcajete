@@ -394,7 +394,11 @@ impl Detail {
                     Row::Episodes => self.episode = step(self.episode, self.current_episodes().len()),
                 }
             }
-            Nav::Up => self.row = rows[at.saturating_sub(1)],
+            Nav::Up => {
+                if let Some(row) = rows.get(at.saturating_sub(1)) {
+                    self.row = *row;
+                }
+            }
             Nav::Down => {
                 if let Some(row) = rows.get(at + 1) {
                     self.row = *row;

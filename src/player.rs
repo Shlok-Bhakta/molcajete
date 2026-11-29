@@ -39,6 +39,9 @@ pub struct PlayerView {
     last_input: Instant,
     /// A short message in the corner, such as the subtitle track.
     pub note: Option<(String, Instant)>,
+    /// False while mpv is not in front (the home screen is, say): the
+    /// controls are an overlay above every window, so they hide then.
+    pub in_front: bool,
 }
 
 impl PlayerView {
@@ -65,6 +68,7 @@ impl PlayerView {
             shown_at: Instant::now(),
             last_input: Instant::now(),
             note: None,
+            in_front: true,
         }
     }
 
@@ -100,7 +104,7 @@ impl PlayerView {
 
     pub fn scrub_by(&mut self, direction: f64) -> f64 {
         let from = self.scrub.unwrap_or(self.position);
-        let limit = if self.duration > 0. { self.duration - 1. } else { f64::MAX };
+        let limit = if self.duration > 0. { (self.duration - 1.).max(0.) } else { f64::MAX };
         let to = (from + direction * SCRUB_STEP).clamp(0., limit);
         self.scrub = Some(to);
         self.scrubbed_at = Instant::now();
@@ -134,6 +138,9 @@ impl Render for PlayerView {
         let k = f32::from(window.viewport_size().width) / 1920.;
         let u = |x: f32| px(x * k);
         let root = div().size_full().relative().font_family("Patrick Hand");
+        if !self.in_front {
+            return root;
+        }
 
         // Fade in over 180 ms when shown, out over 400 ms when the time is up.
         let limit = if self.paused || self.scrub.is_some() { PAUSED_SHOW_FOR } else { SHOW_FOR };

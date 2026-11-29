@@ -99,10 +99,15 @@ impl Home {
     /// (`whole_library` false) first, then the libraries. Focus stays on the
     /// same shelf and title where it can, and every shelf keeps its place.
     pub(super) fn set_media_shelves(&mut self, media: Vec<MediaShelf>, whole_library: bool) {
-        let focused_name = self.shelves.get(self.shelf).map(|shelf| shelf.name.clone());
-        let focused_title = self.focused_item().map(|item| item.title.clone());
-        let places: Vec<(String, usize)> =
-            self.shelves.iter().zip(&self.item).map(|(shelf, &item)| (shelf.name.clone(), item)).collect();
+        // A shelf is known by its name and kind (a library may be called
+        // "Next up" too), an item by its Jellyfin id (episodes of one show
+        // share a title).
+        let shelf_key = |shelf: &Shelf| (shelf.name.clone(), shelf.whole_library);
+        let item_key = |item: &library::Item| item.media.as_ref().map_or_else(|| item.title.clone(), |media| media.id.clone());
+        let focused_shelf = self.shelves.get(self.shelf).map(shelf_key);
+        let focused_item = self.focused_item().map(item_key);
+        let places: Vec<((String, bool), usize)> =
+            self.shelves.iter().zip(&self.item).map(|(shelf, &item)| (shelf_key(shelf), item)).collect();
 
         let new = media.into_iter().map(|shelf| library::media_shelf(shelf, whole_library));
         let kept: Vec<Shelf> = self.shelves.drain(1..).filter(|shelf| shelf.whole_library != whole_library).collect();
@@ -118,13 +123,13 @@ impl Home {
             .shelves
             .iter()
             .map(|shelf| {
-                let place = places.iter().find(|(name, _)| *name == shelf.name).map_or(0, |(_, item)| *item);
+                let place = places.iter().find(|(key, _)| *key == shelf_key(shelf)).map_or(0, |(_, item)| *item);
                 place.min(shelf.items.len().saturating_sub(1))
             })
             .collect();
-        self.shelf = focused_name.and_then(|name| self.shelves.iter().position(|shelf| shelf.name == name)).unwrap_or(0);
+        self.shelf = focused_shelf.and_then(|key| self.shelves.iter().position(|shelf| shelf_key(shelf) == key)).unwrap_or(0);
         let items = &self.shelves[self.shelf].items;
-        if let Some(index) = focused_title.and_then(|title| items.iter().position(|item| item.title == title)) {
+        if let Some(index) = focused_item.and_then(|key| items.iter().position(|item| item_key(item) == key)) {
             self.item[self.shelf] = index;
         }
     }

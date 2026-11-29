@@ -345,7 +345,7 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
         let items = get(
             &format!(
                 "/Items?userId={user}&parentId={id}&recursive=true&includeItemTypes=Series,Movie\
-                 &sortBy=SortName&sortOrder=Ascending&fields=Path,ParentId,Chapters,Trickplay"
+                 &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&fields=Path,ParentId,Chapters,Trickplay"
             ),
             token,
         )?;
@@ -637,21 +637,44 @@ fn clock(ticks: u64) -> String {
 /// The mpv window's app id, so the home screen can tell when it is in front.
 pub const PLAYER_APP_ID: &str = "mpv";
 
-/// The mpv this app started, so there is only ever one: a new video closes
+/// The playback that owns the player (a number from `NEXT_PLAYBACK`) and its
+/// mpv process once started, so there is only ever one: a new video closes
 /// the old player first, and stopping works even if its socket is gone.
-static CURRENT_PLAYER: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+static CURRENT_PLAYER: std::sync::Mutex<Option<(u64, Option<u32>)>> = std::sync::Mutex::new(None);
+static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Ends the player this app started, if it is still running: politely over
-/// its socket, then for good a moment later.
-pub fn stop_player() {
-    let Some(pid) = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.take()) else { return };
+fn alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Asks a player to quit over the socket, ends it if it has not after 1.5 s,
+/// and returns once it is gone.
+fn end_player(pid: u32) {
     player_command(json!(["quit"]));
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500));
-        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+    for _ in 0..15 {
+        if !alive(pid) {
+            return;
         }
-    });
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+    while alive(pid) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Ends the player this app started, if any. A playback still starting
+/// sees it has been given up and does not start mpv.
+pub fn stop_player() {
+    let Some((_, pid)) = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.take()) else { return };
+    if let Some(pid) = pid {
+        std::thread::spawn(move || end_player(pid));
+    }
+}
+
+/// Whether `playback` still owns the player.
+fn owns(playback: u64) -> bool {
+    CURRENT_PLAYER.lock().is_ok_and(|current| current.is_some_and(|(owner, _)| owner == playback))
 }
 
 fn player_socket() -> PathBuf {
@@ -663,7 +686,10 @@ fn player_socket() -> PathBuf {
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
     Position { position: f64, duration: f64, paused: bool },
+    /// mpv exited and the final position has been reported.
     Stopped,
+    /// mpv could not be started.
+    Failed(String),
 }
 
 /// The preview frame for a moment in a video, cut from Jellyfin's preview
@@ -703,14 +729,22 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
 
 /// Plays something in mpv, full screen, from where it was left, and reports
 /// the position to Jellyfin until mpv closes. `on_event` hears the position
-/// a few times a second, then `Stopped`.
-pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Send + 'static) {
-    // One player at a time: the old one would lose the shared socket and
-    // keep running out of reach.
-    stop_player();
+/// a few times a second, then `Stopped` (or `Failed`), each with this
+/// playback's number, which is also returned; events from any other playback
+/// should be ignored.
+pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) + Send + 'static) -> u64 {
+    // One player at a time: claim the player now, so a second press cannot
+    // start another, and end the old one before starting (they share the
+    // control socket).
+    let playback = NEXT_PLAYBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let previous = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.replace((playback, None)));
     std::thread::spawn(move || {
-        // Give the old player a moment to let go of the socket.
-        std::thread::sleep(Duration::from_millis(300));
+        if let Some((_, Some(pid))) = previous {
+            end_player(pid);
+        }
+        if !owns(playback) {
+            return; // Stopped, or another video chosen, before this one started.
+        }
         let socket = player_socket();
         let _ = std::fs::remove_file(&socket);
         let source = media
@@ -737,11 +771,28 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Sen
             .spawn();
         let mut child = match child {
             Ok(child) => child,
-            Err(error) => return eprintln!("molcajete: could not start mpv: {error}"),
+            Err(error) => {
+                if let Ok(mut current) = CURRENT_PLAYER.lock()
+                    && current.is_some_and(|(owner, _)| owner == playback)
+                {
+                    *current = None;
+                }
+                return on_event(playback, PlayerEvent::Failed(format!("Could not start mpv: {error}")));
+            }
         };
         let pid = child.id();
-        if let Ok(mut current) = CURRENT_PLAYER.lock() {
-            *current = Some(pid);
+        let still_ours = CURRENT_PLAYER.lock().is_ok_and(|mut current| match current.as_mut() {
+            Some((owner, slot)) if *owner == playback => {
+                *slot = Some(pid);
+                true
+            }
+            _ => false,
+        });
+        if !still_ours {
+            // Given up while mpv was starting.
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
         }
         let token = Some(session.token.as_str());
         let report = |path: &str, position: f64, paused: bool| {
@@ -779,7 +830,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Sen
                         _ => {}
                     }
                     if told.elapsed() >= Duration::from_millis(250) {
-                        on_event(PlayerEvent::Position { position, duration, paused });
+                        on_event(playback, PlayerEvent::Position { position, duration, paused });
                         told = Instant::now();
                     }
                 }
@@ -791,13 +842,15 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Sen
         }
         let _ = child.wait();
         if let Ok(mut current) = CURRENT_PLAYER.lock()
-            && *current == Some(pid)
+            && *current == Some((playback, Some(pid)))
         {
             *current = None;
         }
-        on_event(PlayerEvent::Stopped);
+        // Report first, so whatever reloads on `Stopped` sees the final position.
         report("/Sessions/Playing/Stopped", position, paused);
+        on_event(playback, PlayerEvent::Stopped);
     });
+    playback
 }
 
 /// Sends a command to the playing mpv, if there is one.
