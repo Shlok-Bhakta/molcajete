@@ -93,6 +93,13 @@ impl Home {
     pub(super) fn settings_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.settings.as_mut().filter(|page| page.typing()) else { return false };
         let stroke = &event.keystroke;
+        // The keyboard's Clear key is Ctrl+A then Backspace: select all, then
+        // delete it. The box has no selection, so Ctrl+A empties it.
+        if stroke.modifiers.control && stroke.key == "a" {
+            page.clear_text();
+            cx.notify();
+            return true;
+        }
         if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
             return true;
         }

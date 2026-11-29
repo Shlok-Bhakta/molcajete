@@ -1506,6 +1506,14 @@ impl Settings {
         self.last_input = Instant::now();
     }
 
+    /// Empties the text box.
+    pub fn clear_text(&mut self) {
+        if let Some(Popup::Text { text, error, .. }) = self.popup.as_mut() {
+            text.clear();
+            *error = None;
+        }
+    }
+
     fn submit_text(&mut self) -> Outcome {
         let Some(Popup::Text { purpose, text, error, .. }) = self.popup.as_mut() else { return Outcome::Stay };
         match purpose.clone() {

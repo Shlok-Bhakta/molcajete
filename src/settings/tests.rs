@@ -182,6 +182,12 @@ fn a_new_secured_network_asks_for_its_password_on_the_keyboard() {
         page.type_text(Some(letter));
     }
     page.type_text(None);
+    // The keyboard's Clear key empties it; then type it again.
+    page.clear_text();
+    assert!(matches!(&page.popup, Some(Popup::Text { text, .. }) if text.is_empty()));
+    for letter in ["h", "u", "n", "t", "e", "r", "2"] {
+        page.type_text(Some(letter));
+    }
     // Too short: it says so and keeps the box.
     assert_eq!(page.nav(Nav::Select, true), Outcome::Stay);
     assert!(matches!(&page.popup, Some(Popup::Text { error: Some(_), .. })));
