@@ -1275,27 +1275,34 @@ fn old_hero_present(previous: &Option<std::path::PathBuf>, faded: f32) -> bool {
     previous.is_some() && faded < 1.
 }
 
-/// Local wall-clock time as `7:42`. The offset comes from the `TZ`-aware libc
-/// call through `date`, read once; good enough until a proper clock crate is needed.
+/// Local wall-clock time as `7:42`.
 fn clock() -> String {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    let offset = *OFFSET.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|z| {
-                let z = z.trim();
-                let sign = if z.starts_with('-') { -1 } else { 1 };
-                let hours: i64 = z.get(1..3)?.parse().ok()?;
-                let minutes: i64 = z.get(3..5)?.parse().ok()?;
-                Some(sign * (hours * 3600 + minutes * 60))
-            })
-            .unwrap_or(0)
-    });
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + offset;
-    let (hour, minute) = ((now / 3600).rem_euclid(24), (now / 60).rem_euclid(60));
+    clock_at(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+}
+
+/// The time of day at `seconds` after 1970 in the local zone, 12-hour. The C
+/// library applies the zone's rules to each moment, so a change to or from
+/// daylight saving time shows at once; `tzset` once a minute also picks up
+/// a new zone.
+fn clock_at(seconds: i64) -> String {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static ZONE_READ: AtomicI64 = AtomicI64::new(i64::MIN);
+    let minute = seconds.div_euclid(60);
+    if ZONE_READ.swap(minute, Ordering::Relaxed) != minute {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        // Safe: glibc's tzset takes its own lock.
+        unsafe { tzset() };
+    }
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    let time = seconds as libc::time_t;
+    // Safe: localtime_r only writes the `tm` it is given.
+    let (hour, minute) = if unsafe { libc::localtime_r(&time, &mut local) }.is_null() {
+        (seconds.div_euclid(3600).rem_euclid(24), minute.rem_euclid(60))
+    } else {
+        (local.tm_hour as i64, local.tm_min as i64)
+    };
     format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
 }
 
@@ -1347,5 +1354,25 @@ fn launch(command: &str) {
             });
         }
         Err(error) => eprintln!("molcajete: could not start `{command}`: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn follows_daylight_saving() {
+        // US Pacific as a rule, so no zone files are needed. No other test
+        // reads the zone.
+        unsafe { std::env::set_var("TZ", "PST8PDT,M3.2.0,M11.1.0") };
+        // 2026-03-08 09:59 UTC is 1:59 standard time; a minute later the
+        // clocks have gone forward to 3:00.
+        assert_eq!(super::clock_at(1_772_963_940), "1:59");
+        assert_eq!(super::clock_at(1_772_964_000), "3:00");
+        // 2026-11-01 08:59 UTC is 1:59 daylight time; then back to 1:00.
+        assert_eq!(super::clock_at(1_793_523_540), "1:59");
+        assert_eq!(super::clock_at(1_793_523_600), "1:00");
+        // Noon and midnight read 12.
+        assert_eq!(super::clock_at(1_793_563_200), "12:00");
+        assert_eq!(super::clock_at(1_793_606_400 - 60), "11:59");
     }
 }
