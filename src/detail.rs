@@ -33,8 +33,18 @@ const SURFACE: u32 = 0x45475a;
 const LAVENDER: u32 = 0xb4befe;
 const GREEN: u32 = 0xa6e3a1;
 
-/// How long the page takes to fade away after B.
-const CLOSE_TIME: Duration = Duration::from_millis(260);
+/// The page opens and closes through black, in two steps each. Opening:
+/// a black layer fades in over whatever was behind, then the page fades up
+/// out of the black. Closing runs the other way. Fading the whole page at
+/// once would show the layers through each other (the home screen's words
+/// through the page, and the edge of the backdrop as a vertical seam).
+const TO_BLACK: Duration = Duration::from_millis(170);
+const FROM_BLACK: Duration = Duration::from_millis(390);
+const OPEN_TIME: Duration = Duration::from_millis(170 + 390);
+/// Closing is quicker: the page goes to black, then the black goes.
+const PAGE_OUT: Duration = Duration::from_millis(190);
+const BLACK_OUT: Duration = Duration::from_millis(190);
+const CLOSE_TIME: Duration = Duration::from_millis(190 + 190);
 
 /// Episode tiles: the picture inside is exactly 16:9, like the home tiles
 /// (6 padding and 4 ring on each side around it).
@@ -188,6 +198,28 @@ impl Detail {
     /// False once B has been pressed and the page is fading away.
     pub fn is_open(&self) -> bool {
         self.closing.is_none()
+    }
+
+    /// True once the page has finished fading away after B. Until then it
+    /// still covers the screen and takes the presses, so a quick B then A
+    /// cannot reach the shelf underneath.
+    pub fn is_gone(&self) -> bool {
+        self.closing.is_some_and(|at| at.elapsed() >= CLOSE_TIME)
+    }
+
+    /// How opaque the black under the page is, and how opaque the black laid
+    /// over the page is: (1, 0) while the page is fully shown.
+    fn blacks(&self) -> (f32, f32) {
+        // Eased progress through one step, starting `after` into the transition.
+        let step = |since: Instant, after: Duration, length: Duration| -> f32 {
+            let t = since.elapsed().saturating_sub(after).as_secs_f32() / length.as_secs_f32();
+            let t = t.min(1.);
+            1. - (1. - t).powi(3)
+        };
+        match self.closing {
+            Some(at) => (1. - step(at, PAGE_OUT, BLACK_OUT), step(at, Duration::ZERO, PAGE_OUT)),
+            None => (step(self.opened_at, Duration::ZERO, TO_BLACK), 1. - step(self.opened_at, TO_BLACK, FROM_BLACK)),
+        }
     }
 
     /// Reads everything again, after something was watched from the page.
@@ -437,6 +469,12 @@ impl Detail {
                     }
                 }
             },
+            // B from the seasons or the episodes goes back up to the buttons;
+            // B on the buttons closes the page.
+            Nav::Back if self.row != Row::Buttons && rows.contains(&Row::Buttons) => {
+                sound::play(Sound::Back);
+                self.row = Row::Buttons;
+            }
             Nav::Back => {
                 sound::play(Sound::Back);
                 self.closing = Some(Instant::now());
@@ -462,7 +500,9 @@ impl Detail {
         }
         let after = (self.row, self.index());
         if after != before {
-            sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
+            if nav != Nav::Back {
+                sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
+            }
             self.previous = Some(before);
             self.moved_at = Instant::now();
         }
@@ -501,15 +541,23 @@ impl Detail {
 
     /// The page, or `None` once it has faded away after B.
     pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
-        let shown = match self.closing {
-            Some(at) => 1. - ease(at, CLOSE_TIME),
-            None => ease(self.opened_at, FADE_TIME),
-        };
-        if self.closing.is_some() && shown <= 0.001 {
+        if self.is_gone() {
             return None;
         }
+        let (under, over) = self.blacks();
+        let black = hsla(0., 0., 0., 1.);
+        let clear = hsla(0., 0., 0., 0.);
+        let transition = match self.closing {
+            Some(at) => at.elapsed() < CLOSE_TIME,
+            None => self.opened_at.elapsed() < OPEN_TIME,
+        };
+        // Until the black under it is solid, only the black is drawn.
+        if under < 1. {
+            window.request_animation_frame();
+            return Some(div().absolute().top_0().left_0().size_full().bg(black.opacity(under)).into_any_element());
+        }
         let arrived = self.arrived_at.map_or(1., |at| ease(at, FADE_TIME));
-        let animating = shown < 1.
+        let animating = transition
             || arrived < 1.
             || self.moved_at.elapsed() < MOVE_TIME
             || self.lift.moving()
@@ -520,8 +568,6 @@ impl Detail {
         }
         let u = |x: f32| px(x * k);
         let lift = self.lift.now();
-        let black = hsla(0., 0., 0., 1.);
-        let clear = hsla(0., 0., 0., 0.);
         let series = self.is_series();
 
         let backdrop = self.details.as_ref().and_then(|details| details.backdrop.clone()).or_else(|| self.opened.hero.clone());
@@ -560,10 +606,14 @@ impl Detail {
             .size_full()
             .overflow_hidden()
             .bg(black)
-            .opacity(shown)
             .child(art)
             .child(self.header(k, dx, dy, lift, arrived));
         let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
+        // The page fades up out of black (and back into it) under one even
+        // layer of black, so nothing on it shows through anything else.
+        let page = page.when(over > 0., |page| {
+            page.child(div().absolute().top_0().left_0().size_full().bg(black.opacity(over)))
+        });
         Some(page.into_any_element())
     }
 
@@ -582,7 +632,7 @@ impl Detail {
             None => div()
                 .max_w(u(1200.))
                 .line_clamp(2)
-                .line_height(gpui::relative(1.02))
+                .line_height(gpui::relative(1.15))
                 .text_size(u(88. * scale))
                 .text_color(rgb(TEXT))
                 .child(details.map_or(self.opened.title.clone(), |details| details.title.clone()))

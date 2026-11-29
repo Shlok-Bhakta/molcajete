@@ -180,8 +180,9 @@ impl Home {
     /// Typed text: letters, space and Backspace. Arrows, Enter and Escape
     /// arrive as the usual actions and go through `search_nav`.
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        // A details page opened from the results is on top and takes the keys.
-        if self.detail.as_ref().is_some_and(|page| page.is_open()) {
+        // A details page opened from the results is on top and takes the
+        // keys, also while it fades away.
+        if self.detail.is_some() {
             return;
         }
         let Some(search) = self.search.as_mut() else { return };

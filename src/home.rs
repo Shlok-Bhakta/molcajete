@@ -853,10 +853,16 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
-        // An open details page takes every press until B closes it, also when
-        // it was opened from search (B then returns to the results).
-        let detail_open = self.detail.as_ref().is_some_and(|page| page.is_open());
-        if self.search.is_some() && !detail_open {
+        // A details page takes every press until B closes it, also when it
+        // was opened from search (B then returns to the results), and goes
+        // on taking them while it fades away.
+        if self.detail.as_ref().is_some_and(Detail::is_gone) {
+            self.detail = None;
+        }
+        if self.detail.as_ref().is_some_and(|page| !page.is_open()) {
+            return;
+        }
+        if self.search.is_some() && self.detail.is_none() {
             return self.search_nav(nav, cx);
         }
         self.last_input = Instant::now();
