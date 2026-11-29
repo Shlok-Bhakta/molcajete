@@ -273,9 +273,11 @@ fn game_item(game: &steam::Game, line: String) -> Item {
 
 /// A tile for a Steam game that has a window open, so it can be returned to
 /// or closed from the home screen. `None` for windows that are not Steam games.
-pub fn running_game(window: &crate::windows::Window) -> Option<Item> {
+/// `name` gives Steam's name for a game id when it is known; a window title
+/// is the fallback (some games put a changing line of text there).
+pub fn running_game(window: &crate::windows::Window, name: impl Fn(&str) -> Option<String>) -> Option<Item> {
     let id = window.steam_game()?.strip_prefix("steam_app_")?;
-    let title = if window.title.is_empty() { "Game".to_string() } else { window.title.clone() };
+    let title = name(id).unwrap_or_else(|| if window.title.is_empty() { "Game".to_string() } else { window.title.clone() });
     let game = steam::Game {
         id: id.to_string(),
         name: title,

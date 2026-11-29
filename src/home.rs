@@ -1163,7 +1163,11 @@ impl Home {
     /// Running Steam games get tiles at the front of the first shelf, so they
     /// can be returned to or closed even though games live in Big Picture.
     fn place_running_games(&mut self) {
-        let running: Vec<Item> = self.screen.windows.iter().filter_map(library::running_game).collect();
+        let name = |id: &str| {
+            let mut games = self.shelves.iter().flat_map(|shelf| &shelf.items).filter_map(|item| item.game.as_ref());
+            games.find(|game| game.id == id).map(|game| game.name.clone())
+        };
+        let running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
         let shelf = &mut self.shelves[0];
         let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
         shelf.items.retain(|item| !item.is_running_game);
