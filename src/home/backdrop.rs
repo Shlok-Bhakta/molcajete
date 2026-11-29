@@ -1,0 +1,151 @@
+//! The picture behind the home screen. It changes the way a streaming app's
+//! billboard does: only once focus has rested on a tile for a moment, by
+//! fading the old picture out under the new one, and to black when the new
+//! tile has none. A picture that arrives late fades in the same way.
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use gpui::{AnyElement, ObjectFit, div, img, prelude::*, px};
+
+use crate::detail::Glide;
+
+/// How long focus must rest on a tile before its picture comes up, so moving
+/// along a shelf (or holding the stick) does not flash every picture past.
+pub(super) const SETTLE: Duration = Duration::from_millis(250);
+
+/// How long one picture takes to fade into the next.
+pub(super) const FADE: Duration = Duration::from_millis(600);
+
+/// The home screen's picture is never shown brighter than this.
+const BRIGHTNESS: f32 = 0.85;
+
+/// One picture and how strongly it shows.
+struct Layer {
+    picture: PathBuf,
+    shown: Glide,
+}
+
+/// The pictures on screen, bottom first: the current one on top, the ones
+/// it replaces fading out underneath.
+pub(super) struct Backdrop {
+    layers: Vec<Layer>,
+    /// The picture on top, or none while fading to black.
+    current: Option<PathBuf>,
+    /// The picture asked for, and since when; it replaces `current` after
+    /// `SETTLE` unless something else is asked for first.
+    wanted: Option<PathBuf>,
+    wanted_since: Instant,
+}
+
+/// A slow pan and zoom over the picture: how far it is zoomed in (0.04 is
+/// 4%), and where the zoomed picture sits, -1 to 1 on each axis.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pan {
+    pub zoom: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pan {
+    pub(super) fn scaled(self, by: f32) -> Pan {
+        Pan { zoom: self.zoom * by, x: self.x * by, y: self.y * by }
+    }
+}
+
+impl Backdrop {
+    pub(super) fn new() -> Backdrop {
+        Backdrop { layers: Vec::new(), current: None, wanted: None, wanted_since: Instant::now() }
+    }
+
+    /// Asks for `picture`. Asking for the same one again keeps its place in
+    /// the wait.
+    pub(super) fn want(&mut self, picture: Option<&PathBuf>) {
+        if self.wanted.as_ref() != picture {
+            self.wanted = picture.cloned();
+            self.wanted_since = Instant::now();
+        }
+    }
+
+    /// Puts the wanted picture up once it has been wanted for `delay`,
+    /// fading over `fade`. True while it is still waiting.
+    pub(super) fn settle(&mut self, delay: Duration, fade: Duration) -> bool {
+        if self.wanted == self.current {
+            return false;
+        }
+        if self.wanted_since.elapsed() < delay {
+            return true;
+        }
+        self.show(self.wanted.clone(), fade);
+        false
+    }
+
+    /// Fades to `picture` (or to black) now.
+    pub(super) fn show(&mut self, picture: Option<PathBuf>, fade: Duration) {
+        self.wanted = picture.clone();
+        if self.current == picture {
+            return;
+        }
+        // Everything on screen fades out from wherever it is.
+        for layer in &mut self.layers {
+            let now = layer.shown.now();
+            layer.shown = Glide::new(now, fade);
+            layer.shown.set(0.);
+        }
+        if let Some(picture) = &picture {
+            // Going back to a picture that is still fading out picks it up
+            // where it is, instead of starting it again from nothing.
+            let from = match self.layers.iter().position(|layer| &layer.picture == picture) {
+                Some(index) => self.layers.remove(index).shown.now(),
+                None => 0.,
+            };
+            let mut shown = Glide::new(from, fade);
+            shown.set(1.);
+            self.layers.push(Layer { picture: picture.clone(), shown });
+        }
+        // Three pictures at once is plenty; the oldest are nearly gone anyway.
+        while self.layers.len() > 3 {
+            self.layers.remove(0);
+        }
+        self.current = picture;
+    }
+
+    /// True while a picture is fading in or out.
+    pub(super) fn moving(&mut self) -> bool {
+        self.layers.retain(|layer| layer.shown.moving() || layer.shown.now() > 0.);
+        self.layers.iter().any(|layer| layer.shown.moving())
+    }
+
+    /// The pictures, drawn into a `w` by `h` box. `pan` zooms them a little
+    /// inside it.
+    pub(super) fn view(&self, k: f32, w: f32, h: f32, pan: Pan) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let (big_w, big_h) = (w * (1. + pan.zoom), h * (1. + pan.zoom));
+        let (spare_w, spare_h) = (big_w - w, big_h - h);
+        let picture = |path: PathBuf, opacity: f32| {
+            img(path)
+                .absolute()
+                .left(u(-spare_w * (0.5 + 0.5 * pan.x)))
+                .top(u(-spare_h * (0.5 + 0.5 * pan.y)))
+                .w(u(big_w))
+                .h(u(big_h))
+                .object_fit(ObjectFit::Cover)
+                .opacity(opacity)
+        };
+        // The picture asked for but not up yet is laid out unseen, so it is
+        // read from disk and ready by the time it fades in.
+        let waiting = self.wanted.clone().filter(|wanted| self.layers.iter().all(|layer| &layer.picture != wanted));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(u(w))
+            .h(u(h))
+            .overflow_hidden()
+            .children(waiting.map(|path| picture(path, 0.)))
+            .children(self.layers.iter().map(|layer| picture(layer.picture.clone(), layer.shown.now() * BRIGHTNESS)))
+            .into_any_element()
+    }
+}

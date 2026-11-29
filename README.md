@@ -18,6 +18,10 @@ launches things. Everything under "Planned" is not written yet.
   opens the focused item.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
   which matters on an OLED TV.
+- Left alone on the home screen, the picture starts a very slow pan and zoom
+  after two minutes; after five the screen dims and the picture turns over
+  to other shows' and games' pictures every minute and a half. Any input
+  brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
 - Plays short, quiet sounds when focus moves or something opens, and a very
   soft background of slow notes while the home screen is in front and
   nothing plays. `MOLCAJETE_MUTE=1` turns all sound off.
@@ -132,7 +136,6 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 - Jellyfin shows and movies on the home screen, played through mpv.
 - Phones as extra controllers, joined by scanning a QR code.
 - System settings: network, Bluetooth, sound, picture.
-- Dimming and a rotating backdrop when nobody is using it.
 
 ## Licence
 
