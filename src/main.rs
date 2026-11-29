@@ -2,6 +2,7 @@
 //!
 //! Run with `--windowed` to get a 1280x720 window instead of full screen.
 
+mod detail;
 mod grab;
 mod home;
 mod input;
@@ -20,7 +21,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
-actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Quit]);
+actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Details, Quit]);
 
 fn main() {
     // The packaging points LD_LIBRARY_PATH at the libraries this app opens at
@@ -47,6 +48,7 @@ fn main() {
             KeyBinding::new("enter", Select, None),
             KeyBinding::new("escape", Back, None),
             KeyBinding::new("x", Secondary, None),
+            KeyBinding::new("y", Details, None),
             KeyBinding::new("ctrl-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());

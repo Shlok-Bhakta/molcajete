@@ -23,7 +23,8 @@ use gpui::{
 };
 
 use crate::{
-    Back, Down, Left, Right, Secondary, Select, Up,
+    Back, Details, Down, Left, Right, Secondary, Select, Up,
+    detail::{self, Detail},
     grab::{self, Key},
     input::{self, Nav},
     keyboard::{self, KeyboardView, Typist},
@@ -49,11 +50,11 @@ const DRIFT_PERIOD: f32 = 420.0;
 const DRIFT_REACH: f32 = 14.0;
 
 /// How long focus moves and background crossfades take.
-const MOVE_TIME: Duration = Duration::from_millis(200);
-const FADE_TIME: Duration = Duration::from_millis(420);
+pub(crate) const MOVE_TIME: Duration = Duration::from_millis(200);
+pub(crate) const FADE_TIME: Duration = Duration::from_millis(420);
 
 /// Eased progress (0 to 1) of something that started at `since`.
-fn ease(since: Instant, length: Duration) -> f32 {
+pub(crate) fn ease(since: Instant, length: Duration) -> f32 {
     let t = (since.elapsed().as_secs_f32() / length.as_secs_f32()).min(1.);
     1. - (1. - t).powi(3)
 }
@@ -110,6 +111,9 @@ pub struct Home {
     previous_hero: Option<std::path::PathBuf>,
     /// The controls drawn over a playing video.
     player: Option<WindowHandle<PlayerView>>,
+    /// A show's or movie's details page, drawn over the shelves. The shelves
+    /// keep their focus underneath for when it closes.
+    detail: Option<Detail>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -120,6 +124,7 @@ enum Event {
     Failed(String),
     Player(PlayerEvent),
     Preview(f64, std::path::PathBuf),
+    Detail(detail::Update),
 }
 
 impl Home {
@@ -267,6 +272,7 @@ impl Home {
             previous: None,
             previous_hero: None,
             player: None,
+            detail: None,
         };
         home.start_jellyfin();
         // For screenshots: open the keyboard at start. Use with
@@ -468,7 +474,11 @@ impl Home {
                 if let Some(handle) = self.player.take() {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
-                // Continue watching and Next up have changed.
+                // Continue watching and Next up have changed, and so has an
+                // open details page.
+                if let Some(page) = &self.detail {
+                    page.refresh();
+                }
                 if let Some(session) = self.jellyfin.clone() {
                     let events = self.events.clone();
                     std::thread::spawn(move || {
@@ -485,6 +495,11 @@ impl Home {
                         view.preview = Some((at, path));
                         cx.notify();
                     });
+                }
+            }
+            Event::Detail(update) => {
+                if let Some(page) = &mut self.detail {
+                    page.update(update);
                 }
             }
             Event::Failed(error) => {
@@ -734,8 +749,27 @@ impl Home {
         item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
     }
 
+    /// Opens the details page for a Jellyfin tile.
+    fn open_detail(&mut self, session: Session, media: jellyfin::Media) {
+        let events = self.events.clone();
+        self.detail = Some(Detail::open(session, media, move |update| {
+            let _ = events.unbounded_send(Event::Detail(update));
+        }));
+    }
+
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
+        // An open details page takes every press until B closes it.
+        if let Some(action) = self.detail.as_mut().filter(|page| page.is_open()).map(|page| page.nav(nav)) {
+            if let detail::Action::Play(media) = action
+                && let Some(session) = self.jellyfin.clone()
+            {
+                sound::play(Sound::Select);
+                self.play(session, media, cx);
+            }
+            cx.notify();
+            return;
+        }
         let before = (self.shelf, self.item[self.shelf]);
         let hero_before = self.focused().hero.clone();
         let count = self.shelves[self.shelf].items.len();
@@ -748,7 +782,11 @@ impl Home {
             // A running item comes back to the front instead of starting again.
             Nav::Select => {
                 let item = self.focused().clone();
+                let shelf = self.shelves[self.shelf].name;
                 match (&item.media, &item.window, &self.jellyfin) {
+                    (Some(media), _, Some(session)) if detail::opens_on_select(media, shelf) => {
+                        self.open_detail(session.clone(), media.clone())
+                    }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => launch(&find.wlrctl("focus")),
@@ -767,6 +805,13 @@ impl Home {
             Nav::Back => {
                 if self.connect_code.take().is_some() {
                     sound::play(Sound::Back);
+                }
+            }
+            // Y: the details page of any Jellyfin tile.
+            Nav::Details => {
+                if let (Some(media), Some(session)) = (self.focused().media.clone(), self.jellyfin.clone()) {
+                    sound::play(Sound::Select);
+                    self.open_detail(session, media);
                 }
             }
             Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
@@ -848,6 +893,10 @@ impl Render for Home {
         let phase = self.started.elapsed().as_secs_f32() / DRIFT_PERIOD * std::f32::consts::TAU;
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = self.notice_view(window, k, dx, dy);
+        let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
+        if detail.is_none() {
+            self.detail = None;
+        }
 
         let moved = ease(self.moved_at, MOVE_TIME);
         let faded = ease(self.moved_at, FADE_TIME);
@@ -1025,6 +1074,7 @@ impl Render for Home {
             .on_action(cx.listener(|this, _: &Select, _, cx| this.nav(Nav::Select, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.nav(Nav::Back, cx)))
             .on_action(cx.listener(|this, _: &Secondary, _, cx| this.nav(Nav::Secondary, cx)))
+            .on_action(cx.listener(|this, _: &Details, _, cx| this.nav(Nav::Details, cx)))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1032,7 +1082,6 @@ impl Render for Home {
             .font_family("Patrick Hand")
             .children(art)
             .children(self.connect_view(k))
-            .children(notice)
             .child(
                 div()
                     .absolute()
@@ -1081,6 +1130,9 @@ impl Render for Home {
                             ),
                     ),
             )
+            // The details page covers the shelves; notices stay on top of both.
+            .children(detail)
+            .children(notice)
     }
 }
 
