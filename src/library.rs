@@ -234,11 +234,8 @@ pub fn magnifier() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/search.svg");
     if !path.exists() {
         fs::create_dir_all(path.parent()?).ok()?;
-        fs::write(
-            &path,
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="27" cy="27" r="16"/><path d="M39 39 L54 54"/></g></svg>"##,
-        )
-        .ok()?;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="27" cy="27" r="16"/><path d="M39 39 L54 54"/></g></svg>"##;
+        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
     }
     Some(path)
 }
@@ -268,6 +265,30 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, whole_library: bool) -> S
     }
 }
 
+/// Writes a cache file so that it appears whole or not at all: other threads
+/// take a file that exists as finished. `write` fills a temporary file in the
+/// same folder, which is then renamed over `path`.
+pub fn write_atomic(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy();
+    let temp = path.with_file_name(format!(
+        ".{name}.{}-{}.part",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = write(&temp).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// Saves a picture as a JPEG with `write_atomic`.
+pub fn save_jpeg(picture: &image::RgbImage, path: &Path) -> std::io::Result<()> {
+    write_atomic(path, |temp| picture.save_with_format(temp, image::ImageFormat::Jpeg).map_err(std::io::Error::other))
+}
+
 /// Returns a copy of a tile picture cropped to exactly 16:9 (from the middle),
 /// made once and kept in `~/.cache/molcajete/tiles`. Tiles are 16:9 inside,
 /// so the picture fills them exactly and all four corners round.
@@ -286,7 +307,7 @@ pub fn tile_picture(path: &Path) -> Option<PathBuf> {
     }
     let cropped = picture.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h).to_rgb8();
     std::fs::create_dir_all(&dir).ok()?;
-    cropped.save(&out).ok()?;
+    save_jpeg(&cropped, &out).ok()?;
     Some(out)
 }
 
@@ -318,4 +339,40 @@ fn vdf_value(line: &str, key: &str) -> Option<String> {
 
 fn existing(path: &Path) -> Option<PathBuf> {
     path.exists().then(|| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_leaves_whole_files_only() {
+        let dir = std::env::temp_dir().join(format!("molcajete-atomic-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picture.jpg");
+
+        // A write that fails halfway leaves neither the file nor its part.
+        let failed = write_atomic(&path, |temp| {
+            fs::write(temp, b"half")?;
+            Err(std::io::Error::other("connection dropped"))
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // While a write runs, the file does not exist yet.
+        write_atomic(&path, |temp| {
+            assert!(!path.exists());
+            fs::write(temp, b"whole")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"whole");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A JPEG saved this way decodes.
+        let jpeg = dir.join("tile.jpg");
+        save_jpeg(&image::RgbImage::new(16, 9), &jpeg).unwrap();
+        assert_eq!(image::open(&jpeg).unwrap().width(), 16);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

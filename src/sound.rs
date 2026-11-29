@@ -16,11 +16,11 @@
 use std::{
     io::Cursor,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU8, Ordering},
         mpsc::{Sender, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rodio::{Decoder, OutputStreamBuilder, Source, buffer::SamplesBuffer};
@@ -43,6 +43,8 @@ pub enum Sound {
     Notice,
     /// Something did not work.
     Error,
+    /// A move that went nowhere: the end of a row. The key click, quieter.
+    Bump,
 }
 
 const SOUNDS: [(Sound, &[u8]); 9] = [
@@ -64,8 +66,46 @@ enum Message {
 
 static PLAYER: OnceLock<Option<Sender<Message>>> = OnceLock::new();
 
+/// The least time between two plays of a sound that can come from a held
+/// button: repeats arrive every 70 ms, and a tick each time machine-guns.
+/// Plays that come sooner are dropped.
+fn spacing(sound: Sound) -> Duration {
+    match sound {
+        Sound::Move | Sound::Shelf | Sound::Key => Duration::from_millis(90),
+        // Held against the end of a row: a bump now and then, not a buzz.
+        Sound::Bump => Duration::from_millis(400),
+        _ => Duration::ZERO,
+    }
+}
+
+/// When each spaced sound last played.
+static LAST: Mutex<Vec<(Sound, Instant)>> = Mutex::new(Vec::new());
+
+/// Whether `sound` may play at `now`, given when sounds last played; notes
+/// the play if so.
+fn due(last: &mut Vec<(Sound, Instant)>, sound: Sound, now: Instant) -> bool {
+    let gap = spacing(sound);
+    if gap.is_zero() {
+        return true;
+    }
+    match last.iter_mut().find(|(played, _)| *played == sound) {
+        Some((_, at)) if now.saturating_duration_since(*at) < gap => false,
+        Some((_, at)) => {
+            *at = now;
+            true
+        }
+        None => {
+            last.push((sound, now));
+            true
+        }
+    }
+}
+
 pub fn play(sound: Sound) {
-    send(Message::Play(sound));
+    let now = Instant::now();
+    if due(&mut LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), sound, now) {
+        send(Message::Play(sound));
+    }
 }
 
 /// Turns the background on or off. Calling it again with the same value
@@ -94,9 +134,10 @@ fn send(message: Message) {
                 for message in receive {
                     match message {
                         Message::Play(sound) => {
+                            let (sound, gain) = if sound == Sound::Bump { (Sound::Key, BUMP_GAIN) } else { (sound, 1.) };
                             if let Some((_, decoded)) = sounds.iter().find(|(name, _)| *name == sound) {
                                 let samples = decoded.samples.clone();
-                                stream.mixer().add(SamplesBuffer::new(decoded.channels, decoded.rate, samples));
+                                stream.mixer().add(SamplesBuffer::new(decoded.channels, decoded.rate, samples).amplify(gain));
                             }
                         }
                         Message::Ambient(true) => {
@@ -119,6 +160,9 @@ fn send(message: Message) {
         let _ = player.send(message);
     }
 }
+
+/// How loud the end-of-row bump is against the key click it reuses (-10 dB).
+const BUMP_GAIN: f32 = 0.32;
 
 struct Decoded {
     channels: u16,
@@ -512,6 +556,23 @@ mod tests {
             assert!(first < 0.01 && last < 0.01, "{sound:?} would click");
             write_wav(&format!("{sound:?}").to_lowercase(), decoded.rate, samples);
         }
+    }
+
+    #[test]
+    fn held_moves_tick_at_most_every_90_ms() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut last = Vec::new();
+        // Repeats every 70 ms: every other one can tick.
+        let ticks: Vec<u64> = (0..8).map(|n| n * 70).filter(|&ms| due(&mut last, Sound::Move, at(ms))).collect();
+        assert_eq!(ticks, [0, 140, 280, 420]);
+        // Other sounds keep their own time, and selecting is never held back.
+        assert!(due(&mut last, Sound::Shelf, at(500)));
+        assert!(due(&mut last, Sound::Select, at(500)));
+        assert!(due(&mut last, Sound::Select, at(501)));
+        assert!(due(&mut last, Sound::Bump, at(500)));
+        assert!(!due(&mut last, Sound::Bump, at(800)));
+        assert!(due(&mut last, Sound::Bump, at(900)));
     }
 
     #[test]

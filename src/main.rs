@@ -23,6 +23,14 @@ use gpui_platform::application;
 
 actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Details, Quit]);
 
+/// `MOLCAJETE_DRY_LAUNCH`: a test copy, which must not start apps or videos.
+/// Steam and Chrome hand a launch to the copy already running in the real
+/// session, so a hidden test run would otherwise open them on the TV.
+pub fn dry_launch() -> bool {
+    static DRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DRY.get_or_init(|| std::env::var_os("MOLCAJETE_DRY_LAUNCH").is_some_and(|value| !value.is_empty() && value != "0"))
+}
+
 fn main() {
     // The packaging points LD_LIBRARY_PATH at the libraries this app opens at
     // run time (Vulkan, Wayland). The loader has already read it by now, so
