@@ -85,7 +85,7 @@ enum Button {
 
 /// A number that glides to a new value instead of jumping.
 #[derive(Clone, Copy)]
-struct Glide {
+pub(crate) struct Glide {
     from: f32,
     to: f32,
     at: Instant,
@@ -93,15 +93,15 @@ struct Glide {
 }
 
 impl Glide {
-    fn new(value: f32, length: Duration) -> Glide {
+    pub(crate) fn new(value: f32, length: Duration) -> Glide {
         Glide { from: value, to: value, at: Instant::now() - length, length }
     }
 
-    fn now(&self) -> f32 {
+    pub(crate) fn now(&self) -> f32 {
         self.from + (self.to - self.from) * ease(self.at, self.length)
     }
 
-    fn set(&mut self, to: f32) {
+    pub(crate) fn set(&mut self, to: f32) {
         if to != self.to {
             self.from = self.now();
             self.to = to;
@@ -109,7 +109,7 @@ impl Glide {
         }
     }
 
-    fn moving(&self) -> bool {
+    pub(crate) fn moving(&self) -> bool {
         self.at.elapsed() < self.length
     }
 }

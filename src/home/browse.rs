@@ -159,6 +159,39 @@ impl Home {
         }
     }
 
+    /// Fetches up to `count` background pictures that were left out, for
+    /// the dimmed screen to turn through (idle.rs). One at a time, off the
+    /// interface thread; each item is asked once, as in `want_hero`.
+    pub(super) fn fetch_heroes(&mut self, count: usize) {
+        let Some(session) = self.jellyfin.clone() else { return };
+        let mut asked = Vec::new();
+        for media in self.shelves.iter_mut().flat_map(|shelf| shelf.items.iter_mut()).filter_map(|item| item.media.as_mut()) {
+            if asked.len() >= count {
+                break;
+            }
+            if media.hero.is_none()
+                && let Some(art) = media.art.hero.take()
+            {
+                let mut one = media.clone();
+                one.art.hero = Some(art);
+                asked.push(one);
+            }
+        }
+        if asked.is_empty() {
+            return;
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            for media in asked {
+                if let Some(hero) = jellyfin::fetch_hero(&session, &media)
+                    && events.unbounded_send(Event::Pictures(vec![Picture { id: media.id, tile: None, hero: Some(hero) }])).is_err()
+                {
+                    return;
+                }
+            }
+        });
+    }
+
     /// Fetches the focused tile's background picture if it was left out
     /// when the shelf was read. Asked once per item.
     pub(super) fn want_hero(&mut self) {

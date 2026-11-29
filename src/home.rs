@@ -1,7 +1,10 @@
 //! The home screen: the focused item's art across the whole TV, graded into
 //! black, with the shelf names on the left and one ribbon of tiles at the bottom.
 
+mod backdrop;
 mod browse;
+mod idle;
+mod ribbon;
 mod search;
 
 use std::{
@@ -19,8 +22,8 @@ use futures::{
     channel::mpsc::{UnboundedSender, unbounded},
 };
 use gpui::{
-    Bounds, Context, FocusHandle, ObjectFit, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, hsla, img,
+    Bounds, Context, FocusHandle, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
@@ -107,11 +110,22 @@ pub struct Home {
     connect_code: Option<String>,
     connect_link: Option<String>,
     events: UnboundedSender<Event>,
-    /// When focus last moved, where it was before, and the picture that was
-    /// behind it: everything the move and crossfade animations need.
+    /// When focus last moved and where it was before, for the title's rise
+    /// and the shelf change.
     moved_at: Instant,
     previous: Option<(usize, usize)>,
-    previous_hero: Option<std::path::PathBuf>,
+    /// The picture behind everything, and the row of tiles (backdrop.rs, ribbon.rs).
+    backdrop: backdrop::Backdrop,
+    ribbon: ribbon::Ribbon,
+    /// While dimmed for being idle (idle.rs): which turn of pictures is
+    /// showing and its picture. Zero and none while in use.
+    idle_turn: usize,
+    idle_picture: Option<std::path::PathBuf>,
+    /// The pan and zoom when input last came, eased back from at `woke_at`.
+    woke_pan: backdrop::Pan,
+    woke_at: Instant,
+    /// Whether the last frame was panning, so the first one after input knows.
+    was_idle: bool,
     /// The controls drawn over a playing video.
     player: Option<WindowHandle<PlayerView>>,
     /// Which playback the controls belong to.
@@ -162,6 +176,11 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(snapshot) = screen.next().await {
                 if this.update(cx, |this, cx| {
+                    // Coming back from a game or a video counts as input, so
+                    // the screen is not found dimmed (idle.rs).
+                    if !this.screen.home_in_front() && snapshot.home_in_front() {
+                        this.last_input = Instant::now();
+                    }
                     this.screen = snapshot;
                     let player_in_front = this.screen.player_in_front();
                     if let Some(handle) = this.player {
@@ -256,14 +275,17 @@ impl Home {
         })
         .detach();
 
-        // Repaint twice a second: moves the drift along, keeps the clock right
-        // and checks whether a pending update can restart now.
+        // Repaint twice a second (a few times while the idle pan runs):
+        // moves the drift along, keeps the clock right and checks whether a
+        // pending update can restart now.
         cx.spawn(async move |this, cx| {
+            let mut every = Duration::from_millis(500);
             loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                cx.background_executor().timer(every).await;
                 let quit = this.update(cx, |this, cx| {
                     cx.notify();
                     this.settle_scrub(cx);
+                    every = this.tick();
                     this.restart_pending
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
@@ -303,7 +325,13 @@ impl Home {
             events,
             moved_at: Instant::now(),
             previous: None,
-            previous_hero: None,
+            backdrop: backdrop::Backdrop::new(),
+            ribbon: ribbon::Ribbon::new(),
+            idle_turn: 0,
+            idle_picture: None,
+            woke_pan: backdrop::Pan::default(),
+            woke_at: Instant::now(),
+            was_idle: false,
             player: None,
             playback: None,
             shelves_asked: 0,
@@ -871,7 +899,6 @@ impl Home {
             return;
         }
         let before = (self.shelf, self.item[self.shelf]);
-        let hero_before = self.focused().hero.clone();
         let count = self.shelves[self.shelf].items.len();
         let item = &mut self.item[self.shelf];
         match nav {
@@ -923,7 +950,6 @@ impl Home {
         if after != before {
             sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
             self.previous = Some(before);
-            self.previous_hero = hero_before;
             self.moved_at = Instant::now();
             self.want_hero();
         }
@@ -1008,173 +1034,124 @@ impl Render for Home {
         }
 
         let moved = ease(self.moved_at, MOVE_TIME);
-        let faded = ease(self.moved_at, FADE_TIME);
-        if faded < 1. {
+        let shelf_changed = self.previous.is_some_and(|(shelf, _)| shelf != self.shelf);
+        let previous_shelf = self.previous.map(|(shelf, _)| shelf).filter(|_| shelf_changed && moved < 1.);
+
+        // Idle care (idle.rs): a slow pan after a while, then dimming and
+        // other pictures. The first frame after input puts it all back.
+        let waits = idle::waits();
+        let idle_for = self.idle_for();
+        let panning = idle_for >= waits.pan;
+        let dimmed_for = idle_for.checked_sub(waits.dim);
+        if self.was_idle && !panning {
+            self.woke_at = Instant::now();
+            if self.idle_picture.take().is_some() {
+                let hero = self.focused().hero.clone();
+                self.backdrop.show(hero, backdrop::FADE);
+            }
+            self.idle_turn = 0;
+        }
+        self.was_idle = panning;
+        let pan = if panning {
+            self.woke_pan = idle::pan(idle_for - waits.pan);
+            self.woke_pan
+        } else {
+            self.woke_pan.scaled(1. - ease(self.woke_at, FADE_TIME))
+        };
+        if let Some(dimmed_for) = dimmed_for {
+            let turn = (dimmed_for.as_secs_f32() / waits.turn.as_secs_f32()) as usize;
+            if turn == 0 && self.idle_turn == 0 {
+                // Something to turn to: pictures that were not fetched yet.
+                self.idle_turn = usize::MAX;
+                self.fetch_heroes(12);
+            } else if turn > 0 && turn != self.idle_turn {
+                self.idle_turn = turn;
+                let showing = self.idle_picture.clone().or_else(|| self.focused().hero.clone());
+                if let Some(picture) = self.turn_picture(turn, showing.as_ref()) {
+                    self.idle_picture = Some(picture);
+                }
+            }
+        }
+
+        // The picture changes once focus has rested on a tile (backdrop.rs).
+        let wanted = self.idle_picture.clone().or_else(|| self.focused().hero.clone());
+        self.backdrop.want(wanted.as_ref());
+        let fade = if self.idle_picture.is_some() { idle::TURN_FADE } else { backdrop::FADE };
+        let waiting = self.backdrop.settle(backdrop::SETTLE, fade);
+
+        self.ribbon.follow(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len());
+        let dim = dimmed_for.map_or(0., idle::dimmed);
+        if moved < 1.
+            || waiting
+            || self.backdrop.moving()
+            || self.ribbon.moving()
+            || dimmed_for.is_some_and(idle::dimming)
+            || (!panning && self.woke_at.elapsed() < FADE_TIME)
+        {
             window.request_animation_frame();
         }
-        let shelf_changed = self.previous.is_some_and(|(shelf, _)| shelf != self.shelf);
-        // The tile that had focus before, when it is on the shelf shown now.
-        let was_focused = self.previous.filter(|_| !shelf_changed).map(|(_, item)| item);
 
-        let shelf = &self.shelves[self.shelf];
-        let focused_index = self.item[self.shelf];
         let focused = self.focused();
         let focused_running = self.running(focused);
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
 
-        // The old picture stays underneath while the new one fades in over it.
-        let old_hero = self.previous_hero.clone().filter(|old| faded < 1. && Some(old) != focused.hero.as_ref());
-        let art = (focused.hero.is_some() || old_hero.is_some()).then(|| {
-            div()
-                .absolute()
-                .top(u(dy * 0.5))
-                .right(u(-dx * 0.5))
-                .w(u(1400.))
-                .h(u(1080.))
-                .children(old_hero.map(|old| img(old).absolute().size_full().object_fit(ObjectFit::Cover)))
-                .children(focused.hero.clone().map(|hero| {
-                    img(hero)
-                        .absolute()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .opacity(if old_hero_present(&self.previous_hero, faded) { faded } else { 1. })
-                }))
-                // Grade the picture into black on the left and along the bottom.
-                .child(div().absolute().top_0().left_0().w(u(760.)).h_full().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(black, 0.),
-                    linear_color_stop(clear, 1.),
-                )))
-                .child(div().absolute().bottom_0().left_0().w_full().h(u(560.)).bg(linear_gradient(
-                    0.,
-                    linear_color_stop(black, 0.12),
-                    linear_color_stop(clear, 1.),
-                )))
-        });
+        let art = div()
+            .absolute()
+            .top(u(dy * 0.5))
+            .right(u(-dx * 0.5))
+            .w(u(1400.))
+            .h(u(1080.))
+            .child(self.backdrop.view(k, 1400., 1080., pan))
+            // Grade the picture into black on the left and along the bottom.
+            .child(div().absolute().top_0().left_0().w(u(760.)).h_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(black, 0.),
+                linear_color_stop(clear, 1.),
+            )))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(560.)).bg(linear_gradient(
+                0.,
+                linear_color_stop(black, 0.12),
+                linear_color_stop(clear, 1.),
+            )));
+        // Soft shade behind the clock and behind the title, so they read over
+        // bright pictures: a blurred shadow of an empty box has no edges.
+        let shade = |alpha: f32, blur: f32| vec![gpui::BoxShadow::new(px(0.), px(0.), black.opacity(alpha)).blur_radius(u(blur))];
+        let readable = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            // The shadow only reaches full strength where its box is wider
+            // than the blur, so the clock's box is well past the clock.
+            .child(div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(460.)).h(u(240.)).shadow(shade(0.85, 80.)))
+            .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(shade(0.55, 130.)));
 
-        let shelf_names = div().flex().flex_col().gap(u(10.)).children(
-            self.shelves.iter().enumerate().map(|(index, other)| {
-                let on = index == self.shelf;
-                div()
-                    .text_size(u(if on { 46. } else { 34. }))
-                    .text_color(rgb(if on { TEXT } else { OVERLAY }))
-                    .child(other.name.clone())
-            }),
-        );
+        // The shelf names grow and shrink into place rather than jumping.
+        let shelf_names = div().flex().flex_col().gap(u(10.)).children(self.shelves.iter().enumerate().map(|(index, other)| {
+            let on = if index == self.shelf {
+                if previous_shelf.is_some() { moved } else { 1. }
+            } else if previous_shelf == Some(index) {
+                1. - moved
+            } else {
+                0.
+            };
+            div().text_size(u(34. + 12. * on)).text_color(mix(OVERLAY, TEXT, on)).child(other.name.clone())
+        }));
 
-        let ribbon = div().flex().items_end().gap(u(26.)).children(
-            shelf.items.iter().enumerate().skip(focused_index.saturating_sub(1)).take(6).map(|(index, item)| {
-                let on = index == focused_index;
-                let running = self.running(item);
-                // How focused this tile is, 0 to 1: the new tile grows in
-                // while the old one shrinks back.
-                let focus = if on {
-                    if shelf_changed || was_focused.is_some() { moved } else { 1. }
-                } else if was_focused == Some(index) {
-                    1. - moved
-                } else {
-                    0.
-                };
-                // The inside of a tile (less 6 padding and 4 border on each
-                // side) is exactly 16:9, the shape every tile picture is cut to.
-                let w: f32 = 300. + 68. * focus;
-                let h = (w - 20.) * 9. / 16. + 20.;
-                let face = match (&item.brand, &item.tile) {
-                    (Some(brand), _) => div()
-                        .size_full()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(u(22.))
-                        .px(u(30.))
-                        .rounded(u(14.))
-                        .bg(linear_gradient(
-                            120.,
-                            linear_color_stop(rgb(brand.from), 0.),
-                            linear_color_stop(rgb(brand.to), 1.),
-                        ))
-                        .children(brand.icon.clone().map(|icon| {
-                            img(icon).size(u(if on { 92. } else { 76. })).flex_none().object_fit(ObjectFit::Contain)
-                        }))
-                        .child(
-                            // Long names wrap onto a second line instead of
-                            // running off the banner.
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .line_height(gpui::relative(1.05))
-                                .text_size(u(match (item.title.chars().count() > 9, on) {
-                                    (false, true) => 44.,
-                                    (false, false) => 38.,
-                                    (true, true) => 36.,
-                                    (true, false) => 30.,
-                                }))
-                                .text_color(rgb(TEXT))
-                                .child(item.title.clone()),
-                        )
-                        .into_any_element(),
-                    // The picture is cropped to the tile, never spilling past the ring.
-                    (None, Some(tile)) => div()
-                        .size_full()
-                        .overflow_hidden()
-                        .rounded(u(14.))
-                        // Children are clipped to a rectangle, so the picture
-                        // rounds its own corners.
-                        .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill))
-                        .into_any_element(),
-                    (None, None) => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(u(14.))
-                        .border_2()
-                        .border_color(rgb(OVERLAY))
-                        .text_size(u(40.))
-                        .text_color(rgb(TEXT))
-                        .child(item.title.clone())
-                        .into_any_element(),
-                };
-                // Focus is a ring, never a filled block: a thin bright line
-                // is something the drift can sweep off a pixel.
-                // A running app keeps a thin green ring even without focus.
-                let lavender: gpui::Hsla = rgb(LAVENDER).into();
-                let ring = if focus > 0.01 {
-                    lavender.opacity(focus)
-                } else if running {
-                    rgb(GREEN).into()
-                } else {
-                    clear
-                };
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(u(w))
-                    .h(u(h))
-                    .p(u(6.))
-                    .rounded(u(20.))
-                    .border_4()
-                    .border_color(ring)
-                    .opacity(if running { 1. } else { 0.5 + 0.5 * focus })
-                    .child(face)
-                    .children(running.then(|| {
-                        div()
-                            .absolute()
-                            .top(u(14.))
-                            .right(u(14.))
-                            .size(u(18.))
-                            .rounded_full()
-                            .bg(rgb(GREEN))
-                            .border_2()
-                            .border_color(black)
-                    }))
-            }),
-        );
+        // Long titles wrap onto two smaller lines rather than running
+        // across the picture.
+        let long_title = focused.title.chars().count() > 22;
+        let title = div()
+            .max_w(u(1000.))
+            .line_height(gpui::relative(1.05))
+            .text_size(u(if long_title { 66. } else { 92. }))
+            .text_color(rgb(TEXT))
+            .child(focused.title.clone());
 
         self.root(cx)
-            .children(art)
+            .child(art)
+            .child(readable)
             .children(self.connect_view(k))
             .child(
                 div()
@@ -1202,7 +1179,7 @@ impl Render for Home {
                                     .relative()
                                     .top(u((1. - moved) * 16.))
                                     .opacity(if self.previous.is_some() { 0.25 + 0.75 * moved } else { 1. })
-                                    .child(div().text_size(u(92.)).text_color(rgb(TEXT)).child(focused.title.clone()))
+                                    .child(title)
                                     .child(
                                         div()
                                             .text_size(u(32.))
@@ -1220,10 +1197,12 @@ impl Render for Home {
                                     .relative()
                                     .top(u(if shelf_changed { (1. - moved) * 44. } else { 0. }))
                                     .opacity(if shelf_changed { 0.3 + 0.7 * moved } else { 1. })
-                                    .child(ribbon),
+                                    .child(self.ribbon_view(k)),
                             ),
                     ),
             )
+            // Dimmed for being idle: black over everything but the notices.
+            .children((dim > 0.).then(|| div().absolute().top_0().left_0().size_full().bg(black.opacity((1. - idle::DIM_TO) * dim))))
             // The details page covers the shelves; notices stay on top of both.
             .children(detail)
             .children(notice)
@@ -1269,8 +1248,12 @@ impl Home {
     }
 }
 
-fn old_hero_present(previous: &Option<std::path::PathBuf>, faded: f32) -> bool {
-    previous.is_some() && faded < 1.
+/// Colour `a` turning into `b` as `t` goes from 0 to 1.
+fn mix(a: u32, b: u32, t: f32) -> gpui::Hsla {
+    let (a, b): (gpui::Rgba, gpui::Rgba) = (rgb(a), rgb(b));
+    let t = t.clamp(0., 1.);
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    gpui::Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: 1. }.into()
 }
 
 /// Local wall-clock time as `7:42`. The offset comes from the `TZ`-aware libc
