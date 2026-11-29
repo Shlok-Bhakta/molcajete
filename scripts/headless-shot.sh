@@ -18,7 +18,7 @@ for _ in $(seq 1 50); do
   [ -n "$sock" ] && break; sleep 0.2
 done
 [ -n "$sock" ] || { cat "$dir/labwc.log"; echo "labwc did not start" >&2; exit 1; }
-export WAYLAND_DISPLAY=$sock MOLCAJETE_NO_CONTROLLERS=1
+export WAYLAND_DISPLAY=$sock MOLCAJETE_NO_CONTROLLERS=1 MOLCAJETE_MUTE=1
 wlr-randr --output HEADLESS-1 --custom-mode 1920x1080@60Hz
 "$bin" > "$dir/app.log" 2>&1 &
 sleep "$wait"

@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
 use gpui::{Context, Window, div, hsla, prelude::*, px, rgb};
 
-use crate::grab::Key;
+use crate::{
+    grab::Key,
+    sound::{self, Sound},
+};
 
 // Catppuccin Mocha, as on the home screen.
 const TEXT: u32 = 0xcdd6f4;
@@ -222,6 +225,10 @@ impl KeyboardView {
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
         let rows = self.rows();
         let width = rows[self.row].len();
+        sound::play(match key {
+            Key::Left | Key::Right | Key::Up | Key::Down => Sound::Move,
+            _ => Sound::Key,
+        });
         match key {
             Key::Left => self.column = (self.column + width - 1) % width,
             Key::Right => self.column = (self.column + 1) % width,
@@ -280,6 +287,13 @@ impl Render for KeyboardView {
         // Small slow drift, so the outlines never rest on the same pixels.
         let phase = self.opened.elapsed().as_secs_f32() / 300. * std::f32::consts::TAU;
         let dx = phase.sin() * 10.;
+        // Slides in from its edge when it opens.
+        let t = (self.opened.elapsed().as_secs_f32() / 0.22).min(1.);
+        let arrived = 1. - (1. - t).powi(3);
+        if t < 1. {
+            window.request_animation_frame();
+        }
+        let slide = (1. - arrived) * 90. * if self.at_top { -1. } else { 1. };
         let unit = 82.;
         let gap = 8.;
 
@@ -332,6 +346,8 @@ impl Render for KeyboardView {
                 div()
                     .relative()
                     .left(u(dx))
+                    .top(u(slide))
+                    .opacity(arrived)
                     .flex()
                     .flex_col()
                     .items_center()

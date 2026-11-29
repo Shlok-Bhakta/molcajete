@@ -29,6 +29,7 @@ use crate::{
     keyboard::{self, KeyboardView, Typist},
     jellyfin::{self, MediaShelf, Session},
     library::{self, Item, Shelf},
+    sound::{self, Sound},
     update::{self, State, Status},
     windows::{self, Snapshot},
 };
@@ -45,6 +46,16 @@ const RED: u32 = 0xf38ba8;
 const DRIFT_PERIOD: f32 = 420.0;
 /// How far the drift moves, at 1080p. Scales with the screen.
 const DRIFT_REACH: f32 = 14.0;
+
+/// How long focus moves and background crossfades take.
+const MOVE_TIME: Duration = Duration::from_millis(200);
+const FADE_TIME: Duration = Duration::from_millis(420);
+
+/// Eased progress (0 to 1) of something that started at `since`.
+fn ease(since: Instant, length: Duration) -> f32 {
+    let t = (since.elapsed().as_secs_f32() / length.as_secs_f32()).min(1.);
+    1. - (1. - t).powi(3)
+}
 
 /// How long a notice stays up, and how long it takes to slide in or out.
 const NOTICE_TIME: Duration = Duration::from_secs(7);
@@ -91,6 +102,11 @@ pub struct Home {
     connect_code: Option<String>,
     connect_link: Option<String>,
     events: UnboundedSender<Event>,
+    /// When focus last moved, where it was before, and the picture that was
+    /// behind it: everything the move and crossfade animations need.
+    moved_at: Instant,
+    previous: Option<(usize, usize)>,
+    previous_hero: Option<std::path::PathBuf>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -241,6 +257,9 @@ impl Home {
             connect_code: None,
             connect_link: None,
             events,
+            moved_at: Instant::now(),
+            previous: None,
+            previous_hero: None,
         };
         home.start_jellyfin();
         // For screenshots: open the keyboard at start. Use with
@@ -308,6 +327,9 @@ impl Home {
         };
         match cx.open_window(options, |_, cx| view(cx)) {
             Ok(handle) => {
+                if !already_grabbed {
+                    sound::play(Sound::Open);
+                }
                 self.keyboard = Some(handle);
                 if !already_grabbed && std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_none() {
                     self.keyboard_open.store(true, Ordering::Relaxed);
@@ -319,6 +341,9 @@ impl Home {
     }
 
     fn close_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.keyboard.is_some() {
+            sound::play(Sound::Close);
+        }
         self.keyboard_open.store(false, Ordering::Relaxed);
         if let Some(handle) = self.keyboard.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -488,6 +513,7 @@ impl Home {
     }
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
+        sound::play(if color == RED { Sound::Error } else { Sound::Notice });
         // A notice that is already up changes in place instead of sliding in again.
         let (nudge, shown) = match &self.notice {
             Some(old) if old.shown.elapsed() < NOTICE_TIME - NOTICE_SLIDE => {
@@ -552,6 +578,8 @@ impl Home {
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
+        let before = (self.shelf, self.item[self.shelf]);
+        let hero_before = self.focused().hero.clone();
         let count = self.shelves[self.shelf].items.len();
         let item = &mut self.item[self.shelf];
         match nav {
@@ -578,8 +606,24 @@ impl Home {
                 }
             }
             // B puts away the Quick Connect code.
-            Nav::Back => self.connect_code = None,
+            Nav::Back => {
+                if self.connect_code.take().is_some() {
+                    sound::play(Sound::Back);
+                }
+            }
             Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
+        }
+        let after = (self.shelf, self.item[self.shelf]);
+        if after != before {
+            sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
+            self.previous = Some(before);
+            self.previous_hero = hero_before;
+            self.moved_at = Instant::now();
+        }
+        match nav {
+            Nav::Select => sound::play(Sound::Select),
+            Nav::Secondary if self.running(self.focused()) => sound::play(Sound::Back),
+            _ => {}
         }
         cx.notify();
     }
@@ -647,6 +691,15 @@ impl Render for Home {
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = self.notice_view(window, k, dx, dy);
 
+        let moved = ease(self.moved_at, MOVE_TIME);
+        let faded = ease(self.moved_at, FADE_TIME);
+        if faded < 1. {
+            window.request_animation_frame();
+        }
+        let shelf_changed = self.previous.is_some_and(|(shelf, _)| shelf != self.shelf);
+        // The tile that had focus before, when it is on the shelf shown now.
+        let was_focused = self.previous.filter(|_| !shelf_changed).map(|(_, item)| item);
+
         let shelf = &self.shelves[self.shelf];
         let focused_index = self.item[self.shelf];
         let focused = self.focused();
@@ -654,14 +707,23 @@ impl Render for Home {
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
 
-        let art = focused.hero.clone().map(|hero| {
+        // The old picture stays underneath while the new one fades in over it.
+        let old_hero = self.previous_hero.clone().filter(|old| faded < 1. && Some(old) != focused.hero.as_ref());
+        let art = (focused.hero.is_some() || old_hero.is_some()).then(|| {
             div()
                 .absolute()
                 .top(u(dy * 0.5))
                 .right(u(-dx * 0.5))
                 .w(u(1400.))
                 .h(u(1080.))
-                .child(img(hero).size_full().object_fit(ObjectFit::Cover))
+                .children(old_hero.map(|old| img(old).absolute().size_full().object_fit(ObjectFit::Cover)))
+                .children(focused.hero.clone().map(|hero| {
+                    img(hero)
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(if old_hero_present(&self.previous_hero, faded) { faded } else { 1. })
+                }))
                 // Grade the picture into black on the left and along the bottom.
                 .child(div().absolute().top_0().left_0().w(u(760.)).h_full().bg(linear_gradient(
                     90.,
@@ -689,9 +751,18 @@ impl Render for Home {
             shelf.items.iter().enumerate().skip(focused_index.saturating_sub(1)).take(6).map(|(index, item)| {
                 let on = index == focused_index;
                 let running = self.running(item);
+                // How focused this tile is, 0 to 1: the new tile grows in
+                // while the old one shrinks back.
+                let focus = if on {
+                    if shelf_changed || was_focused.is_some() { moved } else { 1. }
+                } else if was_focused == Some(index) {
+                    1. - moved
+                } else {
+                    0.
+                };
                 // The inside of a tile (less 6 padding and 4 border on each
                 // side) is exactly 16:9, the shape every tile picture is cut to.
-                let w: f32 = if on { 368. } else { 300. };
+                let w: f32 = 300. + 68. * focus;
                 let h = (w - 20.) * 9. / 16. + 20.;
                 let face = match (&item.brand, &item.tile) {
                     (Some(brand), _) => div()
@@ -753,10 +824,13 @@ impl Render for Home {
                 // Focus is a ring, never a filled block: a thin bright line
                 // is something the drift can sweep off a pixel.
                 // A running app keeps a thin green ring even without focus.
-                let ring = match (on, running) {
-                    (true, _) => rgb(LAVENDER).into(),
-                    (false, true) => rgb(GREEN).into(),
-                    (false, false) => clear,
+                let lavender: gpui::Hsla = rgb(LAVENDER).into();
+                let ring = if focus > 0.01 {
+                    lavender.opacity(focus)
+                } else if running {
+                    rgb(GREEN).into()
+                } else {
+                    clear
                 };
                 div()
                     .relative()
@@ -767,7 +841,7 @@ impl Render for Home {
                     .rounded(u(20.))
                     .border_4()
                     .border_color(ring)
-                    .opacity(if on || running { 1. } else { 0.5 })
+                    .opacity(if running { 1. } else { 0.5 + 0.5 * focus })
                     .child(face)
                     .children(running.then(|| {
                         div()
@@ -823,6 +897,10 @@ impl Render for Home {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    // The title and its line rise into place.
+                                    .relative()
+                                    .top(u((1. - moved) * 16.))
+                                    .opacity(if self.previous.is_some() { 0.25 + 0.75 * moved } else { 1. })
                                     .child(div().text_size(u(92.)).text_color(rgb(TEXT)).child(focused.title.clone()))
                                     .child(
                                         div()
@@ -835,10 +913,21 @@ impl Render for Home {
                                             }),
                                     ),
                             )
-                            .child(ribbon),
+                            // A new shelf's tiles slide up into place.
+                            .child(
+                                div()
+                                    .relative()
+                                    .top(u(if shelf_changed { (1. - moved) * 44. } else { 0. }))
+                                    .opacity(if shelf_changed { 0.3 + 0.7 * moved } else { 1. })
+                                    .child(ribbon),
+                            ),
                     ),
             )
     }
+}
+
+fn old_hero_present(previous: &Option<std::path::PathBuf>, faded: f32) -> bool {
+    previous.is_some() && faded < 1.
 }
 
 /// Local wall-clock time as `7:42`. The offset comes from the `TZ`-aware libc
