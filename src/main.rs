@@ -8,6 +8,7 @@ mod input;
 mod jellyfin;
 mod keyboard;
 mod library;
+mod player;
 mod sound;
 mod update;
 mod windows;

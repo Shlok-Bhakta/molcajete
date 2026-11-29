@@ -154,6 +154,22 @@ pub struct Media {
     /// The file on this machine, when Jellyfin knows it; played directly.
     pub path: Option<String>,
     pub resume_ticks: u64,
+    /// Chapter starts in seconds, with their names.
+    pub chapters: Vec<(f64, String)>,
+    pub trickplay: Option<Trickplay>,
+}
+
+/// Jellyfin's seek preview pictures: sheets of small frames, one every
+/// `interval` seconds, `columns` by `rows` to a sheet.
+#[derive(Clone, Debug)]
+pub struct Trickplay {
+    pub width: u32,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub columns: u32,
+    pub rows: u32,
+    pub count: u32,
+    pub interval: f64,
 }
 
 pub struct MediaShelf {
@@ -166,7 +182,7 @@ pub struct MediaShelf {
 pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
-    let fields = "Fields=Path,ParentId";
+    let fields = "Fields=Path,ParentId,Chapters,Trickplay";
     let mut shelves = Vec::new();
 
     let resume = get(&format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), token)?;
@@ -226,7 +242,42 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
         .and_then(|path| crate::library::tile_picture(&path));
     let hero = backdrop.and_then(|(owner, kind)| picture(&owner, kind, 1920, token));
 
-    Some(Media { id, title, line, tile, hero, path: item["Path"].as_str().map(String::from), resume_ticks })
+    let chapters = item["Chapters"]
+        .as_array()
+        .map(|chapters| {
+            chapters
+                .iter()
+                .map(|chapter| {
+                    let start = chapter["StartPositionTicks"].as_u64().unwrap_or(0) as f64 / 10_000_000.;
+                    (start, chapter["Name"].as_str().unwrap_or("").to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // The first media source's smallest preview size.
+    let trickplay = item["Trickplay"].as_object().and_then(|sources| sources.values().next()).and_then(|sizes| {
+        let (width, info) = sizes.as_object()?.iter().filter_map(|(w, info)| Some((w.parse::<u32>().ok()?, info))).min_by_key(|(w, _)| *w)?;
+        Some(Trickplay {
+            width,
+            tile_width: info["Width"].as_u64()? as u32,
+            tile_height: info["Height"].as_u64()? as u32,
+            columns: info["TileWidth"].as_u64()? as u32,
+            rows: info["TileHeight"].as_u64()? as u32,
+            count: info["ThumbnailCount"].as_u64()? as u32,
+            interval: info["Interval"].as_f64()? / 1000.,
+        })
+    });
+    Some(Media {
+        id,
+        title,
+        line,
+        tile,
+        hero,
+        path: item["Path"].as_str().map(String::from),
+        resume_ticks,
+        chapters,
+        trickplay,
+    })
 }
 
 /// Downloads a picture once and returns where it is kept.
@@ -266,9 +317,52 @@ fn player_socket() -> PathBuf {
     dir.join("molcajete-mpv.sock")
 }
 
+/// What the player overlay needs to know, sent as it changes.
+#[derive(Clone, Debug)]
+pub enum PlayerEvent {
+    Position { position: f64, duration: f64, paused: bool },
+    Stopped,
+}
+
+/// The preview frame for a moment in a video, cut from Jellyfin's preview
+/// sheets and kept in `~/.cache/molcajete/trickplay`. Downloads the sheet the
+/// first time; call it off the interface thread.
+pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> Option<PathBuf> {
+    let index = ((at / trickplay.interval) as u32).min(trickplay.count.saturating_sub(1));
+    let per_sheet = trickplay.columns * trickplay.rows;
+    let sheet = index / per_sheet;
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(format!(".cache/molcajete/trickplay/{id}-{}", trickplay.width));
+    let frame = dir.join(format!("{index}.jpg"));
+    if frame.exists() {
+        return Some(frame);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let bytes = ureq::get(format!("{}/Videos/{id}/Trickplay/{}/{sheet}.jpg", server(), trickplay.width))
+        .header("Authorization", authorization(Some(&session.token)))
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(20 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
+    let picture = image::load_from_memory(&bytes).ok()?;
+    // Cut the whole sheet into frames at once; the next ones will be wanted soon.
+    for slot in 0..per_sheet {
+        let (x, y) = ((slot % trickplay.columns) * trickplay.tile_width, (slot / trickplay.columns) * trickplay.tile_height);
+        if x + trickplay.tile_width > picture.width() || y + trickplay.tile_height > picture.height() {
+            continue;
+        }
+        let tile = picture.crop_imm(x, y, trickplay.tile_width, trickplay.tile_height).to_rgb8();
+        let _ = tile.save(dir.join(format!("{}.jpg", sheet * per_sheet + slot)));
+    }
+    frame.exists().then_some(frame)
+}
+
 /// Plays something in mpv, full screen, from where it was left, and reports
-/// the position to Jellyfin until mpv closes.
-pub fn play(session: Session, media: Media) {
+/// the position to Jellyfin until mpv closes. `on_event` hears the position
+/// a few times a second, then `Stopped`.
+pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Send + 'static) {
     std::thread::spawn(move || {
         let socket = player_socket();
         let _ = std::fs::remove_file(&socket);
@@ -284,7 +378,9 @@ pub fn play(session: Session, media: Media) {
                 "--force-window=immediate",
                 "--profile=high-quality",
                 "--hwdec=auto-safe",
-                "--osd-on-seek=msg-bar",
+                // molcajete draws its own controls over the picture.
+                "--osd-level=0",
+                "--osd-on-seek=no",
                 &format!("--input-ipc-server={}", socket.display()),
                 &format!("--start={start}"),
                 &format!("--title={}", media.title),
@@ -314,16 +410,26 @@ pub fn play(session: Session, media: Media) {
         report("/Sessions/Playing", position, paused);
         if let Some(mut stream) = stream {
             let _ = stream.write_all(
-                b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n",
+                b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n",
             );
             let mut last = Instant::now();
+            let mut told = Instant::now();
+            let mut duration = 0f64;
             for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 if event["event"] == "property-change" {
                     match event["id"].as_u64() {
                         Some(1) => position = event["data"].as_f64().unwrap_or(position),
-                        Some(2) => paused = event["data"].as_bool().unwrap_or(paused),
+                        Some(2) => {
+                            paused = event["data"].as_bool().unwrap_or(paused);
+                            told = Instant::now() - Duration::from_secs(1);
+                        }
+                        Some(3) => duration = event["data"].as_f64().unwrap_or(duration),
                         _ => {}
+                    }
+                    if told.elapsed() >= Duration::from_millis(250) {
+                        on_event(PlayerEvent::Position { position, duration, paused });
+                        told = Instant::now();
                     }
                 }
                 if last.elapsed() >= Duration::from_secs(10) {
@@ -333,6 +439,7 @@ pub fn play(session: Session, media: Media) {
             }
         }
         let _ = child.wait();
+        on_event(PlayerEvent::Stopped);
         report("/Sessions/Playing/Stopped", position, paused);
     });
 }

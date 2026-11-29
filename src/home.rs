@@ -27,7 +27,8 @@ use crate::{
     grab::{self, Key},
     input::{self, Nav},
     keyboard::{self, KeyboardView, Typist},
-    jellyfin::{self, MediaShelf, Session},
+    jellyfin::{self, MediaShelf, PlayerEvent, Session},
+    player::{self, PlayerView},
     library::{self, Item, Shelf},
     sound::{self, Sound},
     update::{self, State, Status},
@@ -107,6 +108,8 @@ pub struct Home {
     moved_at: Instant,
     previous: Option<(usize, usize)>,
     previous_hero: Option<std::path::PathBuf>,
+    /// The controls drawn over a playing video.
+    player: Option<WindowHandle<PlayerView>>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -115,6 +118,8 @@ enum Event {
     SignedIn(Session),
     Shelves(Vec<MediaShelf>),
     Failed(String),
+    Player(PlayerEvent),
+    Preview(f64, std::path::PathBuf),
 }
 
 impl Home {
@@ -193,7 +198,7 @@ impl Home {
                     } else if this.screen.home_in_front() && nav != Nav::HomeButton {
                         this.nav(nav, cx);
                     } else if this.screen.player_in_front() {
-                        player_nav(nav);
+                        this.player_nav(nav, cx);
                     }
                 });
                 if sent.is_err() {
@@ -220,6 +225,7 @@ impl Home {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let quit = this.update(cx, |this, cx| {
                     cx.notify();
+                    this.settle_scrub(cx);
                     this.restart_pending
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
@@ -260,6 +266,7 @@ impl Home {
             moved_at: Instant::now(),
             previous: None,
             previous_hero: None,
+            player: None,
         };
         home.start_jellyfin();
         // For screenshots: open the keyboard at start. Use with
@@ -444,6 +451,42 @@ impl Home {
                 let items = &self.shelves[self.shelf].items;
                 self.item[self.shelf] = title.and_then(|title| items.iter().position(|item| item.title == title)).unwrap_or(0).min(items.len().saturating_sub(1));
             }
+            Event::Player(PlayerEvent::Position { position, duration, paused }) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.position = position;
+                        view.duration = duration;
+                        if view.paused != paused {
+                            view.show();
+                        }
+                        view.paused = paused;
+                        cx.notify();
+                    });
+                }
+            }
+            Event::Player(PlayerEvent::Stopped) => {
+                if let Some(handle) = self.player.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                // Continue watching and Next up have changed.
+                if let Some(session) = self.jellyfin.clone() {
+                    let events = self.events.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if let Ok(shelves) = jellyfin::shelves(&session) {
+                            let _ = events.unbounded_send(Event::Shelves(shelves));
+                        }
+                    });
+                }
+            }
+            Event::Preview(at, path) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.preview = Some((at, path));
+                        cx.notify();
+                    });
+                }
+            }
             Event::Failed(error) => {
                 self.connect_code = None;
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
@@ -453,6 +496,121 @@ impl Home {
             }
         }
         cx.notify();
+    }
+
+    /// Starts playing, with the controls window over the picture.
+    fn play(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        if let Some(old) = self.player.take() {
+            let _ = old.update(cx, |_, window, _| window.remove_window());
+        }
+        let options = WindowOptions {
+            titlebar: None,
+            focus: false,
+            app_id: Some("molcajete-player".into()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(1080.)) })),
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "molcajete-player".into(),
+                layer: Layer::Overlay,
+                anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                keyboard_interactivity: KeyboardInteractivity::None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let view_media = media.clone();
+        if let Ok(handle) = cx.open_window(options, |_, cx| cx.new(|cx| PlayerView::new(view_media, cx))) {
+            self.player = Some(handle);
+        }
+        let events = self.events.clone();
+        jellyfin::play(session, media, move |event| {
+            let _ = events.unbounded_send(Event::Player(event));
+        });
+    }
+
+    /// The controller while a video plays. Any press shows the controls.
+    fn player_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        use serde_json::json;
+        let Some(handle) = self.player else {
+            // Not ours (mpv started some other way): just pause and stop.
+            match nav {
+                Nav::Select => jellyfin::player_command(json!(["cycle", "pause"])),
+                Nav::Back => jellyfin::player_command(json!(["quit"])),
+                _ => {}
+            }
+            return;
+        };
+        let session = self.jellyfin.clone();
+        let events = self.events.clone();
+        let _ = handle.update(cx, |view, _, cx| {
+            let was_visible = view.visible();
+            view.show();
+            match nav {
+                Nav::Select => match view.scrub.take() {
+                    Some(at) => {
+                        jellyfin::player_command(json!(["seek", at, "absolute"]));
+                        view.position = at;
+                    }
+                    None => jellyfin::player_command(json!(["cycle", "pause"])),
+                },
+                Nav::Left | Nav::Right => {
+                    let at = view.scrub_by(if nav == Nav::Left { -1. } else { 1. });
+                    sound::play(Sound::Move);
+                    if let (Some(session), Some(trickplay)) = (session, view.media.trickplay.clone()) {
+                        let id = view.media.id.clone();
+                        std::thread::spawn(move || {
+                            if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
+                                let _ = events.unbounded_send(Event::Preview(at, path));
+                            }
+                        });
+                    }
+                }
+                Nav::Up => {
+                    let to = view.next_chapter().unwrap_or(view.position + 60.);
+                    jellyfin::player_command(json!(["seek", to, "absolute"]));
+                    view.position = to;
+                    sound::play(Sound::Shelf);
+                }
+                Nav::Down => {
+                    let to = view.previous_chapter().unwrap_or((view.position - 60.).max(0.));
+                    jellyfin::player_command(json!(["seek", to, "absolute"]));
+                    view.position = to;
+                    sound::play(Sound::Shelf);
+                }
+                Nav::Secondary => {
+                    jellyfin::player_command(json!(["cycle", "sub"]));
+                    view.note = Some(("Subtitles changed".into(), Instant::now()));
+                }
+                Nav::Back => {
+                    if view.scrub.take().is_some() {
+                        sound::play(Sound::Back);
+                    } else if was_visible {
+                        view.hide();
+                    } else {
+                        sound::play(Sound::Back);
+                        jellyfin::player_command(json!(["quit"]));
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+    }
+
+    /// Applies a scrub once the stick has been still for a moment.
+    fn settle_scrub(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.player {
+            let _ = handle.update(cx, |view, _, cx| {
+                if let Some(at) = view.scrub
+                    && view.scrubbed_at.elapsed() >= player::SCRUB_SETTLE
+                {
+                    jellyfin::player_command(serde_json::json!(["seek", at, "absolute"]));
+                    view.position = at;
+                    view.scrub = None;
+                    cx.notify();
+                }
+            });
+        }
     }
 
     fn connect_view(&self, k: f32) -> Option<gpui::AnyElement> {
@@ -591,7 +749,7 @@ impl Home {
             Nav::Select => {
                 let item = self.focused().clone();
                 match (&item.media, &item.window, &self.jellyfin) {
-                    (Some(media), _, Some(session)) => jellyfin::play(session.clone(), media.clone()),
+                    (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => launch(&find.wlrctl("focus")),
                     _ if !item.command.is_empty() => launch(&item.command),
@@ -980,22 +1138,6 @@ fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
             .child(div().flex().flex_col().children(rows))
             .into_any_element(),
     )
-}
-
-/// The controller while mpv plays: A pauses, left and right skip 10 seconds,
-/// up and down a minute, B stops.
-fn player_nav(nav: Nav) {
-    use serde_json::json;
-    let command = match nav {
-        Nav::Select => json!(["cycle", "pause"]),
-        Nav::Left => json!(["seek", -10]),
-        Nav::Right => json!(["seek", 10]),
-        Nav::Up => json!(["seek", 60]),
-        Nav::Down => json!(["seek", -60]),
-        Nav::Back => json!(["quit"]),
-        _ => return,
-    };
-    jellyfin::player_command(command);
 }
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.

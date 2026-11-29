@@ -31,7 +31,7 @@ pub enum Sound {
 
 const RATE: u32 = 48_000;
 /// Overall loudness. Interface sounds should sit well under whatever plays.
-const VOLUME: f32 = 0.22;
+const VOLUME: f32 = 0.6;
 
 static PLAYER: OnceLock<Option<Sender<Sound>>> = OnceLock::new();
 
@@ -94,8 +94,8 @@ fn note(from: f32, to: f32, start: f32, length: f32, loudness: f32, fade: f32) -
 fn synthesize(sound: Sound) -> Vec<f32> {
     let notes = match sound {
         // A quiet, high tick.
-        Sound::Move => vec![note(1760., 1650., 0., 0.045, 0.55, 70.)],
-        Sound::Shelf => vec![note(1320., 1180., 0., 0.06, 0.55, 50.)],
+        Sound::Move => vec![note(1568., 1480., 0., 0.08, 0.55, 38.)],
+        Sound::Shelf => vec![note(1175., 1047., 0., 0.1, 0.55, 30.)],
         // Rising pair.
         Sound::Select => vec![note(660., 660., 0., 0.12, 0.7, 22.), note(990., 990., 0.06, 0.2, 0.7, 16.)],
         // Falling pair.
@@ -104,7 +104,7 @@ fn synthesize(sound: Sound) -> Vec<f32> {
         Sound::Open => vec![note(420., 900., 0., 0.16, 0.5, 14.)],
         Sound::Close => vec![note(900., 420., 0., 0.16, 0.5, 14.)],
         // A very short click.
-        Sound::Key => vec![note(2600., 2200., 0., 0.025, 0.45, 140.)],
+        Sound::Key => vec![note(2093., 1865., 0., 0.05, 0.45, 70.)],
         // A small bell: a note and a fifth above, long tail.
         Sound::Notice => vec![note(1047., 1047., 0., 0.6, 0.55, 6.), note(1568., 1568., 0.09, 0.6, 0.45, 7.)],
         Sound::Error => vec![note(330., 300., 0., 0.18, 0.6, 14.), note(262., 240., 0.12, 0.24, 0.6, 12.)],
