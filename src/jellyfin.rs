@@ -163,6 +163,8 @@ pub struct Media {
     /// The file on this machine, when Jellyfin knows it; played directly.
     pub path: Option<String>,
     pub resume_ticks: u64,
+    /// How far through it is, 0 to 1, when it was stopped part way.
+    pub progress: Option<f32>,
     /// Chapter starts in seconds, with their names.
     pub chapters: Vec<(f64, String)>,
     pub trickplay: Option<Trickplay>,
@@ -234,13 +236,15 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
     let kind = item["Type"].as_str().unwrap_or("");
     let name = item["Name"].as_str().unwrap_or("").to_string();
     let (title, line) = match kind {
+        // The show's name as the title; the line says which episode, in
+        // the same S1:E7 form as the details page.
         "Episode" => (
             item["SeriesName"].as_str().unwrap_or(&name).to_string(),
-            format!(
-                "Season {}, episode {}  ·  {name}",
-                item["ParentIndexNumber"].as_u64().unwrap_or(0),
-                item["IndexNumber"].as_u64().unwrap_or(0)
-            ),
+            match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
+                (Some(season), Some(number)) => format!("S{season}:E{number}  ·  {name}"),
+                (None, Some(number)) => format!("E{number}  ·  {name}"),
+                _ => name.clone(),
+            },
         ),
         "Series" => (
             name.clone(),
@@ -252,7 +256,27 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         _ => (name.clone(), item["ProductionYear"].as_u64().map(|year| year.to_string()).unwrap_or_default()),
     };
     let resume_ticks = item["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0);
-    let line = if resume_ticks > 0 { format!("{line}  ·  resume at {}", clock(resume_ticks)) } else { line };
+    let runtime_ticks = item["RunTimeTicks"].as_u64().unwrap_or(0);
+    // Only something stopped part way has progress. (A series' own
+    // PlayedPercentage counts its watched episodes, which is not that.)
+    let progress = (resume_ticks > 0)
+        .then(|| {
+            item["UserData"]["PlayedPercentage"]
+                .as_f64()
+                .map(|percent| percent as f32 / 100.)
+                .or_else(|| (runtime_ticks > 0).then(|| resume_ticks as f32 / runtime_ticks as f32))
+        })
+        .flatten()
+        .filter(|done| *done > 0. && *done < 1.);
+    // "24m left", as on the details page; the position when the length is unknown.
+    let line = match resume_ticks {
+        0 => line,
+        _ if runtime_ticks > resume_ticks => {
+            let left = format!("{} left", duration((runtime_ticks - resume_ticks) / 10_000_000));
+            if line.is_empty() { left } else { format!("{line}  ·  {left}") }
+        }
+        _ => format!("{line}  ·  resume at {}", clock(resume_ticks)),
+    };
 
     // A wide picture for the tile, a big one behind the screen.
     let has = |key: &str| item["ImageTags"][key].is_string();
@@ -309,6 +333,7 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         hero,
         path: item["Path"].as_str().map(String::from),
         resume_ticks,
+        progress,
         chapters,
         trickplay,
         art,
