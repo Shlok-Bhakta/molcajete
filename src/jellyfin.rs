@@ -652,6 +652,47 @@ static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// share the control socket). Reaping does not wait on Jellyfin.
 static PLAYER_BUSY: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
 
+/// Jellyfin reports go out in playback order: one playback's reports wait
+/// until the previous playback's final report is done, so an old stop can
+/// never land after a newer playback's position. (last registered, last done)
+static REPORT_ORDER: (std::sync::Mutex<(u64, u64)>, std::sync::Condvar) =
+    (std::sync::Mutex::new((0, 0)), std::sync::Condvar::new());
+
+/// Starts the reporting thread for `playback`: it sends each report it is
+/// given, in order, after the previous playback's reports, then `Stopped`.
+fn reporter(
+    playback: u64,
+    item: String,
+    session: Session,
+    on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>,
+) -> std::sync::mpsc::Sender<(&'static str, f64, bool)> {
+    let (send, reports) = std::sync::mpsc::channel::<(&'static str, f64, bool)>();
+    let previous = {
+        let mut state = REPORT_ORDER.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut state.0, playback)
+    };
+    std::thread::spawn(move || {
+        let (order, changed) = &REPORT_ORDER;
+        {
+            let mut state = order.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            while state.1 != previous {
+                state = changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+        for (path, position, paused) in reports {
+            let ticks = (position * 10_000_000.) as u64;
+            let body = json!({ "ItemId": item, "PositionTicks": ticks, "IsPaused": paused, "CanSeek": true, "PlayMethod": "DirectPlay" });
+            if let Err(error) = post(path, Some(&session.token), body) {
+                eprintln!("molcajete: could not report playback: {error}");
+            }
+        }
+        order.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).1 = playback;
+        changed.notify_all();
+        on_event(playback, PlayerEvent::Stopped);
+    });
+    send
+}
+
 fn take_player_slot() {
     let (busy, changed) = &PLAYER_BUSY;
     let mut busy = busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -759,7 +800,7 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
 /// playback's number, which is also returned; events from any other playback
 /// should be ignored.
 pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) + Send + Sync + 'static) -> u64 {
-    let on_event = std::sync::Arc::new(on_event);
+    let on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync> = std::sync::Arc::new(on_event);
     // One player at a time: claim the player now, so a second press cannot
     // start another, and end the old one before starting (they share the
     // control socket).
@@ -774,7 +815,8 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         take_player_slot();
         if !owns(playback) {
             free_player_slot();
-            return; // Stopped, or another video chosen, before this one started.
+            // Stopped, or another video chosen, before this one started.
+            return on_event(playback, PlayerEvent::Exited);
         }
         let socket = player_socket(playback);
         let _ = std::fs::remove_file(&socket);
@@ -824,8 +866,9 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             // Given up while mpv was starting.
             let _ = child.kill();
             let _ = child.wait();
+            let _ = std::fs::remove_file(&socket);
             free_player_slot();
-            return;
+            return on_event(playback, PlayerEvent::Exited);
         }
         // Reap mpv on its own thread, so a slow Jellyfin report can never
         // keep the next player waiting or the controls on screen.
@@ -848,13 +891,9 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 let _ = exited.send(());
             });
         }
-        let token = Some(session.token.as_str());
-        let report = |path: &str, position: f64, paused: bool| {
-            let ticks = (position * 10_000_000.) as u64;
-            let body = json!({ "ItemId": media.id, "PositionTicks": ticks, "IsPaused": paused, "CanSeek": true, "PlayMethod": "DirectPlay" });
-            if let Err(error) = post(path, token, body) {
-                eprintln!("molcajete: could not report playback: {error}");
-            }
+        let reports = reporter(playback, media.id.clone(), session.clone(), on_event.clone());
+        let report = |path: &'static str, position: f64, paused: bool| {
+            let _ = reports.send((path, position, paused));
         };
 
         // Wait for this mpv's control socket, giving up if it has exited.
@@ -899,9 +938,8 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             }
         }
         let _ = on_exit.recv();
-        // Report before `Stopped`, so whatever reloads then sees the final position.
+        // The reporter sends `Stopped` once this, the final report, is done.
         report("/Sessions/Playing/Stopped", position, paused);
-        on_event(playback, PlayerEvent::Stopped);
     });
     playback
 }
