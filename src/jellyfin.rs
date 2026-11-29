@@ -870,6 +870,13 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             free_player_slot();
             return on_event(playback, PlayerEvent::Exited);
         }
+        // Take this playback's place in the report order now, while it still
+        // holds the player slot: a short video reaped at once must not let
+        // the next one register first.
+        let reports = reporter(playback, media.id.clone(), session.clone(), on_event.clone());
+        let report = |path: &'static str, position: f64, paused: bool| {
+            let _ = reports.send((path, position, paused));
+        };
         // Reap mpv on its own thread, so a slow Jellyfin report can never
         // keep the next player waiting or the controls on screen.
         let (exited, on_exit) = std::sync::mpsc::channel::<()>();
@@ -891,10 +898,6 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 let _ = exited.send(());
             });
         }
-        let reports = reporter(playback, media.id.clone(), session.clone(), on_event.clone());
-        let report = |path: &'static str, position: f64, paused: bool| {
-            let _ = reports.send((path, position, paused));
-        };
 
         // Wait for this mpv's control socket, giving up if it has exited.
         let stream = (0..50).find_map(|_| {
