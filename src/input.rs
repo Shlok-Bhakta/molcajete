@@ -112,6 +112,9 @@ struct Pad {
     /// Buttons down right now. The grab only changes while none are, so no
     /// program sees a press without its release.
     down: HashSet<Button>,
+    /// When the last button went down. A release that never arrived must
+    /// not keep the pad from changing hands for good.
+    pressed_at: Option<Instant>,
 }
 
 impl Pad {
@@ -135,7 +138,9 @@ impl Pad {
 fn hold_pads(gilrs: &Gilrs, pads: &HashMap<GamepadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
     let files = pad_files();
     for (id, gamepad) in gilrs.gamepads() {
-        let idle = pads.get(&id).is_none_or(|pad| pad.down.is_empty());
+        let idle = pads
+            .get(&id)
+            .is_none_or(|pad| pad.down.is_empty() || pad.pressed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(5)));
         let file = files.get(gamepad.devpath()).filter(|fds| fds.len() == 1).map(|fds| fds[0]);
         match held.get(&id) {
             Some(&fd) if keyboard_open || (!own && idle) => {
@@ -270,6 +275,7 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
             match event.event {
                 EventType::ButtonPressed(button, _) => {
                     pad.down.insert(button);
+                    pad.pressed_at = Some(now);
                 }
                 EventType::ButtonReleased(button, _) => {
                     pad.down.remove(&button);
