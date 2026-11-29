@@ -926,6 +926,8 @@ impl Home {
             self.previous_hero = hero_before;
             self.moved_at = Instant::now();
             self.want_hero();
+        } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down) {
+            sound::play(Sound::Bump);
         }
         match nav {
             Nav::Select => sound::play(Sound::Select),
