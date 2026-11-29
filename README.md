@@ -19,6 +19,17 @@ launches things. Everything under "Planned" is not written yet.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
   which matters on an OLED TV.
 
+## Jellyfin
+
+Select **Connect Jellyfin** on the home screen. It shows a six-digit code; in
+any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
+it. The home screen then shows Continue watching, Next up and Recently added
+from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`).
+Selecting something plays it full screen in mpv, straight from the file when
+it is on the same machine, and reports the position back so Jellyfin's own
+apps stay in step. While it plays: A pauses, left and right skip 10 seconds,
+up and down a minute, B stops.
+
 ## Run it
 
 It needs Linux with Wayland and a Vulkan driver.

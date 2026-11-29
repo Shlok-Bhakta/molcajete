@@ -27,6 +27,7 @@ use crate::{
     grab::{self, Key},
     input::{self, Nav},
     keyboard::{self, KeyboardView, Typist},
+    jellyfin::{self, MediaShelf, Session},
     library::{self, Item, Shelf},
     update::{self, State, Status},
     windows::{self, Snapshot},
@@ -84,6 +85,18 @@ pub struct Home {
     keyboard_open: Arc<AtomicBool>,
     keys: UnboundedSender<Key>,
     typist: Option<Rc<RefCell<Typist>>>,
+    jellyfin: Option<Session>,
+    /// A Quick Connect code waiting to be approved, shown in the middle.
+    connect_code: Option<String>,
+    events: UnboundedSender<Event>,
+}
+
+/// News from background work: Jellyfin sign-in and library loading.
+enum Event {
+    Code(String),
+    SignedIn(Session),
+    Shelves(Vec<MediaShelf>),
+    Failed(String),
 }
 
 impl Home {
@@ -126,6 +139,16 @@ impl Home {
         })
         .detach();
 
+        let (events, mut event_stream) = unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = event_stream.next().await {
+                if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // Controllers feed the same moves as the keyboard.
         let keyboard_open = Arc::new(AtomicBool::new(false));
         let mut pads = input::controllers(keyboard_open.clone());
@@ -151,6 +174,8 @@ impl Home {
                         }
                     } else if this.screen.home_in_front() && nav != Nav::HomeButton {
                         this.nav(nav, cx);
+                    } else if this.screen.player_in_front() {
+                        player_nav(nav);
                     }
                 });
                 if sent.is_err() {
@@ -195,7 +220,7 @@ impl Home {
         })
         .detach();
 
-        let home = Home {
+        let mut home = Home {
             item: vec![0; shelves.len()],
             shelves,
             shelf: 0,
@@ -210,7 +235,11 @@ impl Home {
             keyboard_open,
             keys,
             typist: None,
+            jellyfin: None,
+            connect_code: None,
+            events,
         };
+        home.start_jellyfin();
         // For screenshots: open the keyboard at start. Use with
         // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
         if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
@@ -308,6 +337,130 @@ impl Home {
         }
     }
 
+    /// Signs in with a saved session, or offers the Connect tile.
+    fn start_jellyfin(&mut self) {
+        let events = self.events.clone();
+        match Session::load() {
+            Some(session) => {
+                std::thread::spawn(move || {
+                    if session.valid() {
+                        let _ = events.unbounded_send(Event::SignedIn(session));
+                    } else {
+                        let _ = events.unbounded_send(Event::Failed("Jellyfin sign-in expired".into()));
+                    }
+                });
+            }
+            None => self.shelves[0].items.push(library::connect_jellyfin()),
+        }
+    }
+
+    fn connect_jellyfin(&mut self) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = jellyfin::quick_connect_start().and_then(|(code, secret)| {
+                let _ = events.unbounded_send(Event::Code(code));
+                jellyfin::quick_connect_finish(&secret)
+            });
+            let _ = events.unbounded_send(match result {
+                Ok(session) => Event::SignedIn(session),
+                Err(error) => Event::Failed(error),
+            });
+        });
+    }
+
+    /// Reads the media shelves in the background, now and every two minutes.
+    fn load_library(&self, session: Session) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            loop {
+                match jellyfin::shelves(&session) {
+                    Ok(shelves) => {
+                        if events.unbounded_send(Event::Shelves(shelves)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => eprintln!("molcajete: could not read Jellyfin: {error}"),
+                }
+                std::thread::sleep(Duration::from_secs(120));
+            }
+        });
+    }
+
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Code(code) => self.connect_code = Some(code),
+            Event::SignedIn(session) => {
+                let fresh = self.connect_code.take().is_some();
+                self.shelves[0].items.retain(|item| !item.connects_jellyfin);
+                self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
+                if fresh {
+                    self.notify("Jellyfin connected", "Your shows and movies are on the way", GREEN);
+                }
+                self.load_library(session.clone());
+                self.jellyfin = Some(session);
+            }
+            Event::Shelves(media) => {
+                // Keep the first shelf; replace the media shelves, keeping the
+                // focus on the same shelf name and title where possible.
+                let shelf_name = self.shelves.get(self.shelf).map(|shelf| shelf.name);
+                let title = self.shelves.get(self.shelf).and_then(|shelf| shelf.items.get(self.item[self.shelf])).map(|item| item.title.clone());
+                self.shelves.truncate(1);
+                self.shelves.extend(media.into_iter().map(library::media_shelf));
+                self.item.resize(self.shelves.len(), 0);
+                self.shelf = shelf_name.and_then(|name| self.shelves.iter().position(|shelf| shelf.name == name)).unwrap_or(0);
+                let items = &self.shelves[self.shelf].items;
+                self.item[self.shelf] = title.and_then(|title| items.iter().position(|item| item.title == title)).unwrap_or(0).min(items.len().saturating_sub(1));
+            }
+            Event::Failed(error) => {
+                self.connect_code = None;
+                if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
+                    self.shelves[0].items.push(library::connect_jellyfin());
+                }
+                self.notify("Jellyfin", error, RED);
+            }
+        }
+        cx.notify();
+    }
+
+    fn connect_view(&self, k: f32) -> Option<gpui::AnyElement> {
+        let code = self.connect_code.as_ref()?;
+        let u = |x: f32| px(x * k);
+        let spaced: String = code.chars().flat_map(|c| [c, ' ']).collect();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.75))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(u(18.))
+                        .p(u(48.))
+                        .rounded(u(28.))
+                        .bg(hsla(0., 0., 0., 0.95))
+                        .border_2()
+                        .border_color(rgb(LAVENDER))
+                        .child(div().text_size(u(40.)).text_color(rgb(TEXT)).child("Connect Jellyfin"))
+                        .child(div().text_size(u(120.)).text_color(rgb(TEXT)).child(spaced.trim().to_string()))
+                        .child(
+                            div()
+                                .text_size(u(28.))
+                                .text_color(rgb(SUBTEXT))
+                                .child("In Jellyfin (this TV or your phone): your profile, then Quick Connect. Enter this code."),
+                        )
+                        .child(div().text_size(u(22.)).text_color(rgb(OVERLAY)).child("B to put this away")),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         // A notice that is already up changes in place instead of sliding in again.
         let (nudge, shown) = match &self.notice {
@@ -381,10 +534,16 @@ impl Home {
             Nav::Up => self.shelf = self.shelf.saturating_sub(1),
             Nav::Down => self.shelf = (self.shelf + 1).min(self.shelves.len() - 1),
             // A running item comes back to the front instead of starting again.
-            Nav::Select => match &self.focused().window {
-                Some(find) if self.running(self.focused()) => launch(&find.wlrctl("focus")),
-                _ => launch(&self.focused().command),
-            },
+            Nav::Select => {
+                let item = self.focused().clone();
+                match (&item.media, &item.window, &self.jellyfin) {
+                    (Some(media), _, Some(session)) => jellyfin::play(session.clone(), media.clone()),
+                    _ if item.connects_jellyfin => self.connect_jellyfin(),
+                    (_, Some(find), _) if self.running(&item) => launch(&find.wlrctl("focus")),
+                    _ if !item.command.is_empty() => launch(&item.command),
+                    _ => {}
+                }
+            }
             Nav::Secondary => {
                 if let Some(find) = &self.focused().window
                     && self.running(self.focused())
@@ -392,7 +551,9 @@ impl Home {
                     launch(&find.stop());
                 }
             }
-            Nav::Back | Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
+            // B puts away the Quick Connect code.
+            Nav::Back => self.connect_code = None,
+            Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
         }
         cx.notify();
     }
@@ -592,6 +753,7 @@ impl Render for Home {
             .bg(black)
             .font_family("Patrick Hand")
             .children(art)
+            .children(self.connect_view(k))
             .children(notice)
             .child(
                 div()
@@ -655,6 +817,22 @@ fn clock() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + offset;
     let (hour, minute) = ((now / 3600).rem_euclid(24), (now / 60).rem_euclid(60));
     format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
+}
+
+/// The controller while mpv plays: A pauses, left and right skip 10 seconds,
+/// up and down a minute, B stops.
+fn player_nav(nav: Nav) {
+    use serde_json::json;
+    let command = match nav {
+        Nav::Select => json!(["cycle", "pause"]),
+        Nav::Left => json!(["seek", -10]),
+        Nav::Right => json!(["seek", 10]),
+        Nav::Up => json!(["seek", 60]),
+        Nav::Down => json!(["seek", -60]),
+        Nav::Back => json!(["quit"]),
+        _ => return,
+    };
+    jellyfin::player_command(command);
 }
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.

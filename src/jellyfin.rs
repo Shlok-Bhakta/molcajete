@@ -1,0 +1,324 @@
+//! Jellyfin: sign in by Quick Connect code, read what to show on the home
+//! screen, and play it in mpv while reporting progress back, so "continue
+//! watching" stays the same on every device.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const CLIENT: &str = "molcajete";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The server, `http://localhost:8096` unless `MOLCAJETE_JELLYFIN` says otherwise.
+pub fn server() -> String {
+    std::env::var("MOLCAJETE_JELLYFIN").unwrap_or_else(|_| "http://localhost:8096".into())
+}
+
+fn host() -> String {
+    std::fs::read_to_string("/etc/hostname").map(|name| name.trim().to_string()).unwrap_or_else(|_| "tv".into())
+}
+
+fn authorization(token: Option<&str>) -> String {
+    let host = host();
+    let mut value = format!(r#"MediaBrowser Client="{CLIENT}", Device="{host}", DeviceId="molcajete-{host}", Version="{VERSION}""#);
+    if let Some(token) = token {
+        value.push_str(&format!(r#", Token="{token}""#));
+    }
+    value
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+fn get(path: &str, token: Option<&str>) -> Result<Value> {
+    ureq::get(format!("{}{path}", server()))
+        .header("Authorization", authorization(token))
+        .call()
+        .map_err(|error| error.to_string())?
+        .body_mut()
+        .read_json()
+        .map_err(|error| error.to_string())
+}
+
+fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
+    let mut response = ureq::post(format!("{}{path}", server()))
+        .header("Authorization", authorization(token))
+        .send_json(body)
+        .map_err(|error| error.to_string())?;
+    // Reports answer with an empty body.
+    Ok(response.body_mut().read_json().unwrap_or(Value::Null))
+}
+
+// ------------------------------------------------------------- signing in --
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub token: String,
+    pub user_id: String,
+}
+
+fn session_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state/molcajete/jellyfin.json"))
+}
+
+impl Session {
+    pub fn load() -> Option<Session> {
+        serde_json::from_str(&std::fs::read_to_string(session_file()?).ok()?).ok()
+    }
+
+    fn save(&self) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = session_file().ok_or("no home folder")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        // The token is a password: readable by this user only.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        file.write_all(serde_json::to_string(self).map_err(|error| error.to_string())?.as_bytes())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the server still accepts this sign-in.
+    pub fn valid(&self) -> bool {
+        get(&format!("/Users/{}", self.user_id), Some(&self.token)).is_ok()
+    }
+}
+
+/// Asks the server for a Quick Connect code. Returns the code to show and
+/// the secret to wait on.
+pub fn quick_connect_start() -> Result<(String, String)> {
+    let reply = post("/QuickConnect/Initiate", None, Value::Null)?;
+    let code = reply["Code"].as_str().ok_or("no code in reply")?.to_string();
+    let secret = reply["Secret"].as_str().ok_or("no secret in reply")?.to_string();
+    Ok((code, secret))
+}
+
+/// Waits up to five minutes for the code to be approved, then signs in.
+pub fn quick_connect_finish(secret: &str) -> Result<Session> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(2));
+        let state = get(&format!("/QuickConnect/Connect?secret={secret}"), None)?;
+        if state["Authenticated"].as_bool() == Some(true) {
+            let reply = post("/Users/AuthenticateWithQuickConnect", None, json!({ "Secret": secret }))?;
+            let session = Session {
+                token: reply["AccessToken"].as_str().ok_or("no token in reply")?.to_string(),
+                user_id: reply["User"]["Id"].as_str().ok_or("no user in reply")?.to_string(),
+            };
+            session.save()?;
+            return Ok(session);
+        }
+    }
+    Err("The code was not approved in time".into())
+}
+
+// ---------------------------------------------------------------- library --
+
+/// Something to watch.
+#[derive(Clone, Debug)]
+pub struct Media {
+    pub id: String,
+    pub title: String,
+    pub line: String,
+    pub tile: Option<PathBuf>,
+    pub hero: Option<PathBuf>,
+    /// The file on this machine, when Jellyfin knows it; played directly.
+    pub path: Option<String>,
+    pub resume_ticks: u64,
+}
+
+pub struct MediaShelf {
+    pub name: &'static str,
+    pub items: Vec<Media>,
+}
+
+/// Reads the home screen's media shelves. Downloads their pictures into
+/// `~/.cache/molcajete/jellyfin` the first time.
+pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let fields = "Fields=Path,ParentId";
+    let mut shelves = Vec::new();
+
+    let resume = get(&format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), token)?;
+    shelves.push(("Continue watching", list(&resume["Items"])));
+    let next = get(&format!("/Shows/NextUp?userId={user}&limit=12&{fields}"), token)?;
+    shelves.push(("Next up", list(&next["Items"])));
+    let latest = get(&format!("/Items/Latest?userId={user}&limit=16&{fields}"), token)?;
+    shelves.push(("Recently added", list(&latest)));
+
+    Ok(shelves
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(name, items)| MediaShelf { name, items: items.iter().filter_map(|item| media(item, token)).collect() })
+        .filter(|shelf| !shelf.items.is_empty())
+        .collect())
+}
+
+fn list(value: &Value) -> Vec<Value> {
+    value.as_array().cloned().unwrap_or_default()
+}
+
+fn media(item: &Value, token: Option<&str>) -> Option<Media> {
+    let id = item["Id"].as_str()?.to_string();
+    let kind = item["Type"].as_str().unwrap_or("");
+    let name = item["Name"].as_str().unwrap_or("").to_string();
+    let (title, line) = match kind {
+        "Episode" => (
+            item["SeriesName"].as_str().unwrap_or(&name).to_string(),
+            format!(
+                "Season {}, episode {}  ·  {name}",
+                item["ParentIndexNumber"].as_u64().unwrap_or(0),
+                item["IndexNumber"].as_u64().unwrap_or(0)
+            ),
+        ),
+        "Series" => (name.clone(), "Series".to_string()),
+        _ => (name.clone(), item["ProductionYear"].as_u64().map(|year| year.to_string()).unwrap_or_default()),
+    };
+    let resume_ticks = item["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0);
+    let line = if resume_ticks > 0 { format!("{line}  ·  resume at {}", clock(resume_ticks)) } else { line };
+
+    // A wide picture for the tile, a big one behind the screen.
+    let has = |key: &str| item["ImageTags"][key].is_string();
+    let backdrop = if item["BackdropImageTags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+        Some((id.clone(), "Backdrop"))
+    } else {
+        item["ParentBackdropItemId"].as_str().map(|parent| (parent.to_string(), "Backdrop"))
+    };
+    let thumb = if has("Thumb") {
+        Some((id.clone(), "Thumb"))
+    } else {
+        item["ParentThumbItemId"].as_str().map(|parent| (parent.to_string(), "Thumb"))
+    };
+    let tile = thumb.clone().or_else(|| backdrop.clone()).and_then(|(owner, kind)| picture(&owner, kind, 720, token));
+    let hero = backdrop.and_then(|(owner, kind)| picture(&owner, kind, 1920, token));
+
+    Some(Media { id, title, line, tile, hero, path: item["Path"].as_str().map(String::from), resume_ticks })
+}
+
+/// Downloads a picture once and returns where it is kept.
+fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/jellyfin");
+    let path = dir.join(format!("{owner}-{kind}-{width}.jpg"));
+    if path.exists() {
+        return Some(path);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let bytes = ureq::get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
+        .header("Authorization", authorization(token))
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(20 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+fn clock(ticks: u64) -> String {
+    let seconds = ticks / 10_000_000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+// --------------------------------------------------------------- playback --
+
+/// The mpv window's app id, so the home screen can tell when it is in front.
+pub const PLAYER_APP_ID: &str = "mpv";
+
+fn player_socket() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    dir.join("molcajete-mpv.sock")
+}
+
+/// Plays something in mpv, full screen, from where it was left, and reports
+/// the position to Jellyfin until mpv closes.
+pub fn play(session: Session, media: Media) {
+    std::thread::spawn(move || {
+        let socket = player_socket();
+        let _ = std::fs::remove_file(&socket);
+        let source = media
+            .path
+            .clone()
+            .filter(|path| std::path::Path::new(path).exists())
+            .unwrap_or_else(|| format!("{}/Videos/{}/stream?static=true&api_key={}", server(), media.id, session.token));
+        let start = media.resume_ticks / 10_000_000;
+        let child = Command::new("mpv")
+            .args([
+                "--fs",
+                "--force-window=immediate",
+                "--profile=high-quality",
+                "--hwdec=auto-safe",
+                "--osd-on-seek=msg-bar",
+                &format!("--input-ipc-server={}", socket.display()),
+                &format!("--start={start}"),
+                &format!("--title={}", media.title),
+                "--",
+                &source,
+            ])
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => return eprintln!("molcajete: could not start mpv: {error}"),
+        };
+        let token = Some(session.token.as_str());
+        let report = |path: &str, position: f64, paused: bool| {
+            let ticks = (position * 10_000_000.) as u64;
+            let body = json!({ "ItemId": media.id, "PositionTicks": ticks, "IsPaused": paused, "CanSeek": true, "PlayMethod": "DirectPlay" });
+            if let Err(error) = post(path, token, body) {
+                eprintln!("molcajete: could not report playback: {error}");
+            }
+        };
+
+        // Wait for mpv's control socket.
+        let stream = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            UnixStream::connect(&socket).ok()
+        });
+        let (mut position, mut paused) = (start as f64, false);
+        report("/Sessions/Playing", position, paused);
+        if let Some(mut stream) = stream {
+            let _ = stream.write_all(
+                b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n",
+            );
+            let mut last = Instant::now();
+            for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
+                let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                if event["event"] == "property-change" {
+                    match event["id"].as_u64() {
+                        Some(1) => position = event["data"].as_f64().unwrap_or(position),
+                        Some(2) => paused = event["data"].as_bool().unwrap_or(paused),
+                        _ => {}
+                    }
+                }
+                if last.elapsed() >= Duration::from_secs(10) {
+                    report("/Sessions/Playing/Progress", position, paused);
+                    last = Instant::now();
+                }
+            }
+        }
+        let _ = child.wait();
+        report("/Sessions/Playing/Stopped", position, paused);
+    });
+}
+
+/// Sends a command to the playing mpv, if there is one.
+pub fn player_command(command: Value) {
+    if let Ok(mut stream) = UnixStream::connect(player_socket()) {
+        let _ = stream.write_all(format!("{}\n", json!({ "command": command })).as_bytes());
+    }
+}

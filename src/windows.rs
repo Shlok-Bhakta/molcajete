@@ -28,6 +28,10 @@ impl Snapshot {
             .is_some_and(|window| window.app_id == "steamwebhelper" || window.app_id.starts_with("steam_app_"))
     }
 
+    pub fn player_in_front(&self) -> bool {
+        self.active.as_ref().is_some_and(|window| window.app_id == crate::jellyfin::PLAYER_APP_ID)
+    }
+
     /// True when nothing else covers the home screen.
     pub fn home_in_front(&self) -> bool {
         self.active.as_ref().is_none_or(|window| window.app_id == HOME_APP_ID)
@@ -89,7 +93,7 @@ const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "St
 
 /// Apps that always fill the TV. If one leaves full screen (some do from
 /// their own menus), it is put back.
-const KEEP_FULLSCREEN: [&str; 2] = ["org.jellyfin.JellyfinDesktop", "google-chrome"];
+const KEEP_FULLSCREEN: [&str; 3] = ["org.jellyfin.JellyfinDesktop", "google-chrome", "mpv"];
 
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();

@@ -26,6 +26,10 @@ pub struct Item {
     /// For apps: the app's own icon and brand colours, drawn as a banner
     /// instead of a picture.
     pub brand: Option<Brand>,
+    /// Something from Jellyfin, played in mpv instead of running `command`.
+    pub media: Option<crate::jellyfin::Media>,
+    /// The tile that signs in to Jellyfin.
+    pub connects_jellyfin: bool,
 }
 
 #[derive(Clone)]
@@ -67,6 +71,8 @@ fn apps() -> Vec<Item> {
         window: Some(window),
         is_running_game: false,
         brand: Some(Brand { icon: icon_path(icon), from, to }),
+        media: None,
+        connects_jellyfin: false,
     };
     vec![
         app(
@@ -165,6 +171,8 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
         window: Some(Match::app(&format!("steam_app_{id}"))),
         is_running_game: false,
         brand: None,
+        media: None,
+        connects_jellyfin: false,
         title,
     }
 }
@@ -176,6 +184,45 @@ pub fn running_game(window: &crate::windows::Window) -> Option<Item> {
     let art = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/Steam/appcache/librarycache");
     let title = if window.title.is_empty() { "Game".to_string() } else { window.title.clone() };
     Some(game_item(&art, id, title))
+}
+
+/// The tile shown until the home screen is signed in to Jellyfin.
+pub fn connect_jellyfin() -> Item {
+    Item {
+        title: "Connect Jellyfin".into(),
+        line: "Show your shows and movies right here".into(),
+        tile: None,
+        hero: None,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: Some(Brand { icon: icon_path("org.jellyfin.JellyfinDesktop"), from: 0x1d0f2a, to: 0x062636 }),
+        media: None,
+        connects_jellyfin: true,
+    }
+}
+
+/// A shelf of things from Jellyfin.
+pub fn media_shelf(shelf: crate::jellyfin::MediaShelf) -> Shelf {
+    Shelf {
+        name: shelf.name,
+        items: shelf
+            .items
+            .into_iter()
+            .map(|media| Item {
+                title: media.title.clone(),
+                line: media.line.clone(),
+                tile: media.tile.clone(),
+                hero: media.hero.clone(),
+                command: String::new(),
+                window: None,
+                is_running_game: false,
+                brand: None,
+                media: Some(media),
+                connects_jellyfin: false,
+            })
+            .collect(),
+    }
 }
 
 /// Finds an installed app's icon in the usual icon folders, biggest first.
