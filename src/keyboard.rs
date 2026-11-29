@@ -16,7 +16,7 @@ const OVERLAY: u32 = 0x45475a;
 const LAVENDER: u32 = 0xb4befe;
 
 /// Height of the keyboard window, in layout pixels.
-pub const HEIGHT: f32 = 620.;
+pub const HEIGHT: f32 = 430.;
 
 // ---------------------------------------------------------------- typing --
 
@@ -164,6 +164,9 @@ pub struct KeyboardView {
     symbols: bool,
     typist: std::rc::Rc<std::cell::RefCell<Typist>>,
     opened: Instant,
+    /// Sits at the top of the screen instead of the bottom, for text boxes
+    /// that the keyboard would cover.
+    pub at_top: bool,
 }
 
 impl KeyboardView {
@@ -178,7 +181,16 @@ impl KeyboardView {
             }
         })
         .detach();
-        KeyboardView { row: 1, column: 0, shift: false, caps: false, symbols: false, typist, opened: Instant::now() }
+        KeyboardView {
+            row: 1,
+            column: 0,
+            shift: false,
+            caps: false,
+            symbols: false,
+            typist,
+            opened: Instant::now(),
+            at_top: false,
+        }
     }
 
     fn rows(&self) -> &'static [Row; 5] {
@@ -219,7 +231,7 @@ impl KeyboardView {
             Key::CursorLeft => self.typist.borrow_mut().key(KeyCode::KEY_LEFT),
             Key::CursorRight => self.typist.borrow_mut().key(KeyCode::KEY_RIGHT),
             Key::Enter => self.typist.borrow_mut().key(KeyCode::KEY_ENTER),
-            Key::Close => {}
+            Key::Close | Key::Flip => {}
         }
         cx.notify();
     }
@@ -259,8 +271,8 @@ impl Render for KeyboardView {
         // Small slow drift, so the outlines never rest on the same pixels.
         let phase = self.opened.elapsed().as_secs_f32() / 300. * std::f32::consts::TAU;
         let dx = phase.sin() * 10.;
-        let unit = 128.;
-        let gap = 12.;
+        let unit = 82.;
+        let gap = 8.;
 
         let label = |cell: Cell| -> String {
             match cell {
@@ -283,15 +295,15 @@ impl Render for KeyboardView {
                 let lit = matches!(cell, Cell::Shift) && (self.shift || self.caps);
                 div()
                     .w(u(unit * width + gap * (width - 1.)))
-                    .h(u(76.))
+                    .h(u(52.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(u(16.))
+                    .rounded(u(12.))
                     .border_color(rgb(if on { LAVENDER } else if lit { TEXT } else { OVERLAY }))
                     .when(on, |key| key.border_4())
                     .when(!on, |key| key.border_2())
-                    .text_size(u(36.))
+                    .text_size(u(26.))
                     .text_color(rgb(if on || lit { TEXT } else { SUBTEXT }))
                     .child(label(*cell))
             }))
@@ -303,7 +315,8 @@ impl Render for KeyboardView {
             .flex_col()
             .items_center()
             .justify_end()
-            .pb(u(28.))
+            .when(self.at_top, |area| area.justify_start())
+            .py(u(20.))
             .font_family("Patrick Hand")
             .child(
                 div()
@@ -312,19 +325,20 @@ impl Render for KeyboardView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(u(18.))
-                    .p(u(26.))
-                    .rounded(u(28.))
-                    // Black, so the app behind stays readable and the panel rests.
-                    .bg(hsla(0., 0., 0., 0.9))
+                    .gap(u(10.))
+                    .p(u(14.))
+                    .rounded(u(20.))
+                    // See-through black, so the app behind stays readable and
+                    // the panel rests.
+                    .bg(hsla(0., 0., 0., 0.62))
                     .border_2()
                     .border_color(rgb(OVERLAY))
                     .child(keys)
                     .child(
                         div()
-                            .text_size(u(24.))
+                            .text_size(u(18.))
                             .text_color(rgb(SUBTEXT))
-                            .child("A type  ·  B delete  ·  X space  ·  Y shift  ·  bumpers move  ·  Start enter  ·  Home closes"),
+                            .child("A type · B delete · X space · Y shift · bumpers move · Start enter · right stick moves up or down · Home closes"),
                     ),
             )
     }

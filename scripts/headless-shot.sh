@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run molcajete in a hidden 1080p Wayland session and save a screenshot.
-# Needs labwc, wlr-randr and grim on PATH.
+# Needs labwc, wlr-randr and grim on PATH. The copy it runs ignores the
+# controllers, so it never reacts to (or grabs) a real session's pads.
 #   usage: scripts/headless-shot.sh OUT.png [seconds to wait, default 4] [keys to press with wtype, optional]
 set -euo pipefail
 out=${1:?output png}; wait=${2:-4}; keys=${3:-}
@@ -17,7 +18,7 @@ for _ in $(seq 1 50); do
   [ -n "$sock" ] && break; sleep 0.2
 done
 [ -n "$sock" ] || { cat "$dir/labwc.log"; echo "labwc did not start" >&2; exit 1; }
-export WAYLAND_DISPLAY=$sock
+export WAYLAND_DISPLAY=$sock MOLCAJETE_NO_CONTROLLERS=1
 wlr-randr --output HEADLESS-1 --custom-mode 1920x1080@60Hz
 "$bin" > "$dir/app.log" 2>&1 &
 sleep "$wait"

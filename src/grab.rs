@@ -38,6 +38,8 @@ pub enum Key {
     Enter,
     /// Select + Y, or the home button: close the keyboard.
     Close,
+    /// Right stick click: move the keyboard to the other end of the screen.
+    Flip,
 }
 
 /// How far a stick has to tilt before it counts, as a share of its range.
@@ -97,6 +99,7 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
                         KeyCode::BTN_TR => Some(Key::CursorRight),
                         KeyCode::BTN_START => Some(Key::Enter),
                         KeyCode::BTN_MODE => Some(Key::Close),
+                        KeyCode::BTN_THUMBR => Some(Key::Flip),
                         KeyCode::BTN_SELECT => {
                             select = true;
                             None

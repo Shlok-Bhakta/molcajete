@@ -210,14 +210,12 @@ impl Home {
             keys,
             typist: None,
         };
-        // For screenshots: open the keyboard at start without grabbing pads.
+        // For screenshots: open the keyboard at start. Use with
+        // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
         if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
             let handle = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| {
-                    home.open_keyboard(cx);
-                    home.keyboard_open.store(false, Ordering::Relaxed);
-                });
+                let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
             });
         }
         home
@@ -228,6 +226,12 @@ impl Home {
     }
 
     fn open_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.open_keyboard_at(false, cx);
+    }
+
+    /// The overlay's edge is fixed when it is created, so moving it means
+    /// closing it and opening it again at the other end.
+    fn open_keyboard_at(&mut self, at_top: bool, cx: &mut Context<Self>) {
         if self.keyboard.is_some() {
             return;
         }
@@ -255,17 +259,27 @@ impl Home {
             kind: WindowKind::LayerShell(LayerShellOptions {
                 namespace: "molcajete-keyboard".into(),
                 layer: Layer::Overlay,
-                anchor: Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM,
+                anchor: Anchor::LEFT | Anchor::RIGHT | if at_top { Anchor::TOP } else { Anchor::BOTTOM },
                 keyboard_interactivity: KeyboardInteractivity::None,
                 ..Default::default()
             }),
             ..Default::default()
         };
-        match cx.open_window(options, |_, cx| cx.new(|cx| KeyboardView::new(typist, cx))) {
+        let already_grabbed = self.keyboard_open.load(Ordering::Relaxed);
+        let view = |cx: &mut gpui::App| {
+            cx.new(|cx| {
+                let mut view = KeyboardView::new(typist, cx);
+                view.at_top = at_top;
+                view
+            })
+        };
+        match cx.open_window(options, |_, cx| view(cx)) {
             Ok(handle) => {
                 self.keyboard = Some(handle);
-                self.keyboard_open.store(true, Ordering::Relaxed);
-                grab::grab(self.keyboard_open.clone(), self.keys.clone());
+                if !already_grabbed && std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_none() {
+                    self.keyboard_open.store(true, Ordering::Relaxed);
+                    grab::grab(self.keyboard_open.clone(), self.keys.clone());
+                }
             }
             Err(error) => self.notify("Keyboard unavailable", error.to_string(), RED),
         }
@@ -281,6 +295,13 @@ impl Home {
     fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
         if key == Key::Close {
             self.close_keyboard(cx);
+        } else if key == Key::Flip {
+            // Keep the grab; only the window moves.
+            let at_top = self.keyboard.and_then(|handle| handle.read_with(cx, |view, _| view.at_top).ok()).unwrap_or(false);
+            if let Some(handle) = self.keyboard.take() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            self.open_keyboard_at(!at_top, cx);
         } else if let Some(handle) = &self.keyboard {
             let _ = handle.update(cx, |view, _, cx| view.key(key, cx));
         }

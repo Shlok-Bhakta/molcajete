@@ -69,6 +69,12 @@ impl Pad {
 /// grabbed; their events then go to the keyboard instead of here.
 pub fn controllers(keyboard_open: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
     let (send, receive) = unbounded();
+    // Test copies (screenshots in a hidden session) must not react to the
+    // controllers of the real session.
+    if std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some() {
+        std::mem::forget(send);
+        return receive;
+    }
     std::thread::Builder::new()
         .name("controllers".into())
         .spawn(move || read_pads(send, keyboard_open))
