@@ -71,6 +71,14 @@ impl Home {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
+        // The compositor focuses every new window. When the home screen
+        // starts (after an update, say) while a game or Big Picture is in
+        // front, it steps back at once and hands the focus back.
+        if let Some(other) = windows::active_now().filter(|active| active.app_id != windows::HOME_APP_ID) {
+            window.minimize_window();
+            launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+        }
+
         let mut screen = windows::watch();
         cx.spawn(async move |this, cx| {
             while let Some(snapshot) = screen.next().await {

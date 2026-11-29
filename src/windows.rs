@@ -110,6 +110,11 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
     receive
 }
 
+/// The window that has focus right now, asked once.
+pub fn active_now() -> Option<Window> {
+    list(&["state:active"])?.into_iter().next()
+}
+
 fn snapshot() -> Option<Snapshot> {
     let windows = list(&[])?;
     let active = list(&["state:active"])?.into_iter().next();
