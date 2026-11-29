@@ -2,10 +2,13 @@
 //! pads through gilrs (evdev underneath) and sends the same moves the arrow
 //! keys make.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gilrs::{Axis, Button, EventType, Gilrs};
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -21,8 +24,33 @@ pub enum Nav {
 
 /// How far a stick has to tilt before it counts as a direction.
 const TILT: f32 = 0.6;
-/// A held stick repeats its direction this often.
-const REPEAT: Duration = Duration::from_millis(220);
+/// A held stick starts repeating after this long...
+const REPEAT_DELAY: Duration = Duration::from_millis(380);
+/// ...and then repeats this often.
+const REPEAT: Duration = Duration::from_millis(150);
+
+/// What one controller is doing. Kept from the events themselves, one per
+/// controller: several pads are connected at once, and gilrs' own cached state
+/// can be an event behind, which left a released stick looking held.
+#[derive(Default)]
+struct Pad {
+    x: f32,
+    y: f32,
+    /// Direction the left stick is held in, and when it next repeats.
+    held: Option<(Nav, Instant)>,
+    select: bool,
+    start: bool,
+}
+
+impl Pad {
+    fn tilt(&self) -> Option<Nav> {
+        if self.x.abs() >= self.y.abs() {
+            (self.x.abs() > TILT).then_some(if self.x > 0.0 { Nav::Right } else { Nav::Left })
+        } else {
+            (self.y.abs() > TILT).then_some(if self.y > 0.0 { Nav::Up } else { Nav::Down })
+        }
+    }
+}
 
 pub fn controllers() -> UnboundedReceiver<Nav> {
     let (send, receive) = unbounded();
@@ -34,33 +62,19 @@ pub fn controllers() -> UnboundedReceiver<Nav> {
 }
 
 fn read_pads(send: UnboundedSender<Nav>) {
-    let mut pads = match Gilrs::new() {
-        Ok(pads) => pads,
+    let mut gilrs = match Gilrs::new() {
+        Ok(gilrs) => gilrs,
         Err(error) => {
             eprintln!("molcajete: controllers unavailable: {error}");
             return;
         }
     };
-    // Direction the left stick is held in, and when it last fired.
-    let mut held: Option<(Nav, Instant)> = None;
-    // Whether the Select and Start chord has already fired for this press.
-    let mut chord_fired = false;
+    let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
+    let mut pads: HashMap<GamepadId, Pad> = HashMap::new();
 
     loop {
-        while let Some(event) = pads.next_event_blocking(Some(Duration::from_millis(40))) {
-            if matches!(event.event, EventType::ButtonPressed(Button::Select | Button::Start, _)) {
-                let pad = pads.gamepad(event.id);
-                if pad.is_pressed(Button::Select) && pad.is_pressed(Button::Start) && !chord_fired {
-                    chord_fired = true;
-                    if send.unbounded_send(Nav::Home).is_err() {
-                        return;
-                    }
-                }
-                continue;
-            }
-            if matches!(event.event, EventType::ButtonReleased(Button::Select | Button::Start, _)) {
-                chord_fired = false;
-            }
+        while let Some(event) = gilrs.next_event_blocking(Some(Duration::from_millis(30))) {
+            let pad = pads.entry(event.id).or_default();
             let nav = match event.event {
                 EventType::ButtonPressed(Button::DPadLeft, _) => Some(Nav::Left),
                 EventType::ButtonPressed(Button::DPadRight, _) => Some(Nav::Right),
@@ -68,32 +82,56 @@ fn read_pads(send: UnboundedSender<Nav>) {
                 EventType::ButtonPressed(Button::DPadDown, _) => Some(Nav::Down),
                 EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
                 EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
-                EventType::AxisChanged(Axis::LeftStickX | Axis::LeftStickY, _, _) => {
-                    let pad = pads.gamepad(event.id);
-                    let (x, y) = (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
-                    let tilt = if x.abs() >= y.abs() {
-                        (x.abs() > TILT).then_some(if x > 0.0 { Nav::Right } else { Nav::Left })
+                EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {
+                    let both_before = pad.select && pad.start;
+                    if button == Button::Select { pad.select = true } else { pad.start = true }
+                    (pad.select && pad.start && !both_before).then_some(Nav::Home)
+                }
+                EventType::ButtonReleased(Button::Select, _) => {
+                    pad.select = false;
+                    None
+                }
+                EventType::ButtonReleased(Button::Start, _) => {
+                    pad.start = false;
+                    None
+                }
+                EventType::AxisChanged(axis @ (Axis::LeftStickX | Axis::LeftStickY), value, _) => {
+                    if axis == Axis::LeftStickX { pad.x = value } else { pad.y = value }
+                    let tilt = pad.tilt();
+                    if tilt == pad.held.map(|(nav, _)| nav) {
+                        None
                     } else {
-                        (y.abs() > TILT).then_some(if y > 0.0 { Nav::Up } else { Nav::Down })
-                    };
-                    let changed = tilt != held.map(|(nav, _)| nav);
-                    held = tilt.map(|nav| (nav, Instant::now()));
-                    if changed { tilt } else { None }
+                        pad.held = tilt.map(|nav| (nav, Instant::now() + REPEAT_DELAY));
+                        tilt
+                    }
+                }
+                EventType::Disconnected => {
+                    pads.remove(&event.id);
+                    None
                 }
                 _ => None,
             };
-            if let Some(nav) = nav
-                && send.unbounded_send(nav).is_err()
-            {
-                return;
+            if let Some(nav) = nav {
+                if debug {
+                    eprintln!("molcajete: pad {} {:?} -> {nav:?}", event.id, event.event);
+                }
+                if send.unbounded_send(nav).is_err() {
+                    return;
+                }
             }
         }
-        if let Some((nav, since)) = held
-            && since.elapsed() >= REPEAT
-        {
-            held = Some((nav, Instant::now()));
-            if send.unbounded_send(nav).is_err() {
-                return;
+        let now = Instant::now();
+        for (id, pad) in &mut pads {
+            if let Some((nav, due)) = pad.held
+                && now >= due
+            {
+                pad.held = Some((nav, now + REPEAT));
+                if debug {
+                    eprintln!("molcajete: pad {id} repeat -> {nav:?} (stick {:.2}, {:.2})", pad.x, pad.y);
+                }
+                if send.unbounded_send(nav).is_err() {
+                    return;
+                }
             }
         }
     }
