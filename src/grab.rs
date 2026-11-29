@@ -92,9 +92,12 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
                         KeyCode::BTN_DPAD_DOWN => Some(Key::Down),
                         KeyCode::BTN_SOUTH => Some(Key::Press),
                         KeyCode::BTN_EAST => Some(Key::Erase),
-                        KeyCode::BTN_WEST => Some(Key::Space),
-                        KeyCode::BTN_NORTH if select => Some(Key::Close),
-                        KeyCode::BTN_NORTH => Some(Key::Shift),
+                        // Linux's names for these two are swapped relative to
+                        // the labels on Xbox-style pads: the X button sends
+                        // BTN_NORTH (0x133) and the Y button BTN_WEST (0x134).
+                        KeyCode::BTN_NORTH => Some(Key::Space),
+                        KeyCode::BTN_WEST if select => Some(Key::Close),
+                        KeyCode::BTN_WEST => Some(Key::Shift),
                         KeyCode::BTN_TL => Some(Key::CursorLeft),
                         KeyCode::BTN_TR => Some(Key::CursorRight),
                         KeyCode::BTN_START => Some(Key::Enter),
