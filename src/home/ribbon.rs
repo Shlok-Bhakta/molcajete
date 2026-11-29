@@ -4,15 +4,21 @@
 //! the end, where there is nothing more to slide in, focus moves right
 //! instead and the last tile stops at the right margin.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, ObjectFit, div, hsla, img, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{GREEN, Home, LAVENDER, MOVE_TIME, OVERLAY, TEXT};
-use crate::{detail::Glide, library::Item};
+use crate::{
+    library::Item,
+    motion::{self, Curve, Tween},
+};
+
+/// How far a shelf's row moves as it comes in or goes, in 1080p units.
+const RISE: f32 = 44.;
 
 /// How long the row takes to slide one place.
-pub(super) const SLIDE_TIME: Duration = Duration::from_millis(280);
+pub(super) const SLIDE_TIME: Duration = motion::SLIDE;
 
 /// Width of a tile without focus, how much wider focus makes it, and the gap.
 const TILE_W: f32 = 300.;
@@ -34,69 +40,210 @@ fn tile_h(w: f32) -> f32 {
 /// The row's height: the height of a tile with focus.
 pub(super) const ROW_H: f32 = (TILE_W + GROW - 20.) * 9. / 16. + 20.;
 
+/// One shelf's row: how far it is slid and which tiles are grown.
+#[derive(Clone)]
+pub(super) struct Row {
+    /// How far the row is slid left, in 1080p units.
+    scroll: Tween,
+    /// Tiles with some focus, 0 to 1: the focused one growing, the ones
+    /// that had focus shrinking back.
+    grow: Vec<(usize, Tween)>,
+}
+
+impl Row {
+    /// How focused tile `index` is at `now`, 0 to 1.
+    fn focus(&self, index: usize, now: Instant) -> f32 {
+        self.grow.iter().filter(|(at, _)| *at == index).map(|(_, grow)| grow.value_at(now)).sum::<f32>().min(1.)
+    }
+
+    /// The left edge of tile `index` before sliding: every tile before it,
+    /// plus whatever they have grown.
+    fn x(&self, index: usize, now: Instant) -> f32 {
+        index as f32 * SLOT
+            + self.grow.iter().filter(|(at, _)| *at < index).map(|(_, grow)| GROW * grow.value_at(now)).sum::<f32>()
+    }
+}
+
+/// A shelf sliding away after a shelf change.
+struct Leaving {
+    shelf: usize,
+    row: Row,
+    /// The tile it had focused, for when it is gone back to.
+    focused: usize,
+    /// How much of it still shows, and which way it goes: up (1) or down
+    /// (-1). It goes from where it was (`top`, with `from` showing) to a
+    /// row's height that way, so it never jumps.
+    shown: Tween,
+    side: f32,
+    top: f32,
+    from: f32,
+}
+
+impl Leaving {
+    fn place(&self, now: Instant) -> Place {
+        let shown = self.shown.value_at(now);
+        let gone = -RISE * self.side;
+        let left = if self.from > 0. { shown / self.from } else { 0. };
+        Place { top: gone + (self.top - gone) * left, opacity: shown }
+    }
+}
+
 /// Where the row is slid to and which tiles are grown, between frames.
 pub(super) struct Ribbon {
     /// The shelf and tile it last showed. A new shelf starts in place.
     shelf: Option<usize>,
     focused: usize,
-    /// How far the row is slid left, in 1080p units.
-    scroll: Glide,
-    /// Tiles with some focus, 0 to 1: the focused one growing, the ones
-    /// that had focus shrinking back.
-    grow: Vec<(usize, Glide)>,
+    row: Row,
+    /// How far the shelf in front has come into place, 0 to 1, and where
+    /// it started: how far in (`rise_from`) and how far off its place
+    /// (`rise_top`). It closes that gap as it comes in.
+    rise: Tween,
+    rise_from: f32,
+    rise_top: f32,
+    /// Shelves left that are still sliding away, oldest first.
+    leaving: Vec<Leaving>,
+}
+
+/// How a shelf's row is drawn during a shelf change.
+pub(super) struct Place {
+    pub top: f32,
+    pub opacity: f32,
 }
 
 impl Ribbon {
     pub(super) fn new() -> Ribbon {
-        Ribbon { shelf: None, focused: 0, scroll: Glide::new(0., SLIDE_TIME), grow: Vec::new() }
+        Ribbon {
+            shelf: None,
+            focused: 0,
+            row: Row { scroll: Tween::new(0., SLIDE_TIME), grow: Vec::new() },
+            rise: Tween::new(1., MOVE_TIME),
+            rise_from: 1.,
+            rise_top: 0.,
+            leaving: Vec::new(),
+        }
+    }
+
+    /// The first `front` tiles of `shelf` were replaced by `front + by`
+    /// others (running games, at the front of the first shelf): the tiles
+    /// after them keep their place on screen and slide over to make room
+    /// or close the gap, instead of jumping a place.
+    pub(super) fn shift(&mut self, shelf: usize, front: usize, by: isize, now: Instant) {
+        if by == 0 || self.shelf != Some(shelf) {
+            return;
+        }
+        let moved = |index: usize| if index < front { None } else { index.checked_add_signed(by) };
+        // Growth on the replaced tiles goes with them; the tiles after them
+        // are kept in place for it too.
+        let removed: f32 =
+            self.row.grow.iter().filter(|(index, _)| *index < front).map(|(_, grow)| GROW * grow.value_at(now)).sum();
+        self.row.grow = std::mem::take(&mut self.row.grow)
+            .into_iter()
+            .filter_map(|(index, grow)| Some((moved(index)?, grow)))
+            .collect();
+        // Focus on a replaced tile leaves nothing focused, so whichever tile
+        // focus lands on grows in.
+        self.focused = moved(self.focused).unwrap_or(usize::MAX);
+        let scroll = self.row.scroll.value_at(now);
+        self.row.scroll.jump(scroll + by as f32 * SLOT - removed);
     }
 
     /// Brings the row in step with the focus. Called on every frame.
-    pub(super) fn follow(&mut self, shelf: usize, focused: usize, count: usize) {
+    pub(super) fn follow(&mut self, shelf: usize, focused: usize, count: usize, now: Instant) {
         let target = scroll_for(focused, count);
         if self.shelf != Some(shelf) {
-            // A new shelf rises into place already slid to its focus; only
-            // the focused tile grows, in time with the rise.
             let first = self.shelf.is_none();
-            let mut grow = Glide::new(if first { 1. } else { 0. }, MOVE_TIME);
-            grow.set(1.);
+            self.leaving.retain(|left| left.shown.moving_at(now));
+            // Going back to a shelf still sliding away turns it around where
+            // it is, as it was.
+            let back = self.leaving.iter().position(|left| left.shelf == shelf).map(|index| self.leaving.remove(index));
+            let side = if self.shelf.is_some_and(|left| shelf < left) { -1. } else { 1. };
+            let (from, from_top) = match &back {
+                Some(left) => {
+                    let place = left.place(now);
+                    (place.opacity, place.top)
+                }
+                None => (0., RISE * side),
+            };
+            let reclaimed = back.is_some();
+            let (row, was_focused) = match back {
+                Some(left) => (left.row, left.focused),
+                None => {
+                    // A new shelf rises into place already slid to its focus;
+                    // only the focused tile grows, in time with the rise.
+                    let mut grow = Tween::new(if first { 1. } else { 0. }, MOVE_TIME);
+                    grow.set_at(1., now);
+                    (Row { scroll: Tween::new(target, SLIDE_TIME), grow: vec![(focused, grow)] }, focused)
+                }
+            };
+            // The row in front goes from wherever it had got to.
+            let here = self.place(now);
+            let old = std::mem::replace(&mut self.row, row);
+            if let Some(left) = self.shelf.filter(|_| here.opacity > 0.) {
+                let mut shown = Tween::new(here.opacity, MOVE_TIME);
+                shown.glide_at(0., now, MOVE_TIME.mul_f32(here.opacity), Curve::EASE_IN);
+                self.leaving.push(Leaving {
+                    shelf: left,
+                    row: old,
+                    focused: self.focused,
+                    shown,
+                    side,
+                    top: here.top,
+                    from: here.opacity,
+                });
+            }
+            let from = if first { 1. } else { from };
+            self.rise_from = from;
+            self.rise_top = from_top;
+            self.rise = Tween::new(from, MOVE_TIME);
+            self.rise.glide_at(1., now, MOVE_TIME.mul_f32(1. - from), Curve::EASE_OUT);
             self.shelf = Some(shelf);
-            self.focused = focused;
-            self.scroll = Glide::new(target, SLIDE_TIME);
-            self.grow = vec![(focused, grow)];
-            return;
+            self.focused = was_focused;
+            if !reclaimed {
+                return;
+            }
+            // A row taken back carries on from its own focus and scroll.
         }
         if self.focused != focused {
-            for (_, grow) in self.grow.iter_mut().filter(|(index, _)| *index != focused) {
-                grow.set(0.);
+            for (_, grow) in self.row.grow.iter_mut().filter(|(index, _)| *index != focused) {
+                grow.set_at(0., now);
             }
-            match self.grow.iter_mut().find(|(index, _)| *index == focused) {
-                Some((_, grow)) => grow.set(1.),
+            match self.row.grow.iter_mut().find(|(index, _)| *index == focused) {
+                Some((_, grow)) => grow.set_at(1., now),
                 None => {
-                    let mut grow = Glide::new(0., SLIDE_TIME);
-                    grow.set(1.);
-                    self.grow.push((focused, grow));
+                    let mut grow = Tween::new(0., SLIDE_TIME);
+                    grow.set_at(1., now);
+                    self.row.grow.push((focused, grow));
                 }
             }
             self.focused = focused;
         }
-        self.scroll.set(target);
-        self.grow.retain(|(index, grow)| *index == focused || grow.moving() || grow.now() > 0.);
+        self.row.scroll.set_at(target, now);
+        self.row.grow.retain(|(index, grow)| *index == focused || grow.moving_at(now) || grow.value_at(now) > 0.);
     }
 
-    pub(super) fn moving(&self) -> bool {
-        self.scroll.moving() || self.grow.iter().any(|(_, grow)| grow.moving())
+    pub(super) fn moving(&self, now: Instant) -> bool {
+        self.row.scroll.moving_at(now)
+            || self.row.grow.iter().any(|(_, grow)| grow.moving_at(now))
+            || self.rise.moving_at(now)
+            || self.leaving.iter().any(|left| left.shown.moving_at(now))
     }
 
-    /// How focused tile `index` is, 0 to 1.
-    fn focus(&self, index: usize) -> f32 {
-        self.grow.iter().filter(|(at, _)| *at == index).map(|(_, grow)| grow.now()).sum::<f32>().min(1.)
+    /// Where the shelf in front is drawn, coming into place.
+    pub(super) fn place(&self, now: Instant) -> Place {
+        let rise = self.rise.value_at(now);
+        let left = if self.rise_from < 1. { (1. - rise) / (1. - self.rise_from) } else { 0. };
+        Place { top: self.rise_top * left, opacity: rise }
     }
 
-    /// The left edge of tile `index` before sliding: every tile before it,
-    /// plus whatever they have grown.
-    fn x(&self, index: usize) -> f32 {
-        index as f32 * SLOT + self.grow.iter().filter(|(at, _)| *at < index).map(|(_, grow)| GROW * grow.now()).sum::<f32>()
+    /// The shelves sliding away, with their rows and where they are drawn.
+    pub(super) fn leaving(&self, now: Instant) -> Vec<(usize, &Row, Place)> {
+        self.leaving
+            .iter()
+            .filter_map(|left| {
+                let place = left.place(now);
+                (place.opacity > 0.).then_some((left.shelf, &left.row, place))
+            })
+            .collect()
     }
 }
 
@@ -119,20 +266,25 @@ fn scroll_for(focused: usize, count: usize) -> f32 {
 impl Home {
     /// The tiles of the shelf in front, slid to where `ribbon` has them.
     pub(super) fn ribbon_view(&self, k: f32) -> AnyElement {
+        self.row_view(self.shelf, &self.ribbon.row, k)
+    }
+
+    /// The tiles of `shelf`, as `row` has them.
+    pub(super) fn row_view(&self, shelf: usize, row: &Row, k: f32) -> AnyElement {
         let u = |x: f32| px(x * k);
-        let items = &self.shelves[self.shelf].items;
-        let offset = self.ribbon.scroll.now();
+        let items = self.shelves.get(shelf).map_or(&[][..], |shelf| &shelf.items[..]);
+        let now = Instant::now();
+        let offset = row.scroll.value_at(now);
         let tiles = items.iter().enumerate().filter_map(|(index, item)| {
-            let left = self.ribbon.x(index) - offset;
+            let left = row.x(index, now) - offset;
             // Only what is on screen, give or take a tile.
-            (left > -SLOT - GROW && left < ROW_W + SLOT).then(|| self.tile_view(item, index, left, k))
+            (left > -SLOT - GROW && left < ROW_W + SLOT).then(|| self.tile_view(item, row.focus(index, now), left, k))
         });
         div().relative().w(u(ROW_W)).h(u(ROW_H)).children(tiles).into_any_element()
     }
 
-    fn tile_view(&self, item: &Item, index: usize, left: f32, k: f32) -> AnyElement {
+    fn tile_view(&self, item: &Item, focus: f32, left: f32, k: f32) -> AnyElement {
         let u = |x: f32| px(x * k);
-        let focus = self.ribbon.focus(index);
         let on = focus > 0.5;
         let running = self.running(item);
         // A tile sliding out past the left margin fades into the black,
@@ -253,5 +405,125 @@ impl Home {
                     .border_color(black)
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_new_shelf_comes_in_as_the_old_one_goes() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        assert_eq!(ribbon.place(start).opacity, 1., "the first shelf is simply there");
+        assert!(ribbon.leaving(start).is_empty());
+        ribbon.follow(1, 0, 10, start);
+        let place = ribbon.place(start);
+        assert!(place.opacity == 0. && place.top == RISE, "comes up from below");
+        let leaving = ribbon.leaving(start);
+        let (left, _, going) = leaving.first().expect("the old row stays to slide away");
+        assert_eq!(*left, 0);
+        assert!(going.opacity == 1. && going.top == 0.);
+        assert!(ribbon.moving(start + ms(50)));
+        let done = start + MOVE_TIME;
+        assert_eq!(ribbon.place(done).opacity, 1.);
+        assert!(ribbon.leaving(done).is_empty());
+        assert!(!ribbon.moving(done + SLIDE_TIME));
+    }
+
+    #[test]
+    fn going_back_mid_change_turns_both_rows_around() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        ribbon.follow(1, 0, 10, start);
+        let then = start + ms(60);
+        let coming = ribbon.place(then).opacity;
+        let going = ribbon.leaving(then)[0].2.opacity;
+        assert!(coming > 0.1 && coming < 1., "{coming}");
+        ribbon.follow(0, 0, 10, then);
+        // No jumps: the shelf going back out is as far in as it was, and the
+        // one coming back is as far out as it was.
+        assert!((ribbon.place(then).opacity - going).abs() < 1e-4);
+        let leaving = ribbon.leaving(then);
+        assert_eq!(leaving.len(), 1);
+        assert_eq!(leaving[0].0, 1);
+        assert!((leaving[0].2.opacity - coming).abs() < 1e-4);
+    }
+
+    #[test]
+    fn quick_shelf_changes_keep_every_row_that_still_shows() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        ribbon.follow(1, 0, 10, start);
+        ribbon.follow(2, 0, 10, start + ms(40));
+        let now = start + ms(40);
+        let shelves: Vec<usize> = ribbon.leaving(now).iter().map(|(shelf, _, _)| *shelf).collect();
+        assert_eq!(shelves, vec![0, 1], "the first shelf is still sliding away too");
+    }
+
+    #[test]
+    fn a_row_changing_direction_does_not_jump() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        ribbon.follow(1, 0, 10, start);
+        // Shelf 1 is partly up from below when shelf 2 is asked for.
+        let then = start + ms(50);
+        let before = ribbon.place(then);
+        assert!(before.top > 0. && before.opacity > 0. && before.opacity < 1.);
+        ribbon.follow(2, 0, 10, then);
+        let leaving = ribbon.leaving(then);
+        let (_, _, after) = leaving.iter().find(|(shelf, _, _)| *shelf == 1).unwrap();
+        assert!((after.top - before.top).abs() < 1e-3, "{} vs {}", after.top, before.top);
+        assert!((after.opacity - before.opacity).abs() < 1e-4);
+        // It ends a row's height above, gone.
+        let end = then + MOVE_TIME;
+        assert!(ribbon.leaving(end).iter().all(|(shelf, _, _)| *shelf != 1));
+        // Going back to it now picks it up where it is, too.
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        ribbon.follow(1, 0, 10, start);
+        ribbon.follow(2, 0, 10, then);
+        let mid = then + ms(30);
+        let was = ribbon.leaving(mid).into_iter().find(|(shelf, _, _)| *shelf == 1).map(|(_, _, place)| place).unwrap();
+        ribbon.follow(1, 0, 10, mid);
+        let now = ribbon.place(mid);
+        assert!((now.top - was.top).abs() < 1e-3 && (now.opacity - was.opacity).abs() < 1e-4);
+    }
+
+    #[test]
+    fn taking_out_the_focused_tile_focuses_the_next_one() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 1, 5, start);
+        // Two running games at the front; the focused second one was closed.
+        ribbon.shift(0, 2, -1, start);
+        ribbon.follow(0, 0, 4, start);
+        let grow = |index| ribbon.row.grow.iter().find(|(at, _)| *at == index).map(|(_, grow)| (grow.value_at(start), grow.target()));
+        assert_eq!(grow(0), Some((0., 1.)), "the game left grows in, it does not inherit full focus");
+    }
+
+    #[test]
+    fn a_tile_put_in_front_slides_the_row_over() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 0, 10, start);
+        ribbon.shift(0, 0, 1, start);
+        // Everything keeps its place on screen at first...
+        assert_eq!(ribbon.row.scroll.value_at(start), SLOT);
+        assert_eq!(ribbon.focused, 1);
+        assert!(ribbon.row.grow.iter().any(|(index, _)| *index == 1));
+        // ...then slides right, bringing the new tile in from the left.
+        ribbon.follow(0, 1, 11, start);
+        assert_eq!(ribbon.row.scroll.target(), 0.);
+        assert!(ribbon.moving(start + ms(10)));
     }
 }

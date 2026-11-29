@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::{
     input::Nav,
     jellyfin::{Episode, Media, Track},
+    motion::{self, Highlight, Presence, Tween, mix},
 };
 
 const TEXT: u32 = 0xcdd6f4;
@@ -51,47 +52,57 @@ const COUNTDOWN: f64 = 10.;
 const CREDITS_FALLBACK: f64 = 30.;
 /// The tracks panel closes itself after this long untouched.
 const PANEL_FOR: Duration = Duration::from_secs(30);
-const FADE_IN: f32 = 0.25;
-const FADE_OUT: f32 = 0.4;
+/// How long a short message in the corner stays.
+const NOTE_FOR: Duration = Duration::from_secs(3);
+/// A jump of the position by more than this many seconds (a seek, a chapter,
+/// the first report) glides the timeline there; less is just playing on.
+const GLIDE_OVER: f64 = 2.;
+/// Right after a seek from here, mpv can still report where it was for a
+/// moment. Reports this far from the seek are ignored for this long, so the
+/// timeline does not glide back and then forward again.
+const SEEK_GRACE: Duration = Duration::from_millis(600);
+const SEEK_SLACK: f64 = 3.;
 
-/// Something that fades in when it appears and out when it is sent away.
-struct Pop {
-    shown: Instant,
-    leaving: Option<Instant>,
-}
-
-impl Pop {
-    fn new() -> Self {
-        Pop { shown: Instant::now(), leaving: None }
+/// How long the video is: `duration` once mpv has said, before that what
+/// the resume point (in seconds) and progress (0 to 1) imply, or 0.
+fn length(duration: f64, resume: f64, progress: Option<f32>) -> f64 {
+    if duration > 0. {
+        return duration;
     }
-
-    fn up(&self) -> bool {
-        self.leaving.is_none()
-    }
-
-    fn leave(&mut self) {
-        self.leaving.get_or_insert_with(Instant::now);
-    }
-
-    fn gone(&self) -> bool {
-        self.leaving.is_some_and(|at| at.elapsed().as_secs_f32() >= FADE_OUT)
-    }
-
-    fn alpha(&self) -> f32 {
-        let fade_in = (self.shown.elapsed().as_secs_f32() / FADE_IN).min(1.);
-        match self.leaving {
-            Some(at) => fade_in * (1. - at.elapsed().as_secs_f32() / FADE_OUT).max(0.),
-            None => fade_in,
-        }
+    match progress {
+        Some(done) if done > 0. && resume > 0. => resume / done as f64,
+        _ => 0.,
     }
 }
+
+/// Whether mpv reporting `position` at `now` is it still telling where it
+/// was before the seek to `seeking` from here went through.
+fn stale(seeking: Option<(f64, Instant)>, position: f64, now: Instant) -> bool {
+    seeking.is_some_and(|(to, at)| now.saturating_duration_since(at) < SEEK_GRACE && (position - to).abs() > SEEK_SLACK)
+}
+
+/// A pop-up (the skip pill, the next episode card): fades in and rises a
+/// little as it comes, and fades out when sent away.
+fn pop() -> Presence {
+    Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now())
+}
+
+/// How far a pop-up still has to rise into place, in 1080p units.
+const POP_RISE: f32 = 24.;
 
 /// The next episode card while it is up.
 struct NextCard {
-    pop: Pop,
+    pop: Presence,
     /// Seconds until the next episode starts. Counts only while playing.
     left: f64,
     counted: Instant,
+}
+
+/// "Skip opening" while it is up, for the opening chapter `index`.
+struct Skip {
+    index: usize,
+    since: Instant,
+    pop: Presence,
 }
 
 /// The audio and subtitle panel while it is open.
@@ -99,8 +110,56 @@ struct Panel {
     /// 0 is audio, 1 is subtitles.
     column: usize,
     row: [usize; 2],
-    opened: Instant,
     touched: Instant,
+    /// The focus ring, fading from row to row.
+    ring: Highlight<(usize, usize)>,
+}
+
+/// A short message in the corner, such as the subtitle track.
+struct Note {
+    text: String,
+    since: Instant,
+    shown: Presence,
+}
+
+/// Where the timeline draws the played part and the knob, in seconds. Both
+/// glide to a new spot (a seek, a chapter, a scrub step) and follow plain
+/// playback directly. They start where the video starts, never at 0.
+pub struct Timeline {
+    played: Tween,
+    knob: Tween,
+}
+
+impl Timeline {
+    pub fn new(at: f64) -> Timeline {
+        Timeline { played: Tween::new(at as f32, motion::SLIDE), knob: Tween::new(at as f32, motion::SLIDE) }
+    }
+
+    fn follow(tween: &mut Tween, to: f64, now: Instant) {
+        let to = to as f32;
+        if (to - tween.target()).abs() as f64 > GLIDE_OVER {
+            tween.set_at(to, now);
+        } else {
+            // Playing on, even mid-glide: the glide still lands on time.
+            tween.nudge_at(to, now);
+        }
+    }
+
+    /// Brings both up to date with the position and, while scrubbing, the
+    /// scrub point.
+    pub fn update(&mut self, position: f64, scrub: Option<f64>, now: Instant) {
+        Self::follow(&mut self.played, position, now);
+        Self::follow(&mut self.knob, scrub.unwrap_or(position), now);
+    }
+
+    /// The end of the played part and the knob, at `now`.
+    pub fn at(&self, now: Instant) -> (f64, f64) {
+        (self.played.value_at(now) as f64, self.knob.value_at(now) as f64)
+    }
+
+    pub fn moving_at(&self, now: Instant) -> bool {
+        self.played.moving_at(now) || self.knob.moving_at(now)
+    }
 }
 
 /// A stand-in playback for screenshots (`MOLCAJETE_PREVIEW_PLAYER`): there is
@@ -128,10 +187,18 @@ pub struct PlayerView {
     /// When the current run of scrub presses began, and its direction.
     scrub_hold: Option<(Instant, f64)>,
     pub preview: Option<(f64, PathBuf)>,
-    shown_at: Instant,
+    /// The last scrub point, for the preview while it fades out.
+    last_scrub: f64,
     last_input: Instant,
-    /// A short message in the corner, such as the subtitle track.
-    pub note: Option<(String, Instant)>,
+    note: Option<Note>,
+    timeline: Timeline,
+    /// Where a seek from here went, and when, while mpv catches up.
+    seeking: Option<(f64, Instant)>,
+    /// The whole overlay: out while mpv is behind something else.
+    front: Presence,
+    controls: Presence,
+    pause_sign: Presence,
+    scrubbing: Presence,
     /// False while mpv is not in front (the home screen is, say): the
     /// controls are an overlay above every window, so they hide then.
     pub in_front: bool,
@@ -141,8 +208,10 @@ pub struct PlayerView {
     /// The file's audio and subtitle tracks, from mpv.
     pub tracks: Vec<Track>,
     panel: Option<Panel>,
-    /// "Skip opening", with the chapter it is for.
-    skip: Option<(usize, Pop)>,
+    /// The panel as it was when closed, while it fades out.
+    closed_panel: Option<Panel>,
+    panel_shown: Presence,
+    skip: Option<Skip>,
     /// Openings whose "Skip opening" has been used, dismissed or has timed
     /// out; it does not come back for them.
     skip_done: Vec<usize>,
@@ -168,6 +237,8 @@ impl PlayerView {
         })
         .detach();
         let position = media.resume_ticks as f64 / 10_000_000.;
+        let quick = || Presence::hidden(motion::QUICK, motion::QUICK);
+        let panel = || Presence::hidden(motion::ENTER, motion::LEAVE);
         PlayerView {
             media,
             position,
@@ -177,15 +248,23 @@ impl PlayerView {
             scrubbed_at: Instant::now(),
             scrub_hold: None,
             preview: None,
-            shown_at: Instant::now(),
+            last_scrub: position,
             last_input: Instant::now(),
             note: None,
+            timeline: Timeline::new(position),
+            seeking: None,
+            front: panel(),
+            controls: panel(),
+            pause_sign: quick(),
+            scrubbing: quick(),
             // Shown once mpv takes the focus; until then the home screen is
             // still in front.
             in_front: false,
             behind_since: None,
             tracks: Vec::new(),
             panel: None,
+            closed_panel: None,
+            panel_shown: panel(),
             skip: None,
             skip_done: Vec::new(),
             up_next: None,
@@ -201,10 +280,47 @@ impl PlayerView {
     }
 
     pub fn show(&mut self) {
-        if !self.visible() {
-            self.shown_at = Instant::now();
-        }
         self.last_input = Instant::now();
+    }
+
+    /// How long the video is: mpv's word once it has said, before that what
+    /// Jellyfin's resume point and progress imply, so the timeline starts
+    /// at the right spot instead of at 0.
+    fn length(&self) -> f64 {
+        length(self.duration, self.media.resume_ticks as f64 / 10_000_000., self.media.progress)
+    }
+
+    /// A report from mpv.
+    pub fn report(&mut self, position: f64, duration: f64, paused: bool) {
+        if !stale(self.seeking, position, Instant::now()) {
+            self.seeking = None;
+            self.position = position;
+        }
+        self.duration = duration;
+        if self.paused != paused {
+            self.show();
+        }
+        self.paused = paused;
+    }
+
+    /// Notes a seek sent to mpv: the timeline glides there now.
+    pub fn seeked(&mut self, to: f64) {
+        self.position = to;
+        self.seeking = Some((to, Instant::now()));
+    }
+
+    /// Puts a short message in the corner for a few seconds.
+    pub fn say(&mut self, text: impl Into<String>) {
+        let now = Instant::now();
+        let shown = match self.note.take() {
+            // A message replacing one still on screen keeps its place.
+            Some(mut old) if !old.shown.gone_at(now) => {
+                old.shown.show_at(now);
+                old.shown
+            }
+            _ => Presence::entering_at(motion::ENTER, motion::LEAVE, now),
+        };
+        self.note = Some(Note { text: text.into(), since: now, shown });
     }
 
     pub fn hide(&mut self) {
@@ -229,9 +345,10 @@ impl PlayerView {
         self.scrub_hold = Some((began, direction));
         let step = SCRUB_STEPS.iter().find(|(after, _)| now - began >= *after).map_or(10., |(_, step)| *step);
         let from = self.scrub.unwrap_or(self.position);
-        let limit = if self.duration > 0. { (self.duration - 1.).max(0.) } else { f64::MAX };
+        let limit = if self.length() > 0. { (self.length() - 1.).max(0.) } else { f64::MAX };
         let to = (from + direction * step).clamp(0., limit);
         self.scrub = Some(to);
+        self.last_scrub = to;
         self.scrubbed_at = now;
         to
     }
@@ -269,6 +386,7 @@ impl PlayerView {
     /// Brings the pop-ups up to date with the position. Called before every
     /// paint and before acting on a press.
     pub fn tick(&mut self) {
+        let now = Instant::now();
         if let Some(demo) = &mut self.demo {
             if !self.paused {
                 self.position = (self.position + demo.ticked.elapsed().as_secs_f64()).min(self.duration);
@@ -281,6 +399,22 @@ impl PlayerView {
         } else {
             self.behind_since.get_or_insert_with(Instant::now);
         }
+        self.front.set_at(in_front, now);
+        self.controls.set_at(self.visible() && self.panel.is_none(), now);
+        self.pause_sign.set_at(self.paused, now);
+        self.scrubbing.set_at(self.scrub.is_some(), now);
+        self.timeline.update(self.position, self.scrub, now);
+        if let Some(note) = &mut self.note {
+            if note.since.elapsed() >= NOTE_FOR {
+                note.shown.hide_at(now);
+            }
+            if note.shown.gone_at(now) {
+                self.note = None;
+            }
+        }
+        if self.panel_shown.gone_at(now) {
+            self.closed_panel = None;
+        }
 
         // Skip opening: up while an opening chapter plays, for SKIP_FOR.
         let opening = self.chapter_at(self.position).filter(|&index| {
@@ -291,19 +425,19 @@ impl PlayerView {
                 if let Some(index) = opening
                     && !self.skip_done.contains(&index)
                 {
-                    self.skip = Some((index, Pop::new()));
+                    self.skip = Some(Skip { index, since: now, pop: pop() });
                 }
             }
-            Some((index, pop)) if pop.up() => {
-                if pop.shown.elapsed() >= SKIP_FOR {
-                    self.skip_done.push(*index);
-                    pop.leave();
-                } else if opening != Some(*index) {
-                    pop.leave();
+            Some(skip) if skip.pop.up() => {
+                if skip.since.elapsed() >= SKIP_FOR {
+                    self.skip_done.push(skip.index);
+                    skip.pop.hide_at(now);
+                } else if opening != Some(skip.index) {
+                    skip.pop.hide_at(now);
                 }
             }
-            Some((_, pop)) => {
-                if pop.gone() {
+            Some(skip) => {
+                if skip.pop.gone_at(now) {
                     self.skip = None;
                 }
             }
@@ -319,7 +453,7 @@ impl PlayerView {
         match &mut self.next {
             None => {
                 if wants {
-                    self.next = Some(NextCard { pop: Pop::new(), left: COUNTDOWN, counted: Instant::now() });
+                    self.next = Some(NextCard { pop: pop(), left: COUNTDOWN, counted: now });
                 }
             }
             Some(card) if card.pop.up() => {
@@ -329,31 +463,53 @@ impl PlayerView {
                     }
                     card.counted = Instant::now();
                 } else {
-                    card.pop.leave();
+                    card.pop.hide_at(now);
                 }
             }
             Some(card) => {
-                if card.pop.gone() {
+                if card.pop.gone_at(now) {
                     self.next = None;
                 }
             }
         }
 
         if self.panel.as_ref().is_some_and(|panel| panel.touched.elapsed() >= PANEL_FOR) {
-            self.panel = None;
+            self.close_tracks();
         }
+    }
+
+    /// True while anything on screen is still moving, so another frame is
+    /// wanted straight away.
+    fn moving(&self, now: Instant) -> bool {
+        let counting = self.next.as_ref().is_some_and(|card| card.pop.up())
+            && (self.in_front || self.demo.is_some())
+            && !self.paused
+            && self.scrub.is_none()
+            && self.panel.is_none();
+        self.front.moving_at(now)
+            || self.controls.moving_at(now)
+            || self.pause_sign.moving_at(now)
+            || self.scrubbing.moving_at(now)
+            || self.panel_shown.moving_at(now)
+            || self.timeline.moving_at(now)
+            || self.panel.as_ref().is_some_and(|panel| panel.ring.moving_at(now))
+            || self.note.as_ref().is_some_and(|note| note.shown.moving_at(now))
+            || self.skip.as_ref().is_some_and(|skip| skip.pop.moving_at(now))
+            || self.next.as_ref().is_some_and(|card| card.pop.moving_at(now))
+            // The countdown ring empties smoothly.
+            || counting
     }
 
     /// True while "Skip opening" can be pressed.
     pub fn skip_up(&self) -> bool {
-        self.skip.as_ref().is_some_and(|(_, pop)| pop.up())
+        self.skip.as_ref().is_some_and(|skip| skip.pop.up())
     }
 
     /// Takes "Skip opening" away; with `skip`, returns where to seek to.
     pub fn close_skip(&mut self, skip: bool) -> Option<f64> {
-        let (index, pop) = self.skip.as_mut().filter(|(_, pop)| pop.up())?;
-        let index = *index;
-        pop.leave();
+        let up = self.skip.as_mut().filter(|up| up.pop.up())?;
+        let index = up.index;
+        up.pop.hide_at(Instant::now());
         self.skip_done.push(index);
         skip.then(|| self.media.chapters.get(index + 1).map(|(start, _)| *start)).flatten()
     }
@@ -367,7 +523,7 @@ impl PlayerView {
     /// to start now.
     pub fn close_next(&mut self, play: bool) -> Option<Media> {
         let card = self.next.as_mut().filter(|card| card.pop.up())?;
-        card.pop.leave();
+        card.pop.hide_at(Instant::now());
         self.next_dismissed = true;
         play.then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
     }
@@ -415,13 +571,24 @@ impl PlayerView {
     /// Opens the audio and subtitle panel at the current subtitle track.
     pub fn open_tracks(&mut self) {
         let column = if self.tracks.iter().any(|track| !track.audio) || !self.tracks.iter().any(|track| track.audio) { 1 } else { 0 };
+        let row = [self.chosen_row(0), self.chosen_row(1)];
         self.panel = Some(Panel {
             column,
-            row: [self.chosen_row(0), self.chosen_row(1)],
-            opened: Instant::now(),
+            row,
             touched: Instant::now(),
+            ring: Highlight::at((column, row[column]), motion::QUICK),
         });
+        self.closed_panel = None;
+        self.panel_shown.show_at(Instant::now());
         self.scrub = None;
+    }
+
+    /// Closes the panel; it fades out.
+    fn close_tracks(&mut self) {
+        if let Some(panel) = self.panel.take() {
+            self.closed_panel = Some(panel);
+            self.panel_shown.hide_at(Instant::now());
+        }
     }
 
     /// A press while the panel is open. Returns the mpv command that picks a
@@ -435,7 +602,10 @@ impl PlayerView {
             Nav::Down => panel.row[panel.column] = (panel.row[panel.column] + 1).min(lengths[panel.column].saturating_sub(1)),
             Nav::Left if lengths[0] > 0 => panel.column = 0,
             Nav::Right if lengths[1] > 0 => panel.column = 1,
-            Nav::Back | Nav::Secondary => self.panel = None,
+            Nav::Back | Nav::Secondary => {
+                self.close_tracks();
+                return None;
+            }
             Nav::Select => {
                 let (column, row) = (panel.column, panel.row[panel.column]);
                 let chosen = self.column(column).get(row).copied()?.map(|track| track.id);
@@ -452,6 +622,7 @@ impl PlayerView {
             }
             _ => {}
         }
+        panel.ring.focus_at((panel.column, panel.row[panel.column]), Instant::now());
         None
     }
 }
@@ -609,27 +780,15 @@ fn ring(diameter: f32, fraction: f32, k: f32) -> impl IntoElement {
 }
 
 impl PlayerView {
-    /// The opacity of the controls: fade in over 180 ms when shown, out over
-    /// 400 ms when the time is up.
-    fn controls_alpha(&self) -> f32 {
-        if self.panel.is_some() {
-            return 0.;
-        }
-        let limit = if self.paused || self.scrub.is_some() { PAUSED_SHOW_FOR } else { SHOW_FOR };
-        let since_input = self.last_input.elapsed();
-        if since_input < limit {
-            (self.shown_at.elapsed().as_secs_f32() / 0.18).min(1.)
-        } else {
-            1. - ((since_input - limit).as_secs_f32() / 0.4).min(1.)
-        }
-    }
-
-    fn controls(&self, k: f32) -> AnyElement {
+    fn controls(&self, k: f32, now: Instant) -> AnyElement {
         let u = |x: f32| px(x * k);
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
         let shown = self.scrub.unwrap_or(self.position);
-        let fraction = |at: f64| if self.duration > 0. { (at / self.duration).clamp(0., 1.) as f32 } else { 0. };
+        let length = self.length();
+        let fraction = |at: f64| if length > 0. { (at / length).clamp(0., 1.) as f32 } else { 0. };
+        // The bar and knob glide; the numbers show where they are headed.
+        let (played, knob) = self.timeline.at(now);
         let bar_width = 1680.;
         let chapter = self.chapter_at(shown).map(|index| self.media.chapters[index].1.clone()).filter(|name| !name.is_empty());
 
@@ -640,11 +799,11 @@ impl PlayerView {
             .h(u(8.))
             .rounded_full()
             .bg(rgb(OVERLAY))
-            .child(div().absolute().left_0().top_0().h_full().w(u(bar_width * fraction(self.position))).rounded_full().bg(rgb(LAVENDER)));
+            .child(div().absolute().left_0().top_0().h_full().w(u(bar_width * fraction(played))).rounded_full().bg(rgb(LAVENDER)));
         for (start, _) in self.media.chapters.iter().skip(1) {
             bar = bar.child(div().absolute().top(u(-4.)).left(u(bar_width * fraction(*start) - 1.)).w(u(3.)).h(u(16.)).bg(rgb(TEXT)).rounded_full());
         }
-        let knob_x = bar_width * fraction(shown);
+        let knob_x = bar_width * fraction(knob);
         bar = bar.child(
             div()
                 .absolute()
@@ -657,15 +816,18 @@ impl PlayerView {
                 .bg(black),
         );
 
-        // While scrubbing: a preview frame (when Jellyfin has them) and the time.
-        let preview = self.scrub.map(|at| {
+        // While scrubbing: a preview frame (when Jellyfin has them) and the
+        // time. It fades out at the last scrub point.
+        let scrubbing = self.scrubbing.value_at(now);
+        let preview = (scrubbing > 0.).then(|| self.scrub.unwrap_or(self.last_scrub)).map(|at| {
             let frame = self.preview.as_ref().filter(|(when, _)| (when - at).abs() < 15.).map(|(_, path)| path.clone());
             let card_w = 360.;
             let left = (knob_x - card_w / 2.).clamp(0., bar_width - card_w);
             div()
                 .absolute()
-                .bottom(u(40.))
+                .bottom(u(40. - 12. * (1. - scrubbing)))
                 .left(u(left))
+                .opacity(scrubbing)
                 .w(u(card_w))
                 .flex()
                 .flex_col()
@@ -698,9 +860,10 @@ impl PlayerView {
             .text_size(u(22.))
             .text_color(rgb(SUBTEXT))
             .child(format!("{first}  ·  ◀ ▶ scrub  ·  ▲ ▼ chapters  ·  X audio and subtitles"));
-        let remaining = (self.duration - shown).max(0.);
+        let remaining = (length - shown).max(0.);
         // When it ends if played from here without stopping.
-        let ends = (self.duration > 0.).then(|| format!("Ends at {}", wall_clock(self.duration - self.position)));
+        let ends = (length > 0.).then(|| format!("Ends at {}", wall_clock(length - self.position)));
+        let paused = self.pause_sign.value_at(now);
 
         div()
             .absolute()
@@ -728,15 +891,23 @@ impl PlayerView {
                     .child(div().text_size(u(60.)).text_color(rgb(TEXT)).child(self.media.title.clone()))
                     .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(self.media.line.clone())),
             )
-            .children(self.paused.then(|| {
+            .children((paused > 0.).then(|| {
                 // Two outlined bars: a pause sign that is mostly black.
                 let bar = || div().w(u(34.)).h(u(120.)).rounded(u(10.)).border_4().border_color(rgb(TEXT));
-                div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().opacity(paused).child(
                     div().flex().gap(u(30.)).child(bar()).child(bar()),
                 )
             }))
-            .children(self.note.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(3)).map(|(note, _)| {
-                div().absolute().top(u(64.)).right(u(120.)).text_size(u(30.)).text_color(rgb(TEXT)).child(note.clone())
+            .children(self.note.as_ref().map(|note| {
+                let shown = note.shown.value_at(now);
+                div()
+                    .absolute()
+                    .top(u(64.))
+                    .right(u(120. - 24. * (1. - shown)))
+                    .opacity(shown)
+                    .text_size(u(30.))
+                    .text_color(rgb(TEXT))
+                    .child(note.text.clone())
             }))
             .child(
                 div()
@@ -775,16 +946,17 @@ impl PlayerView {
             .into_any_element()
     }
 
-    /// "Skip opening", bottom right, `lift` above its resting place.
-    fn skip_pill(&self, k: f32, lift: f32) -> Option<AnyElement> {
-        let (_, pop) = self.skip.as_ref()?;
+    /// "Skip opening", bottom right, `lift` above its resting place, at
+    /// `fade` of its own opacity.
+    fn skip_pill(&self, k: f32, lift: f32, fade: f32, now: Instant) -> Option<AnyElement> {
+        let pop = self.skip.as_ref()?.pop.value_at(now);
         let u = |x: f32| px(x * k);
         Some(
             div()
                 .absolute()
                 .right(u(120.))
-                .bottom(u(90. + lift))
-                .opacity(pop.alpha())
+                .bottom(u(90. + lift - POP_RISE * (1. - pop)))
+                .opacity(pop * fade)
                 .flex()
                 .items_center()
                 .gap(u(18.))
@@ -802,8 +974,9 @@ impl PlayerView {
     }
 
     /// The next episode: its picture with the countdown ring, its name.
-    fn next_card(&self, k: f32, lift: f32) -> Option<AnyElement> {
+    fn next_card(&self, k: f32, lift: f32, fade: f32, now: Instant) -> Option<AnyElement> {
         let card = self.next.as_ref()?;
+        let pop = card.pop.value_at(now);
         let next = self.up_next.as_ref()?;
         let u = |x: f32| px(x * k);
         let width = 420.;
@@ -851,8 +1024,8 @@ impl PlayerView {
             div()
                 .absolute()
                 .right(u(120.))
-                .bottom(u(90. + lift))
-                .opacity(card.pop.alpha())
+                .bottom(u(90. + lift - POP_RISE * (1. - pop)))
+                .opacity(pop * fade)
                 .w(u(width + 32.))
                 .p(u(16.))
                 .flex()
@@ -882,8 +1055,12 @@ impl PlayerView {
     }
 
     /// The audio and subtitle panel on the right.
-    fn tracks_panel(&self, k: f32) -> Option<AnyElement> {
-        let panel = self.panel.as_ref()?;
+    fn tracks_panel(&self, k: f32, now: Instant) -> Option<AnyElement> {
+        let panel = self.panel.as_ref().or(self.closed_panel.as_ref())?;
+        let alpha = self.panel_shown.value_at(now);
+        if alpha <= 0. {
+            return None;
+        }
         let u = |x: f32| px(x * k);
         // At most this many rows show; the list scrolls to keep the focus in view.
         let fits = 9;
@@ -903,7 +1080,7 @@ impl PlayerView {
                         Some(track) => track.selected,
                         None => !self.tracks.iter().any(|track| !track.audio && track.selected),
                     };
-                    let focused = panel.column == index && row == focus;
+                    let focused = panel.ring.value_at((index, row), now);
                     let label = track.map(track_label).unwrap_or_else(|| "Off".into());
                     div()
                         .flex()
@@ -913,7 +1090,7 @@ impl PlayerView {
                         .py(u(8.))
                         .rounded(u(12.))
                         .border_2()
-                        .border_color(if focused { rgb(LAVENDER).into() } else { hsla(0., 0., 0., 0.) })
+                        .border_color(gpui::Hsla::from(rgb(LAVENDER)).opacity(focused))
                         .child(
                             div()
                                 .w(u(24.))
@@ -927,7 +1104,7 @@ impl PlayerView {
                                 .min_w(px(0.))
                                 .overflow_hidden()
                                 .text_size(u(28.))
-                                .text_color(rgb(if selected || focused { TEXT } else { SUBTEXT }))
+                                .text_color(if selected { rgb(TEXT).into() } else { mix(SUBTEXT, TEXT, focused) })
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(label),
@@ -937,7 +1114,6 @@ impl PlayerView {
                     div().px(u(52.)).text_size(u(24.)).text_color(rgb(OVERLAY)).child("…")
                 }))
         };
-        let alpha = (panel.opened.elapsed().as_secs_f32() / 0.18).min(1.);
         Some(
             div()
                 .absolute()
@@ -954,7 +1130,8 @@ impl PlayerView {
                     div()
                         .absolute()
                         .top(u(140.))
-                        .right(u(120.))
+                        // Slides in a little from the right as it fades in.
+                        .right(u(120. - 40. * (1. - alpha)))
                         .flex()
                         .flex_col()
                         .gap(u(40.))
@@ -981,39 +1158,169 @@ impl PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.tick();
+        let now = Instant::now();
         let k = f32::from(window.viewport_size().width) / 1920.;
         let mut root = div().size_full().relative().font_family("Patrick Hand");
         if let Some(frame) = self.demo.as_ref().and_then(|demo| demo.frame.clone()) {
             root = root.child(img(frame).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
         }
-        if !self.in_front && self.demo.is_none() {
+        // Frames only while something on screen moves; the timer in `new`
+        // covers the clock and the rest. Nothing is drawn while behind.
+        let front = self.front.value_at(now);
+        if self.front.moving_at(now) || (front > 0. && self.moving(now)) {
+            window.request_animation_frame();
+        }
+        if front <= 0. {
             return root;
         }
 
-        let alpha = self.controls_alpha();
-        let fading = |pop: &Pop| pop.alpha() < 1. || pop.leaving.is_some();
-        if (alpha < 1. && alpha > 0.)
-            || self.skip.as_ref().is_some_and(|(_, pop)| fading(pop))
-            || self.next.as_ref().is_some_and(|card| fading(&card.pop))
-            || self.panel.as_ref().is_some_and(|panel| panel.opened.elapsed().as_secs_f32() < 0.18)
-        {
-            window.request_animation_frame();
-        }
+        let mut layer = div().absolute().top_0().left_0().size_full().opacity(front);
+        let alpha = self.controls.value_at(now);
         if alpha > 0. {
-            root = root.child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(self.controls(k)));
+            layer = layer.child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(self.controls(k, now)));
         }
-        // The pop-ups rise above the timeline while it shows.
-        let lift = 170. * alpha.max(0.);
-        if self.panel.is_none() {
-            root = root.children(self.skip_pill(k, lift)).children(self.next_card(k, lift));
-        }
-        root.children(self.tracks_panel(k))
+        // The pop-ups rise above the timeline while it shows, and make way
+        // for the tracks panel.
+        let lift = 170. * alpha;
+        let fade = 1. - self.panel_shown.value_at(now);
+        layer = layer.children(self.skip_pill(k, lift, fade, now)).children(self.next_card(k, lift, fade, now));
+        root.child(layer.children(self.tracks_panel(k, now)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_first_frame_shows_the_resume_point() {
+        // 10 minutes into a 40 minute episode, before mpv has said anything.
+        let (resume, progress) = (600., Some(0.25));
+        let length = length(0., resume, progress);
+        assert!((length - 2400.).abs() < 0.5, "{length}");
+        let now = Instant::now();
+        let timeline = Timeline::new(resume);
+        let (played, knob) = timeline.at(now);
+        assert_eq!((played, knob), (600., 600.));
+        assert!((played / length - 0.25).abs() < 1e-3, "not at 0, at a quarter");
+        assert!(!timeline.moving_at(now), "nothing glides in from 0");
+    }
+
+    #[test]
+    fn mpv_saying_where_it_started_moves_nothing() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(600.);
+        // mpv's first report: the same spot, and the real length.
+        timeline.update(600.2, None, start);
+        assert!(!timeline.moving_at(start));
+        assert!((timeline.at(start).0 - 600.2).abs() < 1e-3);
+        assert_eq!(length(1500., 600., Some(0.25)), 1500.);
+        // Nothing known: the bar sits at its start, not somewhere made up.
+        assert_eq!(length(0., 0., None), 0.);
+    }
+
+    #[test]
+    fn playing_on_follows_without_a_glide() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(300.);
+        for step in 1..=8 {
+            let now = start + ms(250 * step);
+            let at = 300. + 0.25 * step as f64;
+            timeline.update(at, None, now);
+            assert!((timeline.at(now).0 - at).abs() < 1e-3);
+            assert!(!timeline.moving_at(now));
+        }
+    }
+
+    #[test]
+    fn a_seek_glides_there() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(300.);
+        timeline.update(760., None, start);
+        assert_eq!(timeline.at(start).0, 300., "starts where it was");
+        assert!(timeline.moving_at(start));
+        let mut last = 300.;
+        for step in 1..=44 {
+            let now = start + ms(5 * step);
+            let (played, knob) = timeline.at(now);
+            assert!(played >= last - 1e-3 && played <= 760. + 1e-3, "{played} at {} ms", 5 * step);
+            assert!((played - knob).abs() < 1e-3, "the knob goes with the bar");
+            last = played;
+        }
+        let middle = timeline.at(start + motion::SLIDE / 2).0;
+        assert!(middle > 300. && middle < 760., "{middle}: between, not jumped");
+        let end = start + motion::SLIDE;
+        assert!((timeline.at(end).0 - 760.).abs() < 1e-3);
+        assert!(!timeline.moving_at(end));
+        // Back a chapter: glides back too.
+        timeline.update(185., None, end);
+        assert_eq!(timeline.at(end).0 as f32, 760.);
+        assert!(timeline.moving_at(end + ms(1)));
+    }
+
+    #[test]
+    fn a_second_seek_mid_glide_carries_on_from_where_the_bar_is() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(100.);
+        timeline.update(700., None, start);
+        let then = start + ms(60);
+        let there = timeline.at(then).0;
+        timeline.update(1000., None, then);
+        assert!((timeline.at(then).0 - there).abs() < 1e-3, "no jump back to the start");
+        assert!((timeline.at(then + motion::SLIDE).0 - 1000.).abs() < 1e-3);
+        // Playback reports arriving mid-glide retarget it smoothly too.
+        let mid = then + ms(50);
+        let there = timeline.at(mid).0;
+        timeline.update(1000.25, None, mid);
+        assert!((timeline.at(mid).0 - there).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_seek_after_playback_nudged_a_glide_still_glides_in_full() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(100.);
+        timeline.update(700., None, start);
+        // A playback report just before the glide lands.
+        let late = start + motion::SLIDE - ms(10);
+        timeline.update(700.25, None, late);
+        assert!(!timeline.moving_at(start + motion::SLIDE), "the glide lands on time");
+        let seek = start + ms(1000);
+        timeline.update(185., None, seek);
+        assert!(timeline.moving_at(seek + motion::SLIDE - ms(1)), "the next seek takes its full time");
+        assert!((timeline.at(seek + motion::SLIDE).0 - 185.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_knob_glides_with_a_scrub_and_back_when_it_is_cancelled() {
+        let start = Instant::now();
+        let mut timeline = Timeline::new(300.);
+        timeline.update(300., Some(330.), start);
+        assert!(timeline.moving_at(start));
+        let (played, knob) = timeline.at(start + ms(100));
+        assert_eq!(played, 300., "the played part stays put while scrubbing");
+        assert!(knob > 300. && knob < 330.);
+        let landed = start + motion::SLIDE;
+        assert!((timeline.at(landed).1 - 330.).abs() < 1e-3);
+        // B: back to where it plays.
+        timeline.update(300., None, landed);
+        let back = timeline.at(landed + ms(60)).1;
+        assert!(back > 300. && back < 330.);
+        assert!((timeline.at(landed + motion::SLIDE).1 - 300.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stale_report_right_after_a_seek_is_ignored() {
+        let at = Instant::now();
+        let seek = Some((760., at));
+        assert!(stale(seek, 312.4, at + ms(40)), "mpv still saying where it was");
+        assert!(!stale(seek, 760.1, at + ms(40)), "mpv there already");
+        assert!(!stale(seek, 312.4, at + SEEK_GRACE), "long after, it is believed");
+        assert!(!stale(None, 312.4, at));
+    }
 
     #[test]
     fn chapter_names() {
