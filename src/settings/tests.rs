@@ -264,6 +264,7 @@ fn a_wrong_password_asks_again() {
         worked: String::new(),
         refresh: 0,
         failed: Failed::AskAgain { ssid: "Upstairs".into(), hidden: false },
+        ticket: None,
     }));
     let Some(Popup::Text { purpose, error, .. }) = &page.popup else { panic!("no password box") };
     assert_eq!(purpose, &TextFor::Password { ssid: "Upstairs".into(), hidden: false });
@@ -398,12 +399,18 @@ fn picture_settles(page: &mut Settings, changes: usize) {
         std::thread::sleep(Duration::from_millis(5));
     }
     for _ in 0..changes {
+        // A trial waits for its own apply.
+        let ticket = match &page.popup {
+            Some(Popup::Trial { ticket, .. }) => *ticket,
+            _ => None,
+        };
         page.update(Update::Done(Done {
             key: Key::Screen,
             result: Ok(String::new()),
             worked: String::new(),
             refresh: 0,
             failed: Failed::Say,
+            ticket,
         }));
     }
     let display = page.state.display.clone().unwrap();
@@ -438,6 +445,16 @@ fn a_picture_change_goes_back_unless_kept() {
     }
     assert!(!page.tick());
     press(&mut page, &[Nav::Select]);
+    assert!(matches!(&page.popup, Some(Popup::Trial { applied: false, .. })));
+    // An earlier change finishing (a revert) does not start it either.
+    page.update(Update::Done(Done {
+        key: Key::Screen,
+        result: Ok(String::new()),
+        worked: String::new(),
+        refresh: 0,
+        failed: Failed::Say,
+        ticket: Some(u64::MAX),
+    }));
     assert!(matches!(&page.popup, Some(Popup::Trial { applied: false, .. })));
     // Once it is up, the countdown starts.
     picture_settles(&mut page, 1);

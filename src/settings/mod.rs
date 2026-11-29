@@ -64,6 +64,8 @@ pub const DIM_AFTER: Duration = Duration::from_secs(180);
 /// a page opened while an older page's revert is queued must wait for it.
 static PICTURE_PENDING: AtomicU32 = AtomicU32::new(0);
 static PICTURE_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Numbers each picture change as it is asked for.
+static PICTURE_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Numbers each page, so news for a closed one is told apart.
 static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -294,6 +296,9 @@ pub struct Done {
     refresh: u32,
     /// What to do if it did not work.
     failed: Failed,
+    /// For a picture change, its number (see `PICTURE_DONE`): a trial
+    /// starts only on its own apply finishing.
+    ticket: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,7 +412,7 @@ pub enum Popup {
     /// "Keep this picture?" after a picture change, going back by itself.
     /// `applied` once the new picture is up: until then there is nothing to
     /// keep and the countdown has not started.
-    Trial { before: display::Setup, output: String, until: Instant, at: usize, applied: bool },
+    Trial { before: display::Setup, output: String, until: Instant, at: usize, applied: bool, ticket: Option<u64> },
 }
 
 impl Popup {
@@ -513,8 +518,6 @@ impl Settings {
     }
 
     fn start(&self) {
-        // Profiles can change while no page is open.
-        network::forget_ssids();
         let send = self.send.clone();
         stats::start(self.alive.clone(), self.stats.clone(), move || send(Update::Stats));
         let (send, alive, refresh, shown) = (self.send.clone(), self.alive.clone(), self.refresh.clone(), self.shown.clone());
@@ -661,7 +664,8 @@ impl Settings {
         // The trial starts once the new picture is up.
         if done.key == Key::Screen
             && done.result.is_ok()
-            && let Some(Popup::Trial { until, applied: applied @ false, .. }) = &mut self.popup
+            && let Some(Popup::Trial { until, applied: applied @ false, ticket, .. }) = &mut self.popup
+            && *ticket == done.ticket
         {
             *applied = true;
             *until = Instant::now() + TRIAL_TIME;
@@ -1730,9 +1734,11 @@ impl Settings {
     /// Applies a picture setup and asks whether to keep it.
     fn try_picture(&mut self, output: String, before: display::Setup, next: display::Setup) {
         sound::play(Sound::Select);
-        self.popup = Some(Popup::Trial { before, output: output.clone(), until: Instant::now() + TRIAL_TIME, at: 0, applied: false });
+        let apply = output.clone();
+        let ticket =
+            self.start_change(Key::Screen, String::new(), String::new(), part::DISPLAY, Failed::EndTrial, move || display::apply(&apply, &next));
+        self.popup = Some(Popup::Trial { before, output, until: Instant::now() + TRIAL_TIME, at: 0, applied: false, ticket });
         self.popup_at = Instant::now();
-        self.spawn(Key::Screen, String::new(), String::new(), part::DISPLAY, Failed::EndTrial, move || display::apply(&output, &next));
     }
 
     fn revert_picture(&mut self, output: String, before: display::Setup, words: &str) {
@@ -1752,15 +1758,29 @@ impl Settings {
         failed: Failed,
         work: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) {
+        self.start_change(key, busy, worked, refresh, failed, work);
+    }
+
+    /// `spawn`, returning a picture change's number.
+    fn start_change(
+        &mut self,
+        key: Key,
+        busy: String,
+        worked: String,
+        refresh: u32,
+        failed: Failed,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Option<u64> {
         if !busy.is_empty() {
             self.busy.retain(|(other, _)| *other != key);
             self.busy.push((key.clone(), busy));
         }
         let job_key = key.clone();
         let picture = key == Key::Screen;
-        if picture {
+        let ticket = picture.then(|| {
             PICTURE_PENDING.fetch_add(1, Ordering::SeqCst);
-        }
+            PICTURE_ASKED.fetch_add(1, Ordering::SeqCst)
+        });
         let send = self.send.clone();
         let job = move || {
             let result = work();
@@ -1768,7 +1788,7 @@ impl Settings {
                 PICTURE_DONE.fetch_add(1, Ordering::SeqCst);
                 PICTURE_PENDING.fetch_sub(1, Ordering::SeqCst);
             }
-            send(Update::Done(Done { key, result, worked, refresh, failed }));
+            send(Update::Done(Done { key, result, worked, refresh, failed, ticket }));
         };
         // The picture's changes and the choices' writes go one after another
         // in the order asked: a revert must never overtake its apply, nor an
@@ -1778,6 +1798,7 @@ impl Settings {
         } else {
             let _ = std::thread::Builder::new().name("settings-change".into()).spawn(job);
         }
+        ticket
     }
 
     /// The graphs' samples, for drawing.
@@ -1853,6 +1874,8 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
     let mut last_round = Instant::now();
     // Checked before each read: a page closed halfway through starts no more.
     let live = || alive.load(Ordering::Relaxed);
+    // Each Wi-Fi profile's network name, read once while this page is open.
+    let mut ssids = std::collections::HashMap::new();
     while alive.load(Ordering::Relaxed) {
         let mut wanted = refresh.swap(0, Ordering::Relaxed);
         // Every few seconds, the section in front; the network and
@@ -1864,7 +1887,7 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
             wanted |= parts_for(section) & !(part::STORAGE | part::ABOUT);
         }
         if wanted & part::NETWORK != 0 && live() {
-            send(Update::Network(network::read(first && !run::dry())));
+            send(Update::Network(network::read(first && !run::dry(), &mut ssids)));
         }
         if wanted & part::AUDIO != 0 && live() {
             send(Update::Audio(audio::read()));

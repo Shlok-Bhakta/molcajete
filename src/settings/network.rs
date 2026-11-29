@@ -263,10 +263,10 @@ pub fn speed_words(speed: &str) -> String {
 
 /// Reads everything the section shows. `rescan` asks the Wi-Fi to look
 /// again first if its list is old (nmcli's "auto").
-pub fn read(rescan: bool) -> Result<Network, String> {
+pub fn read(rescan: bool, ssids: &mut HashMap<String, String>) -> Result<Network, String> {
     let devices = parse_devices(&run::read("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"])?);
     let mut profiles = parse_profiles(&run::read("nmcli", &["-t", "-f", "NAME,UUID,TYPE,DEVICE", "con", "show"]).unwrap_or_default());
-    fill_ssids(&mut profiles);
+    fill_ssids(&mut profiles, ssids);
     let (wifi_hardware, wifi_on) = parse_radio(&run::read("nmcli", &["-t", "radio"]).unwrap_or_default());
     let ethernet = devices.iter().find(|device| device.kind == "ethernet").cloned();
     let wifi_device = devices.iter().find(|device| device.kind == "wifi").cloned();
@@ -304,18 +304,9 @@ pub fn read(rescan: bool) -> Result<Network, String> {
     })
 }
 
-/// Each Wi-Fi profile's network name, asked once per profile and kept while
-/// the page is open.
-static KNOWN: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
-
-/// Forgets the kept network names: each Settings page reads them afresh.
-pub fn forget_ssids() {
-    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
-fn fill_ssids(profiles: &mut [Profile]) {
-    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = known.get_or_insert_with(HashMap::new);
+/// Each Wi-Fi profile's network name, asked once per profile and kept in
+/// `known` (the page's own, for as long as it is open).
+fn fill_ssids(profiles: &mut [Profile], known: &mut HashMap<String, String>) {
     for profile in profiles.iter_mut().filter(|profile| profile.kind == "802-11-wireless") {
         if !known.contains_key(&profile.uuid)
             && let Ok(out) = run::read("nmcli", &["-g", "802-11-wireless.ssid", "con", "show", "uuid", &profile.uuid])

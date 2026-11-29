@@ -258,10 +258,13 @@ impl Pairing {
             self.answered = questions;
             return Step::Send("yes".into());
         }
+        // Only whole lines: a read can end halfway through "Failed to pair:
+        // org.bluez.Error.AlreadyExists".
         let now = &out[self.from.min(out.len())..];
+        let now = &now[..now.rfind('\n').map_or(0, |end| end + 1)];
         let failed = || now.lines().map(str::trim).find(|line| line.contains("Failed")).map(str::to_string);
         match self.stage {
-            Stage::Agent if out.contains("Agent registered") => self.next_stage(Stage::Pair, out, "pair"),
+            Stage::Agent if now.contains("Agent registered") => self.next_stage(Stage::Pair, out, "pair"),
             Stage::Agent => Step::Wait,
             Stage::Pair if now.contains("Pairing successful") || now.contains("AlreadyExists") => {
                 self.next_stage(Stage::Trust, out, "trust")
@@ -269,7 +272,7 @@ impl Pairing {
             Stage::Trust if now.contains("trust succeeded") || now.contains("Failed to set trusted") => {
                 self.next_stage(Stage::Connect, out, "connect")
             }
-            Stage::Connect if now.contains("Connection successful") => Step::Done(Ok(String::new())),
+            Stage::Connect if now.contains("Connection successful") || now.contains("AlreadyConnected") => Step::Done(Ok(String::new())),
             Stage::Pair | Stage::Connect => failed().map_or(Step::Wait, |line| Step::Done(Err(line))),
             Stage::Trust => Step::Wait,
         }
@@ -465,6 +468,19 @@ mod tests {
         let (typed, last) = pair_through(&["Agent registered\n", "Attempting to pair with F4:6A:00:00:00:01\nFailed to pair: org.bluez.Error.AuthenticationFailed\n"]);
         assert_eq!(typed, vec!["pair F4:6A:00:00:00:01"]);
         assert_eq!(last, Step::Done(Err("Failed to pair: org.bluez.Error.AuthenticationFailed".into())));
+    }
+
+    #[test]
+    fn a_line_cut_in_half_is_not_read_yet() {
+        let (typed, last) = pair_through(&[
+            "Agent registered\n",
+            "Failed to pair: org.bluez.Err",
+            "or.AlreadyExists\n",
+            "Changing F4:6A:00:00:00:01 trust succeeded\n",
+            "Failed to connect: org.bluez.Error.AlreadyConnected\n",
+        ]);
+        assert_eq!(typed, vec!["pair F4:6A:00:00:00:01", "trust F4:6A:00:00:00:01", "connect F4:6A:00:00:00:01"]);
+        assert_eq!(last, Step::Done(Ok(String::new())));
     }
 
     #[test]
