@@ -43,7 +43,7 @@ fn apps() -> Vec<Item> {
         command: command.into(),
     };
     vec![
-        app("Steam", "Store, friends and settings", "steam -gamepadui"),
+        app("Steam", "Store, friends and settings", "steam steam://open/bigpicture"),
         app(
             "Jellyfin",
             "Shows and movies on this machine",
