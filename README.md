@@ -147,8 +147,5 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 ## Licence
 
 MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
-`assets/fonts/OFL.txt`. The interface sounds in `assets/sounds` come from
-Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) pack,
-which is public domain (CC0); see `assets/sounds/License.txt`.
-`scripts/sounds.sh` shows how they were converted. The background music is
+`assets/fonts/OFL.txt`. The interface sounds and the background music are
 generated in code.

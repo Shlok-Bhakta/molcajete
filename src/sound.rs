@@ -1,12 +1,16 @@
 //! Interface sounds and a soft background for the home screen.
 //!
-//! The interface sounds are short recordings from Kenney's "Interface Sounds"
-//! pack (CC0), built into the binary and decoded once when the sound thread
-//! starts, so playing one costs nothing but a copy. `scripts/sounds.sh` made
-//! the files in `assets/sounds` from the pack.
+//! The interface sounds are made here when the sound thread starts: soft
+//! "bubbles", each a sine that slides up into its note the way a water drop
+//! does, with a gentle start, a quick fade and a small room around it. They
+//! use the same D major pentatonic notes as the background, so the two
+//! always agree. Nothing in them is sharp: no noise, no hard start, and
+//! almost nothing above 3 kHz. Moves and key presses have a few slightly
+//! different tunings that take turns, so scrolling bubbles instead of
+//! ticking the same tick.
 //!
-//! The background is made here, sample by sample: a few slow notes from a
-//! pentatonic scale over a quiet low drone, chosen at random so it never
+//! The background is made here too, sample by sample: a few slow notes from
+//! the same scale over a quiet low drone, chosen at random so it never
 //! repeats. It is very quiet, fades in and out over about a second and a
 //! half, and stops costing anything once it has faded out.
 //!
@@ -14,7 +18,6 @@
 //! a message. `MOLCAJETE_MUTE` turns all of it off.
 
 use std::{
-    io::Cursor,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU8, Ordering},
@@ -23,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rodio::{Decoder, OutputStreamBuilder, Source, buffer::SamplesBuffer};
+use rodio::{OutputStreamBuilder, Source, buffer::SamplesBuffer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sound {
@@ -43,20 +46,21 @@ pub enum Sound {
     Notice,
     /// Something did not work.
     Error,
-    /// A move that went nowhere: the end of a row. The key click, quieter.
+    /// A move that went nowhere: the end of a row.
     Bump,
 }
 
-const SOUNDS: [(Sound, &[u8]); 9] = [
-    (Sound::Move, include_bytes!("../assets/sounds/move.ogg")),
-    (Sound::Shelf, include_bytes!("../assets/sounds/shelf.ogg")),
-    (Sound::Select, include_bytes!("../assets/sounds/select.ogg")),
-    (Sound::Back, include_bytes!("../assets/sounds/back.ogg")),
-    (Sound::Open, include_bytes!("../assets/sounds/open.ogg")),
-    (Sound::Close, include_bytes!("../assets/sounds/close.ogg")),
-    (Sound::Key, include_bytes!("../assets/sounds/key.ogg")),
-    (Sound::Notice, include_bytes!("../assets/sounds/notice.ogg")),
-    (Sound::Error, include_bytes!("../assets/sounds/error.ogg")),
+const ALL: [Sound; 10] = [
+    Sound::Move,
+    Sound::Shelf,
+    Sound::Select,
+    Sound::Back,
+    Sound::Open,
+    Sound::Close,
+    Sound::Key,
+    Sound::Notice,
+    Sound::Error,
+    Sound::Bump,
 ];
 
 enum Message {
@@ -67,7 +71,7 @@ enum Message {
 static PLAYER: OnceLock<Option<Sender<Message>>> = OnceLock::new();
 
 /// The least time between two plays of a sound that can come from a held
-/// button: repeats arrive every 70 ms, and a tick each time machine-guns.
+/// button: repeats arrive every 70 ms, and a sound each time machine-guns.
 /// Plays that come sooner are dropped.
 fn spacing(sound: Sound) -> Duration {
     match sound {
@@ -127,17 +131,20 @@ fn send(message: Message) {
                     Ok(stream) => stream,
                     Err(error) => return eprintln!("molcajete: no sound: {error}"),
                 };
-                let sounds: Vec<(Sound, Decoded)> =
-                    SOUNDS.iter().filter_map(|&(sound, bytes)| Some((sound, decode(bytes)?))).collect();
+                // Each sound's tunings, and which one plays next.
+                let mut sounds: Vec<(Sound, Vec<Vec<f32>>, usize)> = ALL
+                    .iter()
+                    .map(|&sound| (sound, (0..tunings(sound).len()).map(|tuning| render(sound, tuning)).collect(), 0))
+                    .collect();
                 let state = Arc::new(AtomicU8::new(STOPPED));
                 let rate = stream.config().sample_rate();
                 for message in receive {
                     match message {
                         Message::Play(sound) => {
-                            let (sound, gain) = if sound == Sound::Bump { (Sound::Key, BUMP_GAIN) } else { (sound, 1.) };
-                            if let Some((_, decoded)) = sounds.iter().find(|(name, _)| *name == sound) {
-                                let samples = decoded.samples.clone();
-                                stream.mixer().add(SamplesBuffer::new(decoded.channels, decoded.rate, samples).amplify(gain));
+                            if let Some((_, takes, next)) = sounds.iter_mut().find(|(name, ..)| *name == sound) {
+                                let samples = takes[*next].clone();
+                                *next = (*next + 1) % takes.len();
+                                stream.mixer().add(SamplesBuffer::new(1, RATE, samples));
                             }
                         }
                         Message::Ambient(true) => {
@@ -161,29 +168,182 @@ fn send(message: Message) {
     }
 }
 
-/// How loud the end-of-row bump is against the key click it reuses (-10 dB).
-const BUMP_GAIN: f32 = 0.32;
+/// Interface sounds are made at this rate; the mixer converts if the
+/// output runs at another.
+const RATE: u32 = 48_000;
 
-struct Decoded {
-    channels: u16,
-    rate: u32,
-    samples: Vec<f32>,
+// D major pentatonic, the background's scale.
+const D4: f32 = 293.66;
+const FS4: f32 = 369.99;
+const B4: f32 = 493.88;
+const D5: f32 = 587.33;
+const E5: f32 = 659.26;
+const FS5: f32 = 739.99;
+const A5: f32 = 880.0;
+const D6: f32 = 1174.66;
+
+/// One soft note inside a sound.
+#[derive(Clone, Copy)]
+struct Bubble {
+    /// Seconds after the sound starts.
+    at: f32,
+    /// The note it settles on, in Hz.
+    pitch: f32,
+    /// It starts at this share of `pitch` and slides there: below 1 rises
+    /// like a bubble, above 1 falls.
+    from: f32,
+    /// Seconds for most of the slide.
+    slide: f32,
+    /// Seconds to fall to about a third of its loudest.
+    decay: f32,
+    level: f32,
 }
 
-fn decode(bytes: &'static [u8]) -> Option<Decoded> {
-    let decoder = Decoder::new(Cursor::new(bytes)).map_err(|error| eprintln!("molcajete: bad sound: {error}")).ok()?;
-    let (channels, rate) = (decoder.channels(), decoder.sample_rate());
-    let mut samples: Vec<f32> = decoder.collect();
-    // Lossy coding leaves the first and last samples a little off zero,
-    // enough to click. A millisecond fade at each end removes that.
-    let fade = (rate as usize / 1000 * channels as usize).min(samples.len() / 2);
-    let length = samples.len();
-    for i in 0..fade {
-        let scale = i as f32 / fade as f32;
-        samples[i] *= scale;
-        samples[length - 1 - i] *= scale;
+const fn bubble(at: f32, pitch: f32, decay: f32, level: f32) -> Bubble {
+    Bubble { at, pitch, from: 0.75, slide: 0.014, decay, level }
+}
+
+/// What each sound is made of: its notes, how much room it gets, and how
+/// loud its loudest 50 ms should be, in dBFS.
+fn recipe(sound: Sound) -> (Vec<Bubble>, f32, f32) {
+    match sound {
+        // A single small drop.
+        Sound::Move => (vec![bubble(0.0, A5, 0.034, 1.0)], 0.10, -27.0),
+        Sound::Key => (vec![Bubble { slide: 0.01, ..bubble(0.0, D6, 0.022, 1.0) }], 0.06, -30.0),
+        // A lower, rounder drop.
+        Sound::Shelf => (vec![bubble(0.0, D5, 0.05, 1.0)], 0.12, -25.0),
+        // A soft low nudge that does not rise: nothing happened.
+        Sound::Bump => (vec![Bubble { from: 1.06, slide: 0.02, ..bubble(0.0, D4, 0.04, 1.0) }], 0.08, -32.0),
+        // Two drops going up.
+        Sound::Select => (vec![bubble(0.0, A5, 0.05, 0.75), bubble(0.055, D6, 0.11, 1.0)], 0.22, -21.0),
+        // Two drops going down.
+        Sound::Back => (vec![bubble(0.0, A5, 0.045, 0.8), bubble(0.055, E5, 0.09, 1.0)], 0.18, -23.0),
+        Sound::Open => (
+            vec![bubble(0.0, D5, 0.045, 0.7), bubble(0.04, FS5, 0.045, 0.85), bubble(0.08, A5, 0.1, 1.0)],
+            0.22,
+            -22.0,
+        ),
+        Sound::Close => (
+            vec![bubble(0.0, A5, 0.045, 0.7), bubble(0.04, FS5, 0.045, 0.85), bubble(0.08, D5, 0.1, 1.0)],
+            0.22,
+            -23.0,
+        ),
+        // A slow little rising chime.
+        Sound::Notice => (
+            vec![bubble(0.0, FS5, 0.14, 0.8), bubble(0.09, A5, 0.14, 0.85), bubble(0.18, D6, 0.3, 1.0)],
+            0.3,
+            -20.0,
+        ),
+        // Two low notes going down, without a rise: a soft "uh-oh".
+        Sound::Error => (
+            vec![
+                Bubble { from: 1.0, ..bubble(0.0, B4, 0.07, 0.9) },
+                Bubble { from: 1.0, ..bubble(0.12, FS4, 0.12, 1.0) },
+            ],
+            0.15,
+            -22.0,
+        ),
     }
-    Some(Decoded { channels, rate, samples })
+}
+
+/// Small detunings, in cents, that take turns for the sounds a held button
+/// repeats: real drops are never quite the same.
+fn tunings(sound: Sound) -> &'static [f32] {
+    match sound {
+        Sound::Move | Sound::Key | Sound::Shelf => &[0.0, 35.0, -25.0, 15.0],
+        _ => &[0.0],
+    }
+}
+
+/// How long the start of each note takes to reach full strength. Anything
+/// much shorter starts with a click.
+const ATTACK: f32 = 0.006;
+
+/// Renders one tuning of a sound, mono at `RATE`.
+fn render(sound: Sound, tuning: usize) -> Vec<f32> {
+    let (bubbles, wet, loudness) = recipe(sound);
+    let detune = 2f32.powf(tunings(sound)[tuning] / 1200.0);
+    let rate = RATE as f32;
+    // Each note runs until it is far below hearing (seven decays is -60 dB),
+    // and the room needs a little longer to die away.
+    let length = bubbles.iter().map(|b| b.at + ATTACK + 7.0 * b.decay).fold(0.0, f32::max) + 0.45;
+    let mut dry = vec![0f32; (length * rate) as usize];
+    for b in &bubbles {
+        let start = (b.at * rate) as usize;
+        let mut phase = 0f32;
+        let count = ((ATTACK + 7.0 * b.decay) * rate) as usize;
+        for (i, out) in dry[start..].iter_mut().take(count).enumerate() {
+            let t = i as f32 / rate;
+            let pitch = b.pitch * detune * (1.0 - (1.0 - b.from) * (-t / b.slide).exp());
+            phase = (phase + std::f32::consts::TAU * pitch / rate) % std::f32::consts::TAU;
+            // A raised-cosine start, then an even fade.
+            let rise = if t < ATTACK { 0.5 - 0.5 * (std::f32::consts::PI * t / ATTACK).cos() } else { 1.0 };
+            let envelope = rise * (-t / b.decay).exp();
+            // The octave above, faint and gone sooner, gives the drop a
+            // little body without any edge.
+            let tone = phase.sin() + 0.12 * (2.0 * phase).sin() * (-t / (0.5 * b.decay)).exp();
+            *out += tone * envelope * b.level;
+        }
+    }
+    let mut samples = room(&dry, wet);
+    // Bring it to its loudness, never letting the peak above -12 dBFS.
+    let gain = (10f32.powf(loudness / 20.0) / loudest_rms(&samples, RATE)).min(0.25 / peak(&samples));
+    samples.iter_mut().for_each(|sample| *sample *= gain);
+    // Drop the silent end, then fade the last 20 ms so it ends at zero.
+    let end = samples.iter().rposition(|sample| sample.abs() > 1e-4).map_or(0, |at| at + 1);
+    samples.truncate(end);
+    let fade = (RATE as usize / 50).min(samples.len());
+    let length = samples.len();
+    for (i, sample) in samples[length - fade..].iter_mut().enumerate() {
+        *sample *= 1.0 - (i + 1) as f32 / fade as f32;
+    }
+    samples
+}
+
+/// A small, soft room: four damped echoes 30 to 44 ms apart, smeared by two
+/// all-pass filters (Schroeder's design). Each echo loses some of its highs,
+/// so the tail is darker than the note. `wet` is how much of it is mixed in.
+fn room(dry: &[f32], wet: f32) -> Vec<f32> {
+    const ECHOES: [usize; 4] = [1426, 1781, 1973, 2098];
+    const SMEARS: [usize; 2] = [240, 82];
+    let mut tail = vec![0f32; dry.len()];
+    for delay in ECHOES {
+        let (mut line, mut at, mut low) = (vec![0f32; delay], 0, 0f32);
+        for (out, &x) in tail.iter_mut().zip(dry) {
+            let echo = line[at];
+            low += (echo - low) * 0.4;
+            line[at] = x + low * 0.6;
+            at = (at + 1) % delay;
+            *out += echo / ECHOES.len() as f32;
+        }
+    }
+    for delay in SMEARS {
+        let (mut line, mut at) = (vec![0f32; delay], 0);
+        for sample in &mut tail {
+            let held = line[at];
+            line[at] = *sample + held * 0.6;
+            *sample = held - *sample * 0.6;
+            at = (at + 1) % delay;
+        }
+    }
+    dry.iter().zip(tail).map(|(dry, tail)| dry + tail * wet).collect()
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()))
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+/// The loudest 50 ms stretch, which is what an ear notices in a short sound.
+fn loudest_rms(samples: &[f32], rate: u32) -> f32 {
+    let window = (rate / 20) as usize;
+    if samples.len() <= window {
+        return rms(samples);
+    }
+    samples.windows(window).step_by(window / 4).map(rms).fold(0., f32::max)
 }
 
 fn seed() -> u64 {
@@ -215,7 +375,6 @@ const BLOCK: u32 = 64;
 
 /// D major pentatonic from A3 to A5, in semitones from D4.
 const SCALE: [i32; 11] = [-5, -3, 0, 2, 4, 7, 9, 12, 14, 16, 19];
-const D4: f32 = 293.66;
 
 /// A sine made by turning a point around a circle: a few multiplications a
 /// sample instead of a call to `sin`.
@@ -496,23 +655,6 @@ mod tests {
         20.0 * value.max(1e-9).log10()
     }
 
-    fn peak(samples: &[f32]) -> f32 {
-        samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()))
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
-    }
-
-    /// The loudest 50 ms stretch, which is what an ear notices in a short sound.
-    fn loudest_rms(samples: &[f32], rate: u32) -> f32 {
-        let window = (rate / 20) as usize;
-        if samples.len() <= window {
-            return rms(samples);
-        }
-        samples.windows(window).step_by(window / 4).map(rms).fold(0., f32::max)
-    }
-
     fn write_wav(name: &str, rate: u32, samples: &[f32]) {
         let Some(dir) = std::env::var_os("MOLCAJETE_SOUND_OUT") else {
             return;
@@ -536,25 +678,54 @@ mod tests {
         std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wav")), wav).unwrap();
     }
 
+    /// Energy above about 3 kHz, as a share of all of it. Sharp sounds
+    /// (clicks, glass, noise) put a lot up there; soft ones almost none.
+    /// Two Butterworth high-pass stages in a row (RBJ's biquad), so the
+    /// notes themselves, an octave or more below, barely count.
+    fn bright_share(samples: &[f32]) -> f32 {
+        let w = std::f32::consts::TAU * 3000.0 / RATE as f32;
+        let alpha = w.sin() / std::f32::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b = [(1.0 + w.cos()) / 2.0 / a0, -(1.0 + w.cos()) / a0, (1.0 + w.cos()) / 2.0 / a0];
+        let a = [-2.0 * w.cos() / a0, (1.0 - alpha) / a0];
+        let mut high = samples.to_vec();
+        for _ in 0..2 {
+            let (mut x1, mut x2, mut y1, mut y2) = (0f32, 0f32, 0f32, 0f32);
+            for sample in &mut high {
+                let x = *sample;
+                let y = b[0] * x + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, y);
+                *sample = y;
+            }
+        }
+        (rms(&high) / rms(samples)).powi(2)
+    }
+
     #[test]
-    fn interface_sounds_are_quiet_and_clean() {
-        for (sound, bytes) in SOUNDS {
-            let decoded = decode(bytes).expect("decodes");
-            let samples = &decoded.samples;
-            assert_eq!((decoded.channels, decoded.rate), (1, 48_000), "{sound:?}");
-            let (first, last) = (samples[0].abs(), samples[samples.len() - 1].abs());
-            println!(
-                "{sound:?}: {} ms, peak {:.1} dBFS, rms {:.1} dBFS, loudest 50 ms {:.1} dBFS, ends {:.1} / {:.1} dBFS",
-                samples.len() * 1000 / 48_000,
-                db(peak(samples)),
-                db(rms(samples)),
-                db(loudest_rms(samples, decoded.rate)),
-                db(first),
-                db(last),
-            );
-            assert!(db(peak(samples)) < -6.0, "{sound:?} peaks too high");
-            assert!(first < 0.01 && last < 0.01, "{sound:?} would click");
-            write_wav(&format!("{sound:?}").to_lowercase(), decoded.rate, samples);
+    fn interface_sounds_are_soft_quiet_and_clean() {
+        for sound in ALL {
+            for tuning in 0..tunings(sound).len() {
+                let samples = render(sound, tuning);
+                let (first, last) = (samples[0].abs(), samples[samples.len() - 1].abs());
+                // Largest jump between two samples against the peak: a
+                // click shows as a jump near the peak itself.
+                let jump = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0., f32::max);
+                if tuning == 0 {
+                    println!(
+                        "{sound:?}: {} ms, peak {:.1} dBFS, loudest 50 ms {:.1} dBFS, above 3 kHz {:.2}%, largest step {:.1} dB under peak",
+                        samples.len() * 1000 / RATE as usize,
+                        db(peak(&samples)),
+                        db(loudest_rms(&samples, RATE)),
+                        100.0 * bright_share(&samples),
+                        db(peak(&samples)) - db(jump),
+                    );
+                    write_wav(&format!("{sound:?}").to_lowercase(), RATE, &samples);
+                }
+                assert!(db(peak(&samples)) <= -12.0, "{sound:?} peaks too high");
+                assert!(first < 1e-3 && last < 1e-3, "{sound:?} would click");
+                assert!(bright_share(&samples) < 0.02, "{sound:?} is sharp");
+                assert!(jump < 0.25 * peak(&samples), "{sound:?} jumps");
+            }
         }
     }
 
