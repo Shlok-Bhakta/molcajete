@@ -207,6 +207,44 @@ fn steam_command(url: &str) -> String {
     )
 }
 
+/// A shell command that starts a Steam game, or opens its page in Big Picture
+/// when it needs an update first.
+///
+/// Steam will not start a game that needs an update from a link: it says
+/// "Update required" and stops. The game's page shows the update's progress
+/// and a button that starts it, then Play. Whether an update is needed is
+/// read when the tile is pressed, since one can finish while the home screen
+/// is up.
+fn game_command(id: &str) -> String {
+    game_command_with(id, manifest(id).as_deref())
+}
+
+fn game_command_with(id: &str, manifest: Option<&Path>) -> String {
+    let ready = match manifest {
+        // StateFlags 4 is "fully installed" and nothing else.
+        Some(path) => format!(
+            "grep -q '\"StateFlags\"[[:space:]]*\"4\"' '{}'",
+            path.to_string_lossy().replace('\'', r"'\''")
+        ),
+        None => "true".into(),
+    };
+    format!(
+        "if {ready}; then url=steam://rungameid/{id}; else url=steam://nav/games/details/{id}; fi; {}",
+        steam_command("$url")
+    )
+}
+
+/// Steam's install record for game `id`, from whichever library folder has it.
+fn manifest(id: &str) -> Option<PathBuf> {
+    let root = steam::root()?;
+    let folders = steam::Vdf::parse(&fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default());
+    let listed = folders.block("libraryfolders").into_iter().flat_map(|list| list.blocks()).filter_map(|(_, folder)| folder.text("path"));
+    std::iter::once(root.clone())
+        .chain(listed.map(PathBuf::from))
+        .map(|folder| folder.join(format!("steamapps/appmanifest_{id}.acf")))
+        .find(|path| path.exists())
+}
+
 /// A tile for a Steam game, started through Steam. Its pictures are
 /// Steam's own (see `game_tile`), and the big hero picture goes behind the
 /// screen.
@@ -222,7 +260,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
                 .and_then(|path| tile_picture(&path))
         }),
         hero: steam::art(id, "library_hero.jpg"),
-        command: steam_command(&format!("steam://rungameid/{id}")),
+        command: game_command(id),
         window: Some(Match::app(&format!("steam_app_{id}"))),
         is_running_game: false,
         brand: None,
@@ -433,6 +471,65 @@ fn icon_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs a launch command with `steam`, `pgrep` and `wlrctl` replaced by
+    /// stubs, and returns what `steam` was asked to do.
+    fn run_launch(command: &str, steam_running: bool, big_picture_open: bool) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "molcajete-launch-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("steam.log");
+        let stub = |name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Big Picture's window shows up once Steam has been asked for it.
+        stub("steam", &format!("echo \"$*\" >> '{0}'; [ \"$1\" = steam://open/bigpicture ] && touch '{0}.bp'; true", log.display()));
+        stub("pgrep", if steam_running { "exit 0" } else { "exit 1" });
+        stub("wlrctl", &format!("[ -e '{}.bp' ]", log.display()));
+        if big_picture_open {
+            fs::write(dir.join("steam.log.bp"), "").unwrap();
+        }
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        std::process::Command::new("sh").arg("-c").arg(command).env("PATH", path).status().unwrap();
+        let said = fs::read_to_string(&log).unwrap_or_default().lines().map(String::from).collect();
+        fs::remove_dir_all(&dir).unwrap();
+        said
+    }
+
+    #[test]
+    fn stopped_steam_starts_in_big_picture_with_the_game() {
+        let said = run_launch(&game_command_with("504230", None), false, false);
+        assert_eq!(said, ["-gamepadui steam://rungameid/504230"]);
+    }
+
+    #[test]
+    fn steam_in_desktop_mode_switches_to_big_picture_first() {
+        let said = run_launch(&game_command_with("504230", None), true, false);
+        assert_eq!(said, ["steam://open/bigpicture", "steam://rungameid/504230"]);
+        let said = run_launch(&game_command_with("504230", None), true, true);
+        assert_eq!(said, ["steam://rungameid/504230"]);
+    }
+
+    #[test]
+    fn a_game_that_needs_an_update_opens_its_page() {
+        let dir = std::env::temp_dir().join(format!("molcajete-manifest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("appmanifest_287980.acf");
+        fs::write(&manifest, "\"AppState\"\n{\n\t\"appid\"\t\t\"287980\"\n\t\"StateFlags\"\t\t\"6\"\n}\n").unwrap();
+        let said = run_launch(&game_command_with("287980", Some(&manifest)), true, true);
+        assert_eq!(said, ["steam://nav/games/details/287980"]);
+        fs::write(&manifest, "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n}\n").unwrap();
+        let said = run_launch(&game_command_with("287980", Some(&manifest)), true, true);
+        assert_eq!(said, ["steam://rungameid/287980"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn write_atomic_leaves_whole_files_only() {
