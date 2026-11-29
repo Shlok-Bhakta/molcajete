@@ -304,10 +304,16 @@ pub fn read(rescan: bool) -> Result<Network, String> {
     })
 }
 
-/// Each Wi-Fi profile's network name, asked once per profile and kept: a
-/// profile's network does not change under it.
+/// Each Wi-Fi profile's network name, asked once per profile and kept while
+/// the page is open.
+static KNOWN: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// Forgets the kept network names: each Settings page reads them afresh.
+pub fn forget_ssids() {
+    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 fn fill_ssids(profiles: &mut [Profile]) {
-    static KNOWN: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
     for profile in profiles.iter_mut().filter(|profile| profile.kind == "802-11-wireless") {

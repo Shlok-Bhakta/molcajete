@@ -377,10 +377,11 @@ impl Settings {
                         OVERLAY,
                     ))
             }
-            Popup::Trial { until, at, .. } => {
+            Popup::Trial { until, at, applied, .. } => {
                 let left = until.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;
+                let words = if *applied { format!("It goes back by itself in {left} seconds.") } else { "Changing the picture…".into() };
                 card.child(title("Keep this picture?".into()))
-                    .child(line(format!("It goes back by itself in {left} seconds."), SUBTEXT))
+                    .child(line(words, SUBTEXT))
                     .child(
                         div()
                             .mt(u(18.))

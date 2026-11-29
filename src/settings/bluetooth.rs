@@ -207,14 +207,131 @@ pub fn outcome(out: &str, worked: &str, otherwise: &str) -> Result<String, Strin
     Err(failed.unwrap_or(otherwise).to_string())
 }
 
+/// Where a pairing is, as one bluetoothctl works through it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// Waiting for its agent to be registered.
+    Agent,
+    Pair,
+    Trust,
+    Connect,
+}
+
+/// What to do next in a pairing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Wait,
+    Send(String),
+    Done(Result<String, String>),
+}
+
+/// Pairing, trusting and connecting a device in one interactive
+/// bluetoothctl, so its agent stays registered throughout: a Bluetooth LE
+/// controller can ask for a confirmation even when it needs no PIN, and
+/// with no agent that fails. Fed everything bluetoothctl has printed so
+/// far, it says what to type next.
+pub struct Pairing {
+    address: String,
+    stage: Stage,
+    /// Where the current stage's output starts.
+    from: usize,
+    /// How many yes/no questions have been answered.
+    answered: usize,
+}
+
+impl Pairing {
+    pub fn new(address: &str) -> Pairing {
+        Pairing { address: address.to_string(), stage: Stage::Agent, from: 0, answered: 0 }
+    }
+
+    fn next_stage(&mut self, stage: Stage, out: &str, command: &str) -> Step {
+        self.stage = stage;
+        self.from = out.len();
+        Step::Send(format!("{command} {}", self.address))
+    }
+
+    pub fn step(&mut self, out: &str) -> Step {
+        // Any question from the agent (pairing, a passkey to confirm, a
+        // service to allow) is answered yes: the user picked this device.
+        let questions = out.matches("(yes/no)").count();
+        if questions > self.answered {
+            self.answered = questions;
+            return Step::Send("yes".into());
+        }
+        let now = &out[self.from.min(out.len())..];
+        let failed = || now.lines().map(str::trim).find(|line| line.contains("Failed")).map(str::to_string);
+        match self.stage {
+            Stage::Agent if out.contains("Agent registered") => self.next_stage(Stage::Pair, out, "pair"),
+            Stage::Agent => Step::Wait,
+            Stage::Pair if now.contains("Pairing successful") || now.contains("AlreadyExists") => {
+                self.next_stage(Stage::Trust, out, "trust")
+            }
+            Stage::Trust if now.contains("trust succeeded") || now.contains("Failed to set trusted") => {
+                self.next_stage(Stage::Connect, out, "connect")
+            }
+            Stage::Connect if now.contains("Connection successful") => Step::Done(Ok(String::new())),
+            Stage::Pair | Stage::Connect => failed().map_or(Step::Wait, |line| Step::Done(Err(line))),
+            Stage::Trust => Step::Wait,
+        }
+    }
+}
+
 /// Pairs with a device found nearby, then trusts and connects it.
 pub fn pair(address: &str) -> Result<String, String> {
-    let paired = run::change_all("bluetoothctl", &["--timeout", "30", "pair", address])?;
-    if !run::dry() {
-        outcome(&paired, "Pairing successful", "Pairing did not finish. Is it in pairing mode?")?;
+    if run::dry() {
+        eprintln!("molcajete: settings would pair with {address}");
+        return Ok(String::new());
     }
-    let _ = run::change("bluetoothctl", &["trust", address], None);
-    connect(address)
+    use std::io::{Read, Write};
+    let mut child = Command::new("bluetoothctl")
+        .args(["--agent", "NoInputNoOutput"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("bluetoothctl: {error}"))?;
+    let mut stdin = child.stdin.take().ok_or("bluetoothctl: no input")?;
+    let mut stdout = child.stdout.take().ok_or("bluetoothctl: no output")?;
+    // Its questions end without a newline, so it is read in pieces.
+    let printed = std::sync::Arc::new(Mutex::new(String::new()));
+    let reader = printed.clone();
+    let _ = std::thread::Builder::new().name("bluetooth-pair".into()).spawn(move || {
+        let mut buffer = [0u8; 1024];
+        while let Ok(read) = stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    });
+    let mut pairing = Pairing::new(address);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let result = loop {
+        let out = run::strip_ansi(&printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        match pairing.step(&out) {
+            Step::Send(line) => {
+                if writeln!(stdin, "{line}").is_err() {
+                    break Err("bluetoothctl stopped".to_string());
+                }
+            }
+            Step::Done(result) => break result,
+            Step::Wait if std::time::Instant::now() >= deadline => {
+                break Err(match pairing.stage {
+                    Stage::Agent | Stage::Pair => "Pairing did not finish. Is it in pairing mode?",
+                    _ => "It did not connect. Is it on and nearby?",
+                }
+                .to_string());
+            }
+            Step::Wait => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    };
+    let _ = writeln!(stdin, "quit");
+    drop(stdin);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 pub fn connect(address: &str) -> Result<String, String> {
@@ -310,6 +427,54 @@ mod tests {
         // The timeout ran out (exit 0, nothing said).
         assert_eq!(outcome("Attempting to pair with F4:6A:00:00:00:01\n", "Pairing successful", "Not paired"), Err("Not paired".into()));
         assert!(outcome("Failed to pair: org.bluez.Error.AlreadyExists\n", "Pairing successful", "x").is_ok());
+    }
+
+    /// Runs a pairing over a made-up transcript: each entry is what
+    /// bluetoothctl prints after the line before was typed.
+    fn pair_through(answers: &[&str]) -> (Vec<String>, Step) {
+        let mut pairing = Pairing::new("F4:6A:00:00:00:01");
+        let mut out = String::new();
+        let mut typed = Vec::new();
+        for answer in answers {
+            out.push_str(answer);
+            match pairing.step(&out) {
+                Step::Send(line) => typed.push(line),
+                Step::Wait => {}
+                done => return (typed, done),
+            }
+        }
+        let last = pairing.step(&out);
+        (typed, last)
+    }
+
+    #[test]
+    fn pairs_trusts_and_connects_answering_its_question() {
+        let (typed, last) = pair_through(&[
+            "Agent registered\n[bluetooth]# ",
+            "Attempting to pair with F4:6A:00:00:00:01\n[agent] Accept pairing (yes/no): ",
+            "[CHG] Device F4:6A:00:00:00:01 Paired: yes\nPairing successful\n",
+            "[CHG] Device F4:6A:00:00:00:01 Trusted: yes\nChanging F4:6A:00:00:00:01 trust succeeded\n",
+            "Attempting to connect to F4:6A:00:00:00:01\nConnection successful\n",
+        ]);
+        assert_eq!(typed, vec!["pair F4:6A:00:00:00:01", "yes", "trust F4:6A:00:00:00:01", "connect F4:6A:00:00:00:01"]);
+        assert_eq!(last, Step::Done(Ok(String::new())));
+    }
+
+    #[test]
+    fn a_failed_pairing_says_why() {
+        let (typed, last) = pair_through(&["Agent registered\n", "Attempting to pair with F4:6A:00:00:00:01\nFailed to pair: org.bluez.Error.AuthenticationFailed\n"]);
+        assert_eq!(typed, vec!["pair F4:6A:00:00:00:01"]);
+        assert_eq!(last, Step::Done(Err("Failed to pair: org.bluez.Error.AuthenticationFailed".into())));
+    }
+
+    #[test]
+    fn nothing_is_typed_before_the_agent_is_registered() {
+        let mut pairing = Pairing::new("F4:6A:00:00:00:01");
+        assert_eq!(pairing.step("[bluetooth]# "), Step::Wait);
+        // An earlier "Failed" line does not end a later stage.
+        let out = "Agent registered\nFailed to register something old\n";
+        assert_eq!(pairing.step(out), Step::Send("pair F4:6A:00:00:00:01".into()));
+        assert_eq!(pairing.step(out), Step::Wait);
     }
 
     #[test]

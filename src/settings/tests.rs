@@ -389,9 +389,15 @@ fn power_actions_ask_first() {
     assert!(page.note.is_some());
 }
 
-/// The picture's changes finish (each one says so), then it is read again.
-fn picture_settles(page: &mut Settings) {
-    while page.picture_changes > 0 {
+/// Waits for the picture changes asked for so far to finish (they only
+/// pretend, on the ordered worker), tells the page each one worked, then
+/// gives it the picture as read afterwards.
+fn picture_settles(page: &mut Settings, changes: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while PICTURE_PENDING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..changes {
         page.update(Update::Done(Done {
             key: Key::Screen,
             result: Ok(String::new()),
@@ -401,7 +407,7 @@ fn picture_settles(page: &mut Settings) {
         }));
     }
     let display = page.state.display.clone().unwrap();
-    page.update(Update::Display(display));
+    page.update(Update::Display(Some(PICTURE_DONE.load(Ordering::SeqCst)), display));
 }
 
 #[test]
@@ -413,6 +419,7 @@ fn a_picture_change_goes_back_unless_kept() {
                      {"width":1920,"height":1080,"refresh":60.0}]}]"#,
     )
     .map(|outputs| outputs.into_iter().next()));
+    picture_settles(&mut page, 0);
     go_to(&mut page, Section::Picture);
     press(&mut page, &[Nav::Right, Nav::Down, Nav::Select]);
     let Some(Popup::List { options, at, .. }) = &page.popup else { panic!("no list") };
@@ -423,31 +430,41 @@ fn a_picture_change_goes_back_unless_kept() {
     assert!(page.popup.is_none());
     // 1080p is tried.
     press(&mut page, &[Nav::Select, Nav::Down, Nav::Select]);
-    let Some(Popup::Trial { before, .. }) = page.popup.clone() else { panic!("no trial") };
+    let Some(Popup::Trial { before, applied: false, .. }) = page.popup.clone() else { panic!("no trial") };
     assert_eq!(before.mode.width, 3840);
-    // The countdown starts again once the new picture is up.
+    // Until the new picture is up, there is nothing to keep, and no countdown.
     if let Some(Popup::Trial { until, .. }) = &mut page.popup {
         *until = Instant::now();
     }
-    picture_settles(&mut page);
-    assert!(matches!(&page.popup, Some(Popup::Trial { until, .. }) if *until > Instant::now() + Duration::from_secs(10)));
+    assert!(!page.tick());
+    press(&mut page, &[Nav::Select]);
+    assert!(matches!(&page.popup, Some(Popup::Trial { applied: false, .. })));
+    // Once it is up, the countdown starts.
+    picture_settles(&mut page, 1);
+    assert!(matches!(&page.popup, Some(Popup::Trial { applied: true, until, .. }) if *until > Instant::now() + Duration::from_secs(10)));
     // Nobody answers: it goes back by itself.
     if let Some(Popup::Trial { until, .. }) = &mut page.popup {
         *until = Instant::now();
     }
     assert!(page.tick());
     assert!(page.popup.is_none());
-    // Until the going back has finished and the picture has been read, no
-    // new change starts: it would not know what to go back to.
+    // Until the going back has finished and the picture has been read
+    // after it, no new change starts: it would not know what to go back to.
+    // A read from while it was running does not count.
+    page.update(Update::Display(None, page.state.display.clone().unwrap()));
     press(&mut page, &[Nav::Select]);
     assert!(page.popup.is_none());
     assert!(page.note.as_ref().is_some_and(|(text, ..)| text.contains("still changing")));
-    picture_settles(&mut page);
+    picture_settles(&mut page, 1);
     // B on the trial goes back too; A on "Keep it" keeps it.
-    press(&mut page, &[Nav::Select, Nav::Down, Nav::Select, Nav::Back]);
+    press(&mut page, &[Nav::Select, Nav::Down, Nav::Select]);
+    picture_settles(&mut page, 1);
+    press(&mut page, &[Nav::Back]);
     assert!(page.popup.is_none());
-    picture_settles(&mut page);
-    press(&mut page, &[Nav::Select, Nav::Down, Nav::Select, Nav::Select]);
+    picture_settles(&mut page, 1);
+    press(&mut page, &[Nav::Select, Nav::Down, Nav::Select]);
+    picture_settles(&mut page, 1);
+    press(&mut page, &[Nav::Select]);
     assert!(page.popup.is_none());
     assert!(page.note.as_ref().is_some_and(|(text, ..)| text.starts_with("Kept")));
 }

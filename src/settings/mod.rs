@@ -60,6 +60,11 @@ const NOTE_TIME: Duration = Duration::from_secs(4);
 const TRIAL_TIME: Duration = Duration::from_secs(15);
 /// The page dims after this long with no input, to rest the panel.
 pub const DIM_AFTER: Duration = Duration::from_secs(180);
+/// Picture changes queued or running, and finished so far, for every page:
+/// a page opened while an older page's revert is queued must wait for it.
+static PICTURE_PENDING: AtomicU32 = AtomicU32::new(0);
+static PICTURE_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Numbers each page, so news for a closed one is told apart.
 static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -267,7 +272,9 @@ pub enum Update {
     Network(Result<network::Network, String>),
     Bluetooth(Result<bluetooth::Bluetooth, String>),
     Audio(Result<audio::Audio, String>),
-    Display(Result<Option<display::Output>, String>),
+    /// The picture, and how many picture changes had finished when it was
+    /// read, or `None` if one was running then (so it may be from before).
+    Display(Option<u64>, Result<Option<display::Output>, String>),
     Power(power::Power),
     Storage(system::Storage),
     About(system::About),
@@ -398,7 +405,9 @@ pub enum Popup {
     List { title: String, options: Vec<String>, at: usize, current: usize, pick: PickFor },
     Text { purpose: TextFor, text: String, show: bool, focus: TextFocus, error: Option<String> },
     /// "Keep this picture?" after a picture change, going back by itself.
-    Trial { before: display::Setup, output: String, until: Instant, at: usize },
+    /// `applied` once the new picture is up: until then there is nothing to
+    /// keep and the countdown has not started.
+    Trial { before: display::Setup, output: String, until: Instant, at: usize, applied: bool },
 }
 
 impl Popup {
@@ -447,11 +456,9 @@ pub struct Settings {
     stats: Arc<Mutex<stats::History>>,
     /// For screenshots: the row to focus once the section has been read.
     preview_row: Option<usize>,
-    /// Picture changes still running, and whether the picture has been read
-    /// since the last one finished: a new change needs to know what to go
-    /// back to.
-    picture_changes: u32,
-    picture_read: bool,
+    /// How many picture changes had finished when the picture shown was
+    /// read, if none was running then (see `picture_ready`).
+    picture_read_after: Option<u64>,
     /// Which page this is: news for a page that was closed is dropped.
     pub id: u64,
 }
@@ -486,8 +493,7 @@ impl Settings {
             shown: Arc::new(AtomicUsize::new(0)),
             stats: Arc::new(Mutex::new(stats::History::default())),
             preview_row: None,
-            picture_changes: 0,
-            picture_read: true,
+            picture_read_after: None,
             id: PAGES.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -507,6 +513,8 @@ impl Settings {
     }
 
     fn start(&self) {
+        // Profiles can change while no page is open.
+        network::forget_ssids();
         let send = self.send.clone();
         stats::start(self.alive.clone(), self.stats.clone(), move || send(Update::Stats));
         let (send, alive, refresh, shown) = (self.send.clone(), self.alive.clone(), self.refresh.clone(), self.shown.clone());
@@ -591,7 +599,7 @@ impl Settings {
     /// Something every so often: a picture trial that ran out goes back.
     /// Returns true when the page needs drawing again.
     pub fn tick(&mut self) -> bool {
-        if let Some(Popup::Trial { before, output, until, .. }) = &self.popup
+        if let Some(Popup::Trial { before, output, until, applied: true, .. }) = &self.popup
             && Instant::now() >= *until
         {
             let (before, output) = (*before, output.clone());
@@ -630,11 +638,9 @@ impl Settings {
                 }
                 self.state.audio = Some(audio);
             }
-            Update::Display(display) => {
+            Update::Display(after, display) => {
                 self.state.display = Some(display);
-                if self.picture_changes == 0 {
-                    self.picture_read = true;
-                }
+                self.picture_read_after = after;
             }
             Update::Power(power) => {
                 // A read that may have started before the last choice was written.
@@ -652,15 +658,13 @@ impl Settings {
 
     fn done(&mut self, done: Done) {
         self.busy.retain(|(key, _)| *key != done.key);
-        if done.key == Key::Screen {
-            self.picture_changes = self.picture_changes.saturating_sub(1);
-            self.picture_read = false;
-            // The countdown starts once the new picture is up.
-            if done.result.is_ok()
-                && let Some(Popup::Trial { until, .. }) = &mut self.popup
-            {
-                *until = Instant::now() + TRIAL_TIME;
-            }
+        // The trial starts once the new picture is up.
+        if done.key == Key::Screen
+            && done.result.is_ok()
+            && let Some(Popup::Trial { until, applied: applied @ false, .. }) = &mut self.popup
+        {
+            *applied = true;
+            *until = Instant::now() + TRIAL_TIME;
         }
         self.refresh.fetch_or(done.refresh, Ordering::Relaxed);
         match done.result {
@@ -1389,7 +1393,9 @@ impl Settings {
     /// Whether the picture can be changed now: not while a change is still
     /// running or before the picture has been read again after one.
     fn picture_ready(&mut self) -> bool {
-        let ready = self.picture_changes == 0 && self.picture_read;
+        // The picture as read must be from after every change so far, from
+        // this page or a page closed before it.
+        let ready = PICTURE_PENDING.load(Ordering::SeqCst) == 0 && self.picture_read_after == Some(PICTURE_DONE.load(Ordering::SeqCst));
         if !ready {
             self.refresh.fetch_or(part::DISPLAY, Ordering::Relaxed);
             self.say("One moment: the picture is still changing", false);
@@ -1490,9 +1496,10 @@ impl Settings {
                 }
                 _ => {}
             },
-            Popup::Trial { at, .. } => match nav {
+            Popup::Trial { at, applied, .. } => match nav {
                 Nav::Left | Nav::Up => step_button(at, 2, false),
                 Nav::Right | Nav::Down => step_button(at, 2, true),
+                Nav::Select if *at == 0 && !*applied => sound::play(Sound::Bump),
                 Nav::Select => {
                     let act = if *at == 0 { Act::KeepPicture } else { Act::RevertPicture };
                     return self.act(act);
@@ -1723,7 +1730,7 @@ impl Settings {
     /// Applies a picture setup and asks whether to keep it.
     fn try_picture(&mut self, output: String, before: display::Setup, next: display::Setup) {
         sound::play(Sound::Select);
-        self.popup = Some(Popup::Trial { before, output: output.clone(), until: Instant::now() + TRIAL_TIME, at: 0 });
+        self.popup = Some(Popup::Trial { before, output: output.clone(), until: Instant::now() + TRIAL_TIME, at: 0, applied: false });
         self.popup_at = Instant::now();
         self.spawn(Key::Screen, String::new(), String::new(), part::DISPLAY, Failed::EndTrial, move || display::apply(&output, &next));
     }
@@ -1750,12 +1757,17 @@ impl Settings {
             self.busy.push((key.clone(), busy));
         }
         let job_key = key.clone();
-        if job_key == Key::Screen {
-            self.picture_changes += 1;
+        let picture = key == Key::Screen;
+        if picture {
+            PICTURE_PENDING.fetch_add(1, Ordering::SeqCst);
         }
         let send = self.send.clone();
         let job = move || {
             let result = work();
+            if picture {
+                PICTURE_DONE.fetch_add(1, Ordering::SeqCst);
+                PICTURE_PENDING.fetch_sub(1, Ordering::SeqCst);
+            }
             send(Update::Done(Done { key, result, worked, refresh, failed }));
         };
         // The picture's changes and the choices' writes go one after another
@@ -1864,7 +1876,8 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
             send(Update::Pads(controllers::read()));
         }
         if wanted & part::DISPLAY != 0 && live() {
-            send(Update::Display(display::read()));
+            let after = (PICTURE_PENDING.load(Ordering::SeqCst) == 0).then(|| PICTURE_DONE.load(Ordering::SeqCst));
+            send(Update::Display(after, display::read()));
         }
         if wanted & part::ABOUT != 0 && live() {
             send(Update::About(system::read_about()));
