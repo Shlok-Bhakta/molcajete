@@ -16,6 +16,17 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 pub struct Window {
     pub app_id: String,
     pub title: String,
+    /// `steam_app_<id>` for a Steam game whose window is named after its
+    /// program instead (Terraria's is `Terraria.bin.x86_64`). Proton games
+    /// and many native ones are already named `steam_app_<id>`.
+    pub game: Option<String>,
+}
+
+impl Window {
+    /// `steam_app_<id>` if this is a Steam game's window.
+    pub fn steam_game(&self) -> Option<&str> {
+        if self.app_id.starts_with("steam_app_") { Some(&self.app_id) } else { self.game.as_deref() }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,7 +41,7 @@ impl Snapshot {
     pub fn steam_in_front(&self) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|window| window.app_id == "steamwebhelper" || window.app_id.starts_with("steam_app_"))
+            .is_some_and(|window| window.app_id == "steamwebhelper" || window.steam_game().is_some())
     }
 
     pub fn player_in_front(&self) -> bool {
@@ -62,7 +73,17 @@ impl Match {
     }
 
     pub fn finds(&self, window: &Window) -> bool {
-        window.app_id == self.app_id && self.title.as_ref().is_none_or(|title| &window.title == title)
+        (window.app_id == self.app_id || window.game.as_ref() == Some(&self.app_id))
+            && self.title.as_ref().is_none_or(|title| &window.title == title)
+    }
+
+    /// A shell command that brings the window this finds to the front, by
+    /// the name the compositor knows it by.
+    pub fn focus(&self, windows: &[Window]) -> String {
+        match windows.iter().find(|window| self.title.is_none() && self.finds(window)) {
+            Some(window) => Match::app(&window.app_id).wlrctl("focus"),
+            None => self.wlrctl("focus"),
+        }
     }
 
     /// A shell command that closes this app. Many games ignore a polite
@@ -107,8 +128,10 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
         .spawn(move || {
             let mut last = None;
             let mut bare = 0;
+            let mut games = Games::default();
             loop {
-                if let Some(snapshot) = snapshot() {
+                if let Some(mut snapshot) = snapshot() {
+                    games.name(&mut snapshot);
                     tidy();
                     if last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
                         note_front(snapshot.home_in_front());
@@ -204,6 +227,75 @@ fn tidy() {
     }
 }
 
+/// Windows that are known not to be games.
+fn known(app_id: &str) -> bool {
+    app_id.starts_with("steam_app_")
+        || app_id.starts_with(HOME_APP_ID)
+        || [crate::jellyfin::PLAYER_APP_ID, "steamwebhelper", "steam"].contains(&app_id)
+        || KEEP_FULLSCREEN.contains(&app_id)
+}
+
+/// Finds which Steam game a window belongs to when its name does not say.
+/// Steam puts `SteamAppId=<id>` in the environment of every game it starts;
+/// a game's window is named after its program.
+#[derive(Default)]
+struct Games {
+    /// Names already worked out, and names that are not games.
+    named: std::collections::HashMap<String, Option<String>>,
+    /// When the running programs were last looked through.
+    looked: Option<std::time::Instant>,
+}
+
+impl Games {
+    fn name(&mut self, snapshot: &mut Snapshot) {
+        let unknown = |window: &Window| !known(&window.app_id);
+        let new = snapshot.windows.iter().any(|window| unknown(window) && !self.named.contains_key(&window.app_id));
+        // A window not yet matched may belong to a game still starting up, so
+        // it is looked for again now and then, but not on every pass.
+        let again = self.looked.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
+            && snapshot.windows.iter().any(|window| unknown(window) && self.named.get(&window.app_id) == Some(&None));
+        if new || again {
+            self.looked = Some(std::time::Instant::now());
+            let programs = game_programs();
+            for window in snapshot.windows.iter().filter(|window| unknown(window)) {
+                let game = programs
+                    .iter()
+                    .find(|(program, _)| program.eq_ignore_ascii_case(&window.app_id))
+                    .map(|(_, id)| format!("steam_app_{id}"));
+                self.named.insert(window.app_id.clone(), game);
+            }
+        }
+        // Forget windows that have closed: the same program may be another
+        // game next time.
+        self.named.retain(|app_id, _| snapshot.windows.iter().any(|window| &window.app_id == app_id));
+        for window in snapshot.windows.iter_mut().chain(snapshot.active.iter_mut()) {
+            window.game = self.named.get(&window.app_id).cloned().flatten();
+        }
+    }
+}
+
+/// The program names of the running Steam games, with each one's game id.
+fn game_programs() -> Vec<(String, String)> {
+    let mut programs = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return programs };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(environ) = std::fs::read(path.join("environ")) else { continue };
+        let Some(id) = environ
+            .split(|&byte| byte == 0)
+            .find_map(|var| var.strip_prefix(b"SteamAppId="))
+            .and_then(|id| std::str::from_utf8(id).ok())
+            .filter(|id| !id.is_empty() && *id != "0")
+        else {
+            continue;
+        };
+        if let Some(program) = std::fs::read_link(path.join("exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())) {
+            programs.push((program, id.to_string()));
+        }
+    }
+    programs
+}
+
 fn list(filters: &[&str]) -> Option<Vec<Window>> {
     let output = Command::new("wlrctl").arg("toplevel").arg("list").args(filters).output().ok()?;
     // wlrctl exits non-zero when nothing matches; that is an empty list.
@@ -212,7 +304,7 @@ fn list(filters: &[&str]) -> Option<Vec<Window>> {
         text.lines()
             .filter_map(|line| {
                 let (app_id, title) = line.split_once(": ").or_else(|| line.strip_suffix(':').map(|id| (id, "")))?;
-                Some(Window { app_id: app_id.into(), title: title.into() })
+                Some(Window { app_id: app_id.into(), title: title.into(), game: None })
             })
             .collect(),
     )

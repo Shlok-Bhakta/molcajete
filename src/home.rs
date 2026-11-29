@@ -1237,7 +1237,7 @@ impl Home {
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => {
                         self.hand_over();
-                        launch(&find.wlrctl("focus"))
+                        launch(&find.focus(&self.screen.windows))
                     }
                     _ if !item.command.is_empty() => {
                         self.hand_over();
