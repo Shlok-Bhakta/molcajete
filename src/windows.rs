@@ -87,6 +87,10 @@ impl Match {
 /// Big Picture is left alone: it shows when asked for.
 const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "Steam - News", "Friends List", "Steam Settings"];
 
+/// Apps that always fill the TV. If one leaves full screen (some do from
+/// their own menus), it is put back.
+const KEEP_FULLSCREEN: [&str; 2] = ["org.jellyfin.JellyfinDesktop", "google-chrome"];
+
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();
     std::thread::Builder::new()
@@ -95,7 +99,7 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
             let mut last = None;
             loop {
                 if let Some(snapshot) = snapshot() {
-                    hide_steam_clutter();
+                    tidy();
                     if last.as_ref() != Some(&snapshot) {
                         if send.unbounded_send(snapshot.clone()).is_err() {
                             return;
@@ -121,11 +125,23 @@ fn snapshot() -> Option<Snapshot> {
     Some(Snapshot { windows, active })
 }
 
-fn hide_steam_clutter() {
-    let Some(visible) = list(&["state:unminimized"]) else { return };
-    for window in visible {
-        if window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str()) {
-            let _ = Command::new("sh").arg("-c").arg(Match::titled(&window.app_id, &window.title).wlrctl("minimize")).status();
+/// Hides Steam's pop-ups and keeps full-screen apps full screen.
+fn tidy() {
+    let run = |command: String| {
+        let _ = Command::new("sh").arg("-c").arg(command).status();
+    };
+    if let Some(visible) = list(&["state:unminimized"]) {
+        for window in visible {
+            if window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str()) {
+                run(Match::titled(&window.app_id, &window.title).wlrctl("minimize"));
+            }
+        }
+    }
+    if let Some(windowed) = list(&["state:unfullscreen", "state:unminimized"]) {
+        for window in windowed {
+            if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) {
+                run(Match::app(&window.app_id).wlrctl("fullscreen"));
+            }
         }
     }
 }

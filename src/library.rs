@@ -21,6 +21,8 @@ pub struct Item {
     pub command: String,
     /// How to find its window once it is open.
     pub window: Option<Match>,
+    /// A tile added because the game is running, removed when it closes.
+    pub is_running_game: bool,
 }
 
 pub struct Shelf {
@@ -53,6 +55,7 @@ fn apps() -> Vec<Item> {
         hero: None,
         command: command.into(),
         window: Some(window),
+        is_running_game: false,
     };
     vec![
         app(
@@ -123,21 +126,35 @@ fn steam_games() -> Vec<Item> {
             if NOT_GAMES.iter().any(|tool| title.starts_with(tool)) {
                 continue;
             }
-            games.push(Item {
-                line: "Installed".into(),
-                // Steam names the wide picture differently from game to game.
-                tile: ["header.jpg", "library_header.jpg", "library_hero.jpg"]
-                    .iter()
-                    .find_map(|name| existing(&art.join(&id).join(name))),
-                hero: existing(&art.join(&id).join("library_hero.jpg")),
-                command: format!("steam steam://rungameid/{id}"),
-                window: Some(Match::app(&format!("steam_app_{id}"))),
-                title,
-            });
+            games.push(game_item(&art, &id, title));
         }
     }
     games.sort_by_key(|game| game.title.to_lowercase());
     games
+}
+
+fn game_item(art: &Path, id: &str, title: String) -> Item {
+    Item {
+        line: "Installed".into(),
+        // Steam names the wide picture differently from game to game.
+        tile: ["header.jpg", "library_header.jpg", "library_hero.jpg"]
+            .iter()
+            .find_map(|name| existing(&art.join(id).join(name))),
+        hero: existing(&art.join(id).join("library_hero.jpg")),
+        command: format!("steam steam://rungameid/{id}"),
+        window: Some(Match::app(&format!("steam_app_{id}"))),
+        is_running_game: false,
+        title,
+    }
+}
+
+/// A tile for a Steam game that has a window open, so it can be returned to
+/// or closed from the home screen. `None` for windows that are not Steam games.
+pub fn running_game(window: &crate::windows::Window) -> Option<Item> {
+    let id = window.app_id.strip_prefix("steam_app_")?;
+    let art = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/Steam/appcache/librarycache");
+    let title = if window.title.is_empty() { "Game".to_string() } else { window.title.clone() };
+    Some(game_item(&art, id, title))
 }
 
 /// Reads `"key"  "value"` from one line of Valve's text format.

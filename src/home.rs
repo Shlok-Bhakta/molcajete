@@ -27,7 +27,7 @@ use crate::{
     grab::{self, Key},
     input::{self, Nav},
     keyboard::{self, KeyboardView, Typist},
-    library::{Item, Shelf},
+    library::{self, Item, Shelf},
     update::{self, State, Status},
     windows::{self, Snapshot},
 };
@@ -104,6 +104,7 @@ impl Home {
             while let Some(snapshot) = screen.next().await {
                 if this.update(cx, |this, cx| {
                     this.screen = snapshot;
+                    this.place_running_games();
                     cx.notify();
                 })
                 .is_err()
@@ -345,6 +346,24 @@ impl Home {
             State::Failed => self.notify("Update failed", status.message, RED),
         }
         cx.notify();
+    }
+
+    /// Running Steam games get tiles at the front of the first shelf, so they
+    /// can be returned to or closed even though games live in Big Picture.
+    fn place_running_games(&mut self) {
+        let running: Vec<Item> = self.screen.windows.iter().filter_map(library::running_game).collect();
+        let shelf = &mut self.shelves[0];
+        let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
+        shelf.items.retain(|item| !item.is_running_game);
+        for (index, mut game) in running.into_iter().enumerate() {
+            game.is_running_game = true;
+            shelf.items.insert(index, game);
+        }
+        // Keep the focus on the same tile when tiles appear or disappear.
+        self.item[0] = focused_title
+            .and_then(|title| shelf.items.iter().position(|item| item.title == title))
+            .unwrap_or(0)
+            .min(shelf.items.len().saturating_sub(1));
     }
 
     /// Whether the item's app or game has a window open.
