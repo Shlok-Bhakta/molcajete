@@ -15,6 +15,8 @@ pub enum Nav {
     Down,
     Select,
     Back,
+    /// Select and Start held together: leave whatever is in front.
+    Home,
 }
 
 /// How far a stick has to tilt before it counts as a direction.
@@ -41,9 +43,24 @@ fn read_pads(send: UnboundedSender<Nav>) {
     };
     // Direction the left stick is held in, and when it last fired.
     let mut held: Option<(Nav, Instant)> = None;
+    // Whether the Select and Start chord has already fired for this press.
+    let mut chord_fired = false;
 
     loop {
         while let Some(event) = pads.next_event_blocking(Some(Duration::from_millis(40))) {
+            if matches!(event.event, EventType::ButtonPressed(Button::Select | Button::Start, _)) {
+                let pad = pads.gamepad(event.id);
+                if pad.is_pressed(Button::Select) && pad.is_pressed(Button::Start) && !chord_fired {
+                    chord_fired = true;
+                    if send.unbounded_send(Nav::Home).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+            if matches!(event.event, EventType::ButtonReleased(Button::Select | Button::Start, _)) {
+                chord_fired = false;
+            }
             let nav = match event.event {
                 EventType::ButtonPressed(Button::DPadLeft, _) => Some(Nav::Left),
                 EventType::ButtonPressed(Button::DPadRight, _) => Some(Nav::Right),

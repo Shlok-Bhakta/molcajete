@@ -55,7 +55,12 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
-                    if this.in_front {
+                    if nav == Nav::Home {
+                        // Works from inside a game or app: close what is in front.
+                        if !this.in_front {
+                            launch("wlrctl toplevel close state:active");
+                        }
+                    } else if this.in_front {
                         this.nav(nav, cx);
                     }
                 });
@@ -101,7 +106,7 @@ impl Home {
             Nav::Up => self.shelf = self.shelf.saturating_sub(1),
             Nav::Down => self.shelf = (self.shelf + 1).min(self.shelves.len() - 1),
             Nav::Select => launch(&self.focused().command),
-            Nav::Back => {}
+            Nav::Back | Nav::Home => {}
         }
         cx.notify();
     }
