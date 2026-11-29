@@ -199,22 +199,18 @@ impl Home {
 
     /// Fetches up to `count` background pictures that were left out, for
     /// the dimmed screen to turn through (idle.rs). One at a time, off the
-    /// interface thread; asked and retried the same way as `want_hero`, so
-    /// the two never fetch one picture twice at once.
+    /// interface thread; each is claimed through the same bookkeeping as
+    /// `want_hero` only as its download starts, so the two never fetch one
+    /// picture twice at once and a slow one never holds up the rest.
     pub(super) fn fetch_heroes(&mut self, count: usize) {
         let Some(session) = self.jellyfin.clone() else { return };
         let mut asked: Vec<jellyfin::Media> = Vec::new();
-        let now = Instant::now();
         for media in self.shelves.iter().flat_map(|shelf| shelf.items.iter()).filter_map(|item| item.media.as_ref()) {
             if asked.len() >= count {
                 break;
             }
             // The same item can sit on several shelves.
-            if media.hero.is_none()
-                && media.art.hero.is_some()
-                && !asked.iter().any(|one| one.id == media.id)
-                && hero_asks().ask(&media.id, now)
-            {
+            if media.hero.is_none() && media.art.hero.is_some() && !asked.iter().any(|one| one.id == media.id) {
                 asked.push(media.clone());
             }
         }
@@ -223,19 +219,18 @@ impl Home {
         }
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let mut asked = asked.into_iter();
-            for media in asked.by_ref() {
+            for media in asked {
+                // Focus may have fetched it, or be fetching it, meanwhile.
+                if !hero_asks().ask(&media.id, Instant::now()) {
+                    continue;
+                }
                 let hero = jellyfin::fetch_hero(&session, &media);
                 hero_asks().finish(&media.id, hero.is_some(), Instant::now());
                 if let Some(hero) = hero
                     && events.unbounded_send(Event::Pictures(vec![Picture { id: media.id, tile: None, hero: Some(hero) }])).is_err()
                 {
-                    break;
+                    return;
                 }
-            }
-            // Closing down: let the rest be asked again.
-            for media in asked {
-                hero_asks().finish(&media.id, false, Instant::now());
             }
         });
     }
