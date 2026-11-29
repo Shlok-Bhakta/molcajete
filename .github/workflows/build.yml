@@ -35,11 +35,11 @@ jobs:
             keep-outputs = true
 
       # The Nix store, holding the compiled dependencies (.#deps) and the
-      # toolchain. The dependencies only rebuild when Cargo.lock or the flake
-      # changes; otherwise only molcajete itself compiles.
+      # toolchain. The dependencies only rebuild when Cargo.toml, Cargo.lock or
+      # the flake changes; otherwise only molcajete itself compiles.
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           # Drop everything the builds below do not root, so old dependency
           # builds do not pile up in the cache.
@@ -87,6 +87,10 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    # One deployment at a time, even from a manual run on another branch.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write
