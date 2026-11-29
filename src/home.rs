@@ -80,11 +80,13 @@ const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
 /// even if the app's window has not come up yet.
 const HAND_OVER: Duration = Duration::from_secs(2);
 /// Steam pulls itself forward again after the home screen has been asked for:
-/// Start (of Select + Start) opens a menu in Big Picture, which raises it,
-/// and a game that ends raises Big Picture. For this long after going home,
-/// or after closing a game from here, that is undone.
+/// Start (of Select + Start) opens a menu in Big Picture, which raises it.
+/// For this long after going home, that is undone.
 const STAY_HOME: Duration = Duration::from_secs(2);
-const STAY_HOME_AFTER_STOP: Duration = Duration::from_secs(10);
+/// Steam brings Big Picture up when a game ends. For this long after a game
+/// started (or returned to) from here ends, or is closed from here, Big
+/// Picture is sent back behind the home screen.
+const LEAVE_STEAM: Duration = Duration::from_secs(10);
 /// Long enough for the home screen's window to come up after a restart.
 const STAY_HOME_AT_START: Duration = Duration::from_secs(5);
 
@@ -123,8 +125,13 @@ pub struct Home {
     own_pads: Arc<AtomicBool>,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
-    /// Until when Steam coming forward is undone (see `STAY_HOME`).
+    /// Until when anything coming forward is undone (see `STAY_HOME`).
     stay_home: Option<Instant>,
+    /// Until when Big Picture coming forward is undone (see `LEAVE_STEAM`).
+    leave_steam: Option<Instant>,
+    /// The game last started or returned to from here, and whether its
+    /// window has been seen yet. When it closes, the home screen comes back.
+    game_from_home: Option<(windows::Match, bool)>,
     keys: UnboundedSender<Key>,
     typist: Option<Rc<RefCell<Typist>>>,
     jellyfin: Option<Session>,
@@ -232,6 +239,7 @@ impl Home {
                         });
                     }
                     sound::ambient(this.screen.home_in_front() && this.player.is_none());
+                    this.watch_game_from_home();
                     this.keep_home();
                     this.sync_pads();
                     this.place_running_games();
@@ -366,6 +374,8 @@ impl Home {
             own_pads,
             handed_over: None,
             stay_home,
+            leave_steam: None,
+            game_from_home: None,
             keys,
             typist: None,
             jellyfin: None,
@@ -1111,6 +1121,8 @@ impl Home {
     fn hand_over(&mut self) {
         self.handed_over = Some(Instant::now());
         self.stay_home = None;
+        self.leave_steam = None;
+        self.game_from_home = None;
         self.own_pads.store(false, Ordering::Relaxed);
     }
 
@@ -1126,11 +1138,25 @@ impl Home {
     /// has pulled itself forward since the home screen was asked for (see
     /// `STAY_HOME`). Its own video player is left alone.
     fn keep_home(&mut self) {
-        let Some(until) = self.stay_home else { return };
-        if Instant::now() > until {
-            self.stay_home = None;
-        } else if !self.screen.home_in_front() && !self.screen.player_in_front() {
+        let now = Instant::now();
+        self.stay_home = self.stay_home.filter(|&until| now < until);
+        self.leave_steam = self.leave_steam.filter(|&until| now < until);
+        let big_picture = self.screen.active.as_ref().is_some_and(|window| window.app_id == "steamwebhelper");
+        let away = !self.screen.home_in_front() && !self.screen.player_in_front();
+        if away && (self.stay_home.is_some() || (self.leave_steam.is_some() && big_picture)) {
             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+        }
+    }
+
+    /// A game started from here that ends (quit from its own menu, say)
+    /// should leave the person where they started it, not in Big Picture.
+    fn watch_game_from_home(&mut self) {
+        let Some((game, seen)) = &mut self.game_from_home else { return };
+        if self.screen.windows.iter().any(|window| game.finds(window)) {
+            *seen = true;
+        } else if *seen {
+            self.game_from_home = None;
+            self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
         }
     }
 
@@ -1237,10 +1263,13 @@ impl Home {
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => {
                         self.hand_over();
+                        self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
                         launch(&find.focus(&self.screen.windows))
                     }
                     _ if !item.command.is_empty() => {
                         self.hand_over();
+                        self.game_from_home =
+                            item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
                         launch(&item.command)
                     }
                     _ => {}
@@ -1252,7 +1281,7 @@ impl Home {
                 {
                     launch(&find.stop());
                     if find.app_id.starts_with("steam_app_") {
-                        self.stay_home = Some(Instant::now() + STAY_HOME_AFTER_STOP);
+                        self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
                     }
                 }
             }
