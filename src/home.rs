@@ -667,6 +667,7 @@ impl Render for Home {
                 let face = match (&item.brand, &item.tile) {
                     (Some(brand), _) => div()
                         .size_full()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(u(22.))
@@ -681,8 +682,19 @@ impl Render for Home {
                             img(icon).size(u(if on { 92. } else { 76. })).flex_none().object_fit(ObjectFit::Contain)
                         }))
                         .child(
+                            // Long names wrap onto a second line instead of
+                            // running off the banner.
                             div()
-                                .text_size(u(if on { 44. } else { 38. }))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .line_height(gpui::relative(1.05))
+                                .text_size(u(match (item.title.chars().count() > 9, on) {
+                                    (false, true) => 44.,
+                                    (false, false) => 38.,
+                                    (true, true) => 36.,
+                                    (true, false) => 30.,
+                                }))
                                 .text_color(rgb(TEXT))
                                 .child(item.title.clone()),
                         )
