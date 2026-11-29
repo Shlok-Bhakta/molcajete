@@ -49,6 +49,22 @@ impl Match {
         window.app_id == self.app_id && self.title.as_ref().is_none_or(|title| &window.title == title)
     }
 
+    /// A shell command that closes this app. Many games ignore a polite
+    /// close request, so a Steam game's processes are ended directly: Steam
+    /// puts `SteamAppId=<id>` in the environment of everything it launches.
+    pub fn stop(&self) -> String {
+        match self.app_id.strip_prefix("steam_app_").filter(|id| id.chars().all(|c| c.is_ascii_digit())) {
+            Some(id) => format!(
+                "pids=; for p in /proc/[0-9]*; do \
+                   grep -qxz 'SteamAppId={id}' \"$p/environ\" 2>/dev/null && pids=\"$pids ${{p#/proc/}}\"; \
+                 done; \
+                 [ -n \"$pids\" ] && kill -TERM $pids; sleep 4; \
+                 [ -n \"$pids\" ] && kill -KILL $pids 2>/dev/null; true"
+            ),
+            None => self.wlrctl("close"),
+        }
+    }
+
     /// Arguments for `wlrctl toplevel <action>` that pick this window.
     pub fn wlrctl(&self, action: &str) -> String {
         let mut command = format!("wlrctl toplevel {action} {}", quote(&format!("app_id:{}", self.app_id)));

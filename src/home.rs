@@ -102,8 +102,8 @@ impl Home {
                         );
                     } else if nav == Nav::Close {
                         // Works from inside a game or app: close what is in front.
-                        if !this.screen.home_in_front() {
-                            launch("wlrctl toplevel close state:active");
+                        if let Some(active) = this.screen.active.as_ref().filter(|_| !this.screen.home_in_front()) {
+                            launch(&windows::Match::titled(&active.app_id, &active.title).stop());
                         }
                     } else if this.screen.home_in_front() {
                         this.nav(nav, cx);
@@ -227,7 +227,7 @@ impl Home {
                 if let Some(find) = &self.focused().window
                     && self.running(self.focused())
                 {
-                    launch(&find.wlrctl("close"));
+                    launch(&find.stop());
                 }
             }
             Nav::Back | Nav::Home | Nav::Close => {}
