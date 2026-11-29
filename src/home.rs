@@ -535,7 +535,7 @@ impl Home {
             // Not ours (mpv started some other way): just pause and stop.
             match nav {
                 Nav::Select => jellyfin::player_command(json!(["cycle", "pause"])),
-                Nav::Back => jellyfin::player_command(json!(["quit"])),
+                Nav::Back => jellyfin::stop_player(),
                 _ => {}
             }
             return;
@@ -588,7 +588,7 @@ impl Home {
                         view.hide();
                     } else {
                         sound::play(Sound::Back);
-                        jellyfin::player_command(json!(["quit"]));
+                        jellyfin::stop_player();
                     }
                 }
                 _ => {}

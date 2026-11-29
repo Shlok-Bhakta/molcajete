@@ -312,6 +312,23 @@ fn clock(ticks: u64) -> String {
 /// The mpv window's app id, so the home screen can tell when it is in front.
 pub const PLAYER_APP_ID: &str = "mpv";
 
+/// The mpv this app started, so there is only ever one: a new video closes
+/// the old player first, and stopping works even if its socket is gone.
+static CURRENT_PLAYER: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+/// Ends the player this app started, if it is still running: politely over
+/// its socket, then for good a moment later.
+pub fn stop_player() {
+    let Some(pid) = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.take()) else { return };
+    player_command(json!(["quit"]));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+        }
+    });
+}
+
 fn player_socket() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     dir.join("molcajete-mpv.sock")
@@ -363,7 +380,12 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
 /// the position to Jellyfin until mpv closes. `on_event` hears the position
 /// a few times a second, then `Stopped`.
 pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Send + 'static) {
+    // One player at a time: the old one would lose the shared socket and
+    // keep running out of reach.
+    stop_player();
     std::thread::spawn(move || {
+        // Give the old player a moment to let go of the socket.
+        std::thread::sleep(Duration::from_millis(300));
         let socket = player_socket();
         let _ = std::fs::remove_file(&socket);
         let source = media
@@ -392,6 +414,10 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Sen
             Ok(child) => child,
             Err(error) => return eprintln!("molcajete: could not start mpv: {error}"),
         };
+        let pid = child.id();
+        if let Ok(mut current) = CURRENT_PLAYER.lock() {
+            *current = Some(pid);
+        }
         let token = Some(session.token.as_str());
         let report = |path: &str, position: f64, paused: bool| {
             let ticks = (position * 10_000_000.) as u64;
@@ -439,6 +465,11 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(PlayerEvent) + Sen
             }
         }
         let _ = child.wait();
+        if let Ok(mut current) = CURRENT_PLAYER.lock()
+            && *current == Some(pid)
+        {
+            *current = None;
+        }
         on_event(PlayerEvent::Stopped);
         report("/Sessions/Playing/Stopped", position, paused);
     });
