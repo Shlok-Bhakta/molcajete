@@ -1,5 +1,6 @@
 //! The search page: a text field at the top and the matching series, movies
-//! and episodes underneath as a grid of 16:9 tiles.
+//! and episodes underneath as a grid of 16:9 tiles, shows and movies first,
+//! then episodes on rows of their own.
 //!
 //! Text arrives as ordinary key presses. The on-screen keyboard types through
 //! uinput into the window that has focus, which is the home screen itself, so
@@ -7,8 +8,9 @@
 //! text has been still for a moment, off the interface thread.
 
 use std::{
+    ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -20,14 +22,22 @@ use super::{Event, FADE_TIME, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, 
 use crate::{
     input::Nav,
     jellyfin::{self, Media},
+    keyboard,
     sound::{self, Sound},
 };
 
 /// Tiles in a row of results.
 const COLUMNS: usize = 5;
-/// Rows that fit under the field: each is a 190 tall tile and two lines of
-/// text (about 254 in all), three of them with gaps in the 816 left.
-const ROWS: usize = 3;
+/// A row of results: a 190 tall tile and two lines of text under it.
+const ROW_H: f32 = 256.;
+const ROW_GAP: f32 = 16.;
+/// The name of a group of results, over its first row.
+const HEADING_H: f32 = 50.;
+/// Where the results start, under the field, and how far down they may go.
+/// With the keyboard up they stop above it, so none is hidden behind it.
+const RESULTS_TOP: f32 = 200.;
+const RESULTS_BOTTOM: f32 = 1016.;
+const ABOVE_KEYBOARD: f32 = 1080. - keyboard::HEIGHT - 16.;
 /// How long the text has to be still before Jellyfin is asked.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Longer than any title; keeps the field from overflowing.
@@ -50,6 +60,24 @@ pub struct Search {
     /// picture downloads for them, are dropped.
     asked: Arc<AtomicU64>,
     opened: Instant,
+}
+
+/// The last search, kept when the page is closed so it comes back as it was
+/// when the page is opened again. The results are `None` when no answer had
+/// come yet, and Jellyfin is asked again.
+static LAST: Mutex<Option<(String, Option<Vec<Media>>)>> = Mutex::new(None);
+
+/// One row of the grid: the results in it, and the heading over it when it
+/// starts a group.
+struct Line {
+    items: Range<usize>,
+    heading: Option<&'static str>,
+}
+
+impl Line {
+    fn height(&self) -> f32 {
+        ROW_H + if self.heading.is_some() { HEADING_H } else { 0. }
+    }
 }
 
 enum Looking {
@@ -86,16 +114,62 @@ impl Search {
         self.previous = Some(self.focus);
         self.focus = focus;
         self.moved_at = Instant::now();
-        // Keep the focused row on screen, with the row after it when there is one.
-        let row = focus.map_or(0, |index| index / COLUMNS);
-        let top = if row < self.top_row { row } else if row > self.top_row + 1 { row - 1 } else { self.top_row };
-        let top = top.min(self.rows().saturating_sub(ROWS));
+        // Keep the focused row on screen, with the row after it when there
+        // is one. Focus is only in the results with the keyboard down.
+        let lines = self.lines();
+        let row = focus.map_or(0, |index| self.place(&lines, index).0);
+        let end = (row + 1).min(lines.len().saturating_sub(1));
+        let mut top = self.top_row.min(row);
+        while top < row && height(&lines[top..=end]) > RESULTS_BOTTOM - RESULTS_TOP {
+            top += 1;
+        }
         self.scrolled = top != self.top_row;
         self.top_row = top;
     }
 
-    fn rows(&self) -> usize {
-        self.results.len().div_ceil(COLUMNS)
+    /// The rows of the grid: shows and movies first, then the episodes
+    /// starting on a row of their own. Each group is named when both are there.
+    fn lines(&self) -> Vec<Line> {
+        let split = self.results.iter().position(|media| media.kind == "Episode").unwrap_or(self.results.len());
+        let both = split > 0 && split < self.results.len();
+        let mut lines = Vec::new();
+        for (group, name) in [(0..split, "Shows and movies"), (split..self.results.len(), "Episodes")] {
+            for start in group.clone().step_by(COLUMNS) {
+                lines.push(Line {
+                    items: start..(start + COLUMNS).min(group.end),
+                    heading: (both && start == group.start).then_some(name),
+                });
+            }
+        }
+        lines
+    }
+
+    /// The row and column a result is at.
+    fn place(&self, lines: &[Line], index: usize) -> (usize, usize) {
+        lines
+            .iter()
+            .position(|line| line.items.contains(&index))
+            .map_or((0, 0), |row| (row, index - lines[row].items.start))
+    }
+
+    /// Where focus goes from result `index` on a move, or `None` for the field.
+    fn step(&self, index: usize, nav: Nav) -> Option<Option<usize>> {
+        let lines = self.lines();
+        let (row, column) = self.place(&lines, index);
+        let line = &lines[row].items;
+        // Up and down keep the column, or take the last tile of a short row.
+        let in_row = |row: usize| {
+            let items: &Range<usize> = &lines[row].items;
+            Some(Some((items.start + column).min(items.end - 1)))
+        };
+        match nav {
+            Nav::Left if column > 0 => Some(Some(index - 1)),
+            Nav::Right if index + 1 < line.end => Some(Some(index + 1)),
+            Nav::Up if row == 0 => Some(None),
+            Nav::Up => in_row(row - 1),
+            Nav::Down if row + 1 < lines.len() => in_row(row + 1),
+            _ => None,
+        }
     }
 
     pub(super) fn apply_pictures(&mut self, pictures: &[browse::Picture]) {
@@ -109,10 +183,36 @@ impl Search {
     }
 }
 
+/// The total height of some rows, with the gaps between them.
+fn height(lines: &[Line]) -> f32 {
+    lines.iter().map(Line::height).sum::<f32>() + ROW_GAP * lines.len().saturating_sub(1) as f32
+}
+
 impl Home {
-    /// Opens the search page with the keyboard up, ready to type.
+    /// Opens the search page with the keyboard up, ready to type, showing
+    /// the last search of this session if there was one.
     pub(super) fn open_search(&mut self, cx: &mut Context<Self>) {
-        self.search = Some(Search::new());
+        let mut search = Search::new();
+        let last = LAST.lock().ok().and_then(|mut last| last.take());
+        let mut ask = false;
+        if let Some((query, results)) = last {
+            match results {
+                Some(results) => {
+                    search.results = results;
+                    if jellyfin::searchable(&query) {
+                        search.looking = Looking::Found;
+                    }
+                }
+                None => ask = true,
+            }
+            search.query = query;
+        }
+        self.search = Some(search);
+        if ask {
+            self.ask();
+        } else {
+            self.fetch_missing_tiles();
+        }
         self.open_keyboard(cx);
     }
 
@@ -121,8 +221,19 @@ impl Home {
             // Downloads for its results stop.
             search.asked.fetch_add(1, Ordering::Relaxed);
             sound::play(Sound::Back);
+            let results = matches!(search.looking, Looking::Found | Looking::Idle).then_some(search.results);
+            if let Ok(mut last) = LAST.lock() {
+                *last = Some((search.query, results));
+            }
         }
         self.close_keyboard(cx);
+    }
+
+    /// Typing belongs to the field: called when the keyboard comes up.
+    pub(super) fn search_to_field(&mut self) {
+        if let Some(search) = self.search.as_mut() {
+            search.move_to(None);
+        }
     }
 
     /// A controller move or arrow key while the search page is open.
@@ -132,9 +243,14 @@ impl Home {
         let Some(search) = self.search.as_mut() else { return };
         let count = search.results.len();
         match (search.focus, nav) {
-            // B puts the keyboard away first, then leaves the page.
+            // B puts the keyboard away first, then goes from the results back
+            // to the field (the text and results stay), then leaves the page.
             (_, Nav::Back) if keyboard => self.close_keyboard(cx),
-            (_, Nav::Back) => self.close_search(cx),
+            (Some(_), Nav::Back) => {
+                sound::play(Sound::Back);
+                search.move_to(None);
+            }
+            (None, Nav::Back) => self.close_search(cx),
             // A on the field brings the keyboard back. Enter (Start on the
             // keyboard) or down puts it away and goes to the results.
             (None, Nav::Select) if !keyboard => self.open_keyboard(cx),
@@ -146,14 +262,10 @@ impl Home {
                     self.close_keyboard(cx);
                 }
             }
-            (Some(index), Nav::Left) if index % COLUMNS > 0 => search.move_to(Some(index - 1)),
-            (Some(index), Nav::Right) if index % COLUMNS < COLUMNS - 1 && index + 1 < count => {
-                search.move_to(Some(index + 1))
-            }
-            (Some(index), Nav::Up) => search.move_to(index.checked_sub(COLUMNS)),
-            // Down from a short last row's neighbour lands on its last tile.
-            (Some(index), Nav::Down) if index / COLUMNS + 1 < search.rows() => {
-                search.move_to(Some((index + COLUMNS).min(count - 1)))
+            (Some(index), Nav::Left | Nav::Right | Nav::Up | Nav::Down) => {
+                if let Some(to) = search.step(index, nav) {
+                    search.move_to(to);
+                }
             }
             (Some(index), Nav::Select) => {
                 if let Some(media) = search.results.get(index).cloned() {
@@ -169,7 +281,7 @@ impl Home {
     /// Whether a key press on the on-screen keyboard is the search page's:
     /// B there closes the keyboard (its ⌫ key still deletes).
     pub(super) fn search_keyboard_key(&mut self, key: crate::grab::Key, cx: &mut Context<Self>) -> bool {
-        if self.search.is_some() && key == crate::grab::Key::Erase {
+        if self.search_in_front() && key == crate::grab::Key::Erase {
             self.close_keyboard(cx);
             cx.notify();
             return true;
@@ -180,8 +292,9 @@ impl Home {
     /// Typed text: letters, space and Backspace. Arrows, Enter and Escape
     /// arrive as the usual actions and go through `search_nav`.
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        // A details page opened from the results is on top and takes the keys.
-        if self.detail.as_ref().is_some_and(|page| page.is_open()) {
+        // A details page opened from the results is on top and takes the
+        // keys, also while it fades away.
+        if self.detail.is_some() {
             return;
         }
         let Some(search) = self.search.as_mut() else { return };
@@ -216,9 +329,12 @@ impl Home {
         let Some(search) = self.search.as_mut() else { return };
         let asked = search.asked.fetch_add(1, Ordering::Relaxed) + 1;
         let query = search.query.trim().to_string();
-        if query.is_empty() {
+        // Punctuation alone would match everything.
+        if !jellyfin::searchable(&query) {
             search.results.clear();
             search.looking = Looking::Idle;
+            search.focus = None;
+            search.top_row = 0;
             return;
         }
         search.looking = Looking::Waiting;
@@ -250,6 +366,21 @@ impl Home {
             if events.unbounded_send(Event::Found(asked, result)).is_ok() {
                 browse::fetch_tiles(&session, missing, &events, current);
             }
+        });
+    }
+
+    /// Fetches the pictures that results kept from an earlier visit are missing.
+    fn fetch_missing_tiles(&self) {
+        let (Some(search), Some(session)) = (self.search.as_ref(), self.jellyfin.clone()) else { return };
+        let missing: Vec<Media> =
+            search.results.iter().filter(|media| media.tile.is_none() && media.art.tile.is_some()).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (events, latest) = (self.events.clone(), search.asked.clone());
+        let asked = latest.load(Ordering::Relaxed);
+        std::thread::spawn(move || {
+            browse::fetch_tiles(&session, missing, &events, || latest.load(Ordering::Relaxed) == asked);
         });
     }
 
@@ -442,11 +573,21 @@ impl Home {
                 .into_any_element()
         } else {
             let slide = if search.scrolled { 1. - moved } else { 0. };
-            let rows = search.results.chunks(COLUMNS).enumerate().skip(search.top_row).take(ROWS).map(|(row, items)| {
+            // Only the rows that fit in full: above the keyboard while it is up.
+            let room = if self.keyboard.is_some() { ABOVE_KEYBOARD } else { RESULTS_BOTTOM } - RESULTS_TOP;
+            let lines = search.lines();
+            let start = search.top_row.min(lines.len().saturating_sub(1));
+            let shown = (start + 1..=lines.len()).take_while(|&end| height(&lines[start..end]) <= room).last().unwrap_or(start + 1);
+            let rows = lines[start..shown].iter().map(|line| {
                 div()
+                    .flex_none()
+                    .h(u(line.height()))
                     .flex()
-                    .gap(u(gap))
-                    .children(items.iter().enumerate().map(|(column, media)| tile(row * COLUMNS + column, media)))
+                    .flex_col()
+                    .children(line.heading.map(|heading| {
+                        div().h(u(HEADING_H)).pl(u(8.)).text_size(u(32.)).text_color(rgb(SUBTEXT)).child(heading)
+                    }))
+                    .child(div().flex().gap(u(gap)).children(line.items.clone().map(|index| tile(index, &search.results[index]))))
             });
             div()
                 .relative()
@@ -454,7 +595,7 @@ impl Home {
                 .opacity(1. - slide * 0.6)
                 .flex()
                 .flex_col()
-                .gap(u(16.))
+                .gap(u(ROW_GAP))
                 .children(rows)
                 .into_any_element()
         };

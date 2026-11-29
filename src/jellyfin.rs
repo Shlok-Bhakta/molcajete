@@ -361,9 +361,20 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     Ok(shelves)
 }
 
+/// Whether Jellyfin can be asked about `term`. It matches everything for
+/// text with no letters or digits (punctuation alone), so that is not asked.
+pub fn searchable(term: &str) -> bool {
+    term.chars().any(char::is_alphanumeric)
+}
+
 /// Series, movies and episodes whose name matches `term`. Series and movies
-/// come first. Pictures not in the cache are left for `fetch_tile`.
+/// come first, then episodes, each with its own picture and its place in the
+/// show ("S1:E3  ·  Name"). Pictures not in the cache are left for
+/// `fetch_tile`.
 pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
+    if !searchable(term) {
+        return Ok(Vec::new());
+    }
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let reply = get(
@@ -374,7 +385,27 @@ pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
         ),
         token,
     )?;
-    let mut found: Vec<Media> = list(&reply["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
+    let mut found: Vec<Media> = list(&reply["Items"])
+        .iter()
+        .filter_map(|item| {
+            let mut found = media(item, token, false)?;
+            if found.kind == "Episode" {
+                // Its own still rather than the show's picture, so a page of
+                // episodes is not one picture over and over.
+                if item["ImageTags"]["Primary"].is_string() {
+                    found.art.tile = Some((found.id.clone(), "Primary"));
+                    found.tile = tile(&found.id, "Primary", token, false);
+                }
+                let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
+                    (Some(season), Some(number)) => format!("S{season}:E{number}  ·  "),
+                    (None, Some(number)) => format!("E{number}  ·  "),
+                    _ => String::new(),
+                };
+                found.line = format!("{code}{}", item["Name"].as_str().unwrap_or(""));
+            }
+            Some(found)
+        })
+        .collect();
     found.sort_by_key(|media| media.kind == "Episode");
     Ok(found)
 }
@@ -549,10 +580,10 @@ pub fn details(session: &Session, opened: &Media) -> Result<Details> {
         .then(|| picture(&root, "Logo", 800, token, true))
         .flatten()
         .and_then(|path| {
-            // Saved as .jpg like every picture, but logos are PNGs: read
-            // the size from the bytes, not the name.
-            let (width, height) = image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
-            (height > 0).then(|| (path, width as f32 / height as f32))
+            let (aspect, light) = logo_look(&path)?;
+            // A dark logo all but disappears on the black page; the title
+            // is written out instead.
+            light.then_some((path, aspect))
         });
     let backdrop = item["BackdropImageTags"]
         .as_array()
@@ -573,6 +604,47 @@ pub fn details(session: &Session, opened: &Media) -> Result<Details> {
         season_id,
     })
 }
+
+/// A logo's width over its height, and whether it is light enough to read
+/// on black: the mean luminance of its pixels, weighted by how opaque each
+/// is, must be over `LIGHT_LOGO`. Worked out once per picture and kept.
+fn logo_look(path: &std::path::Path) -> Option<(f32, bool)> {
+    use std::{collections::HashMap, sync::Mutex};
+    static SEEN: Mutex<Option<HashMap<PathBuf, (f32, bool)>>> = Mutex::new(None);
+    if let Some(known) = SEEN.lock().ok().and_then(|seen| seen.as_ref()?.get(path).copied()) {
+        return Some(known);
+    }
+    // Saved as .jpg like every picture, but logos are PNGs: read the format
+    // from the bytes, not the name.
+    let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    if picture.height() == 0 {
+        return None;
+    }
+    let aspect = picture.width() as f32 / picture.height() as f32;
+    // sRGB to linear light, for relative luminance.
+    let linear = |c: u8| {
+        let c = c as f32 / 255.;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (mut weight, mut sum) = (0f64, 0f64);
+    for pixel in picture.thumbnail(256, 256).to_rgba8().pixels() {
+        let [r, g, b, a] = pixel.0;
+        let alpha = a as f64 / 255.;
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+        weight += alpha;
+        sum += alpha * luminance as f64;
+    }
+    let light = weight > 0. && sum / weight > LIGHT_LOGO;
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (aspect, light));
+    }
+    Some((aspect, light))
+}
+
+/// Logos at or under this mean luminance (linear, 0 to 1) count as dark.
+/// About 2.6 to 1 contrast against black. 17 Again's near-black logo is
+/// 0.04; the darkest readable ones seen (Avengers' grey metal) are 0.16.
+const LIGHT_LOGO: f64 = 0.08;
 
 /// The episodes of one season, without their pictures (see `still`).
 pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<Vec<Episode>> {

@@ -19,7 +19,11 @@ const OVERLAY: u32 = 0x45475a;
 const LAVENDER: u32 = 0xb4befe;
 
 /// Height of the keyboard window, in layout pixels.
-pub const HEIGHT: f32 = 430.;
+pub const HEIGHT: f32 = 440.;
+/// Space kept clear between the keys and the edge of the screen they sit
+/// at: TVs can crop the outer few percent of the picture (title safe is
+/// 5%, 54 at 1080p).
+const SAFE: f32 = 60.;
 
 // ---------------------------------------------------------------- typing --
 
@@ -180,6 +184,9 @@ pub struct KeyboardView {
     /// the field is the home screen's own). Only changes the help line; the
     /// home screen handles the key.
     pub b_closes: bool,
+    /// Drawn on solid black instead of see-through (on the search page,
+    /// whose results are laid out above it).
+    pub opaque: bool,
 }
 
 impl KeyboardView {
@@ -204,6 +211,7 @@ impl KeyboardView {
             opened: Instant::now(),
             at_top: false,
             b_closes: false,
+            opaque: false,
         }
     }
 
@@ -225,6 +233,12 @@ impl KeyboardView {
 
     fn upper(&self) -> bool {
         self.shift || self.caps
+    }
+
+    /// What a text key types: a single letter follows shift and caps; the
+    /// longer keys (".com", "https://") always type as written.
+    fn typed(&self, text: &'static str) -> String {
+        if self.upper() && text.chars().count() == 1 { text.to_uppercase() } else { text.to_string() }
     }
 
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -263,9 +277,11 @@ impl KeyboardView {
     fn press(&mut self, cell: Cell) {
         match cell {
             Cell::Text(text) => {
-                let text = if self.upper() { text.to_uppercase() } else { text.to_string() };
-                self.typist.borrow_mut().text(&text);
-                self.shift = false;
+                self.typist.borrow_mut().text(&self.typed(text));
+                // Shift is used up by a letter, not by ".com" and the like.
+                if text.chars().count() == 1 {
+                    self.shift = false;
+                }
             }
             Cell::Shift => {
                 if self.caps {
@@ -308,8 +324,7 @@ impl Render for KeyboardView {
 
         let label = |cell: Cell| -> String {
             match cell {
-                Cell::Text(text) if self.upper() => text.to_uppercase(),
-                Cell::Text(text) => text.to_string(),
+                Cell::Text(text) => self.typed(text),
                 Cell::Shift if self.caps => "⇪ Caps".into(),
                 Cell::Shift => "⇧ Shift".into(),
                 Cell::Symbols if self.symbols => "abc".into(),
@@ -349,7 +364,8 @@ impl Render for KeyboardView {
             .items_center()
             .justify_end()
             .when(self.at_top, |area| area.justify_start())
-            .py(u(20.))
+            .pt(u(if self.at_top { SAFE } else { 12. }))
+            .pb(u(if self.at_top { 12. } else { SAFE }))
             .font_family("Patrick Hand")
             .child(
                 div()
@@ -365,7 +381,7 @@ impl Render for KeyboardView {
                     .rounded(u(20.))
                     // See-through black, so the app behind stays readable and
                     // the panel rests.
-                    .bg(hsla(0., 0., 0., 0.62))
+                    .bg(hsla(0., 0., 0., if self.opaque { 1. } else { 0.62 }))
                     .border_2()
                     .border_color(rgb(OVERLAY))
                     .child(keys)
