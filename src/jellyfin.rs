@@ -888,7 +888,8 @@ pub enum PlayerEvent {
 /// first time; call it off the interface thread.
 pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> Option<PathBuf> {
     let index = ((at / trickplay.interval) as u32).min(trickplay.count.saturating_sub(1));
-    let per_sheet = trickplay.columns * trickplay.rows;
+    // Jellyfin's numbers, so never divide by a zero from it.
+    let per_sheet = trickplay.columns.checked_mul(trickplay.rows).filter(|count| *count > 0)?;
     let sheet = index / per_sheet;
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(format!(".cache/molcajete/trickplay/{id}-{}", trickplay.width));
     let frame = dir.join(format!("{index}.jpg"));
@@ -1011,12 +1012,20 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         // keep the next player waiting or the controls on screen.
         let (exited, on_exit) = std::sync::mpsc::channel::<()>();
         let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Set when mpv says the file played to its end. Exit code 0 alone is
+        // not enough: mpv's own `q` and closing its window also exit with 0.
+        let reached_end = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (read_done, on_read_done) = std::sync::mpsc::channel::<()>();
         {
-            let (gone, on_event, socket) = (gone.clone(), on_event.clone(), socket.clone());
+            let (gone, on_event, socket, reached_end) = (gone.clone(), on_event.clone(), socket.clone(), reached_end.clone());
             std::thread::spawn(move || {
-                // 0 only at the end of the file: stopping sends QUIT_ASKED,
-                // a kill leaves no code, a file that cannot play gives 2.
-                let finished = child.wait().is_ok_and(|status| status.code() == Some(0));
+                // Stopping sends QUIT_ASKED, a kill leaves no code, a file
+                // that cannot play gives 2.
+                let clean = child.wait().is_ok_and(|status| status.code() == Some(0));
+                // The `end-file` line may still be on its way through the
+                // socket; the reader is done once mpv has closed it.
+                let _ = on_read_done.recv_timeout(Duration::from_secs(1));
+                let finished = clean && reached_end.load(std::sync::atomic::Ordering::Relaxed);
                 gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Ok(mut current) = CURRENT_PLAYER.lock()
                     && *current == Some((playback, Some(pid)))
@@ -1052,6 +1061,9 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             let mut duration = 0f64;
             for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                if event["event"] == "end-file" && event["reason"] == "eof" {
+                    reached_end.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if event["event"] == "property-change" {
                     match event["id"].as_u64() {
                         Some(1) => position = event["data"].as_f64().unwrap_or(position),
@@ -1081,6 +1093,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 }
             }
         }
+        drop(read_done);
         let _ = on_exit.recv();
         // The reporter sends `Stopped` once this, the final report, is done.
         report("/Sessions/Playing/Stopped", position, paused);

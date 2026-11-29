@@ -81,19 +81,23 @@ impl Home {
         if self.idle_for() >= waits().pan { Duration::from_millis(250) } else { Duration::from_millis(500) }
     }
 
-    /// The picture for turn `turn` of the dimmed screen: one of the other
-    /// pictures on the shelves, a different one each time.
+    /// The picture for turn `turn` of the dimmed screen: the shelves'
+    /// pictures in order, skipping the one already showing. The list keeps
+    /// the showing picture in it, so its order stays the same from turn to
+    /// turn and every picture comes round.
     pub(super) fn turn_picture(&self, turn: usize, now_showing: Option<&PathBuf>) -> Option<PathBuf> {
         let mut pictures: Vec<&PathBuf> = Vec::new();
         for picture in self.shelves.iter().flat_map(|shelf| &shelf.items).filter_map(|item| item.hero.as_ref()) {
-            if Some(picture) != now_showing && !pictures.contains(&picture) {
+            if !pictures.contains(&picture) {
                 pictures.push(picture);
             }
         }
-        if pictures.is_empty() {
+        let others = pictures.iter().filter(|picture| Some(**picture) != now_showing).count();
+        if others == 0 {
             return None;
         }
-        // A large odd step walks through them in a scattered order.
-        Some(pictures[turn.wrapping_mul(2_654_435_761) % pictures.len()].clone())
+        let at = turn % pictures.len();
+        let pick = if Some(pictures[at]) == now_showing { pictures[(at + 1) % pictures.len()] } else { pictures[at] };
+        Some(pick.clone())
     }
 }

@@ -374,7 +374,10 @@ impl PlayerView {
 
     /// The next episode, once its countdown has run out.
     pub fn next_due(&mut self) -> Option<Media> {
-        if self.next.as_ref().is_some_and(|card| card.pop.up() && card.left <= 0.) {
+        // The same holds that stop the countdown: a render can reach zero
+        // just before the tracks panel opens or a scrub starts.
+        let held = self.paused || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.demo.is_some());
+        if !held && self.next.as_ref().is_some_and(|card| card.pop.up() && card.left <= 0.) {
             self.close_next(true)
         } else {
             None
