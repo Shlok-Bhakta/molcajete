@@ -28,6 +28,12 @@ nix run github:Shlok-Bhakta/molcajete              # full screen
 nix run github:Shlok-Bhakta/molcajete -- --windowed
 ```
 
+Every push to `main` is built by CI and published to a small binary cache at
+`https://shlok-bhakta.github.io/molcajete` (key
+`molcajete.cache-1:1yyQtkRb/7f3TQ2hummCEyAftpUseAOz55xvBeHbzIo=`), so
+`nix run` downloads it instead of compiling. Accept the flake's settings when
+asked, or add the cache to your Nix configuration.
+
 To work on it:
 
 ```sh

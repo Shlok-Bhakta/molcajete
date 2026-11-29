@@ -1,6 +1,12 @@
 {
   description = "molcajete: a TV console home screen driven by game controllers";
 
+  # Prebuilt by CI on every push to main (see .github/workflows/build.yml).
+  nixConfig = {
+    extra-substituters = [ "https://shlok-bhakta.github.io/molcajete" ];
+    extra-trusted-public-keys = [ "molcajete.cache-1:1yyQtkRb/7f3TQ2hummCEyAftpUseAOz55xvBeHbzIo=" ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     # GPUI tracks a specific Rust release, so the toolchain is pinned here

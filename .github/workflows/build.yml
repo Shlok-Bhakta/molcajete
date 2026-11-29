@@ -1,0 +1,68 @@
+# Builds the flake on every push to main and publishes the result as a small,
+# signed Nix binary cache on GitHub Pages:
+#   https://shlok-bhakta.github.io/molcajete
+# Machines that use molcajete download it from there instead of compiling GPUI
+# and its dependencies. Only paths cache.nixos.org does not already have are
+# published, so the cache holds just molcajete itself.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+
+      - name: Build
+        run: nix build -L .#default --print-out-paths > out-paths
+
+      - name: Check the dev shell evaluates
+        run: nix develop -c true
+
+      - name: Sign and export to a binary cache folder
+        if: github.event_name != 'pull_request'
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          printf '%s' "$NIX_SIGNING_KEY" > "$RUNNER_TEMP/key"
+          nix store sign --key-file "$RUNNER_TEMP/key" --recursive $(cat out-paths)
+          rm "$RUNNER_TEMP/key"
+          nix copy --to "file://$PWD/_site?compression=zstd" $(cat out-paths)
+          # Drop everything cache.nixos.org already serves.
+          for info in _site/*.narinfo; do
+            path=$(sed -n 's/^StorePath: //p' "$info")
+            if nix path-info --store https://cache.nixos.org "$path" >/dev/null 2>&1; then
+              rm -f "_site/$(sed -n 's/^URL: //p' "$info")" "$info"
+            fi
+          done
+          echo "Published:"; grep -h '^StorePath' _site/*.narinfo
+          du -sh _site
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
