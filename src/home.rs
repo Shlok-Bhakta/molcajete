@@ -165,6 +165,11 @@ impl Home {
                         let _ = handle.update(cx, |view, _, cx| {
                             if view.in_front != player_in_front {
                                 view.in_front = player_in_front;
+                                // Coming to the front (mpv starting, or going
+                                // back to it) shows the controls for a moment.
+                                if player_in_front {
+                                    view.show();
+                                }
                                 cx.notify();
                             }
                         });
@@ -497,7 +502,10 @@ impl Home {
             Event::Library(media) => self.set_media_shelves(media, true),
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
+            // Reloading watch data is right whichever playback stopped.
+            Event::Player(_, PlayerEvent::Stopped) => self.reload_watch_data(),
             Event::Player(playback, _) if self.playback != Some(playback) => {}
+            Event::Player(_, PlayerEvent::Exited) => self.close_player(cx),
             Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
@@ -514,22 +522,6 @@ impl Home {
             Event::Player(_, PlayerEvent::Failed(error)) => {
                 self.close_player(cx);
                 self.notify("Could not play", error, RED);
-            }
-            Event::Player(_, PlayerEvent::Stopped) => {
-                self.close_player(cx);
-                // Continue watching and Next up have changed, and so has an
-                // open details page.
-                if let Some(page) = &self.detail {
-                    page.refresh();
-                }
-                if let Some(session) = self.jellyfin.clone() {
-                    let events = self.events.clone();
-                    std::thread::spawn(move || {
-                        if let Ok(shelves) = jellyfin::shelves(&session) {
-                            let _ = events.unbounded_send(Event::Shelves(shelves));
-                        }
-                    });
-                }
             }
             Event::Preview(id, at, path) => {
                 if let Some(handle) = self.player {
@@ -587,6 +579,22 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+    }
+
+    /// Continue watching, Next up and an open details page change after
+    /// something has been watched.
+    fn reload_watch_data(&mut self) {
+        if let Some(page) = &self.detail {
+            page.refresh();
+        }
+        if let Some(session) = self.jellyfin.clone() {
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                if let Ok(shelves) = jellyfin::shelves(&session) {
+                    let _ = events.unbounded_send(Event::Shelves(shelves));
+                }
+            });
+        }
     }
 
     /// Takes the controls away and brings the background back.

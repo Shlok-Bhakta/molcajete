@@ -48,6 +48,10 @@ fn get(path: &str, token: Option<&str>) -> Result<Value> {
 
 fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
     let mut response = ureq::post(format!("{}{path}", server()))
+        // Playback reports must not hang a player's thread on a stuck server.
+        .config()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
         .header("Authorization", authorization(token))
         .send_json(body)
         .map_err(|error| error.to_string())?;
@@ -643,23 +647,34 @@ pub const PLAYER_APP_ID: &str = "mpv";
 static CURRENT_PLAYER: std::sync::Mutex<Option<(u64, Option<u32>)>> = std::sync::Mutex::new(None);
 static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+/// True from the moment an mpv is spawned until it has been reaped. A new
+/// player waits for it to go false, so two mpv processes never overlap (they
+/// share the control socket). Reaping does not wait on Jellyfin.
+static PLAYER_BUSY: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+fn take_player_slot() {
+    let (busy, changed) = &PLAYER_BUSY;
+    let mut busy = busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while *busy {
+        busy = changed.wait(busy).unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    *busy = true;
 }
 
-/// Asks a player to quit over the socket, ends it if it has not after 1.5 s,
-/// and returns once it is gone.
+fn free_player_slot() {
+    let (busy, changed) = &PLAYER_BUSY;
+    *busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+    changed.notify_all();
+}
+
+/// Asks a player to quit over the socket and ends it if it has not after
+/// 1.5 s. Its own thread reaps it.
 fn end_player(pid: u32) {
     player_command(json!(["quit"]));
-    for _ in 0..15 {
-        if !alive(pid) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
-    while alive(pid) {
-        std::thread::sleep(Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(1500));
+    // A process already reaped is gone from /proc; a zombie ignores the signal.
+    if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
     }
 }
 
@@ -686,7 +701,10 @@ fn player_socket() -> PathBuf {
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
     Position { position: f64, duration: f64, paused: bool },
-    /// mpv exited and the final position has been reported.
+    /// mpv exited: the controls can go.
+    Exited,
+    /// The final position has been reported (or the report gave up): watch
+    /// data can be reloaded.
     Stopped,
     /// mpv could not be started.
     Failed(String),
@@ -740,9 +758,13 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
     let previous = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.replace((playback, None)));
     std::thread::spawn(move || {
         if let Some((_, Some(pid))) = previous {
-            end_player(pid);
+            std::thread::spawn(move || end_player(pid));
         }
+        // Wait until no mpv exists (the old one reaped), then check this
+        // playback is still wanted.
+        take_player_slot();
         if !owns(playback) {
+            free_player_slot();
             return; // Stopped, or another video chosen, before this one started.
         }
         let socket = player_socket();
@@ -772,6 +794,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         let mut child = match child {
             Ok(child) => child,
             Err(error) => {
+                free_player_slot();
                 if let Ok(mut current) = CURRENT_PLAYER.lock()
                     && current.is_some_and(|(owner, _)| owner == playback)
                 {
@@ -792,8 +815,22 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             // Given up while mpv was starting.
             let _ = child.kill();
             let _ = child.wait();
+            free_player_slot();
             return;
         }
+        // Reap mpv on its own thread, so a slow Jellyfin report can never
+        // keep the next player waiting or the controls on screen.
+        let (exited, on_exit) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            if let Ok(mut current) = CURRENT_PLAYER.lock()
+                && *current == Some((playback, Some(pid)))
+            {
+                *current = None;
+            }
+            free_player_slot();
+            let _ = exited.send(());
+        });
         let token = Some(session.token.as_str());
         let report = |path: &str, position: f64, paused: bool| {
             let ticks = (position * 10_000_000.) as u64;
@@ -840,13 +877,9 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 }
             }
         }
-        let _ = child.wait();
-        if let Ok(mut current) = CURRENT_PLAYER.lock()
-            && *current == Some((playback, Some(pid)))
-        {
-            *current = None;
-        }
-        // Report first, so whatever reloads on `Stopped` sees the final position.
+        let _ = on_exit.recv();
+        on_event(playback, PlayerEvent::Exited);
+        // Report before `Stopped`, so whatever reloads then sees the final position.
         report("/Sessions/Playing/Stopped", position, paused);
         on_event(playback, PlayerEvent::Stopped);
     });

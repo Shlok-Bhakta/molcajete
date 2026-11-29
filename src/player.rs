@@ -68,7 +68,9 @@ impl PlayerView {
             shown_at: Instant::now(),
             last_input: Instant::now(),
             note: None,
-            in_front: true,
+            // Shown once mpv takes the focus; until then the home screen is
+            // still in front.
+            in_front: false,
         }
     }
 
