@@ -21,6 +21,13 @@ use gpui_platform::application;
 actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Quit]);
 
 fn main() {
+    // The packaging points LD_LIBRARY_PATH at the libraries this app opens at
+    // run time (Vulkan, Wayland). The loader has already read it by now, so
+    // drop it: everything launched from here (mpv, Steam, Chrome) must use
+    // its own libraries, or it can load mismatched ones and fail to start.
+    // Safe: nothing else is running yet.
+    unsafe { std::env::remove_var("LD_LIBRARY_PATH") };
+
     let windowed = std::env::args().any(|arg| arg == "--windowed");
 
     application().run(move |cx: &mut App| {

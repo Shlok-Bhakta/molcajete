@@ -2859,6 +2859,7 @@ dependencies = [
  "gilrs",
  "gpui",
  "gpui_platform",
+ "image",
  "libc",
  "qrcode",
  "serde",

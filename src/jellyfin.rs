@@ -219,7 +219,11 @@ fn media(item: &Value, token: Option<&str>) -> Option<Media> {
     } else {
         item["ParentThumbItemId"].as_str().map(|parent| (parent.to_string(), "Thumb"))
     };
-    let tile = thumb.clone().or_else(|| backdrop.clone()).and_then(|(owner, kind)| picture(&owner, kind, 720, token));
+    let tile = thumb
+        .clone()
+        .or_else(|| backdrop.clone())
+        .and_then(|(owner, kind)| picture(&owner, kind, 720, token))
+        .and_then(|path| crate::library::tile_picture(&path));
     let hero = backdrop.and_then(|(owner, kind)| picture(&owner, kind, 1920, token));
 
     Some(Media { id, title, line, tile, hero, path: item["Path"].as_str().map(String::from), resume_ticks })

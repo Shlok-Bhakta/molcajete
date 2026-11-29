@@ -689,7 +689,10 @@ impl Render for Home {
             shelf.items.iter().enumerate().skip(focused_index.saturating_sub(1)).take(6).map(|(index, item)| {
                 let on = index == focused_index;
                 let running = self.running(item);
-                let (w, h) = if on { (368., 172.) } else { (300., 140.) };
+                // The inside of a tile (less 6 padding and 4 border on each
+                // side) is exactly 16:9, the shape every tile picture is cut to.
+                let w: f32 = if on { 368. } else { 300. };
+                let h = (w - 20.) * 9. / 16. + 20.;
                 let face = match (&item.brand, &item.tile) {
                     (Some(brand), _) => div()
                         .size_full()
@@ -725,10 +728,14 @@ impl Render for Home {
                                 .child(item.title.clone()),
                         )
                         .into_any_element(),
-                    (None, Some(tile)) => img(tile.clone())
+                    // The picture is cropped to the tile, never spilling past the ring.
+                    (None, Some(tile)) => div()
                         .size_full()
+                        .overflow_hidden()
                         .rounded(u(14.))
-                        .object_fit(ObjectFit::Cover)
+                        // Children are clipped to a rectangle, so the picture
+                        // rounds its own corners.
+                        .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill))
                         .into_any_element(),
                     (None, None) => div()
                         .size_full()
@@ -753,6 +760,7 @@ impl Render for Home {
                 };
                 div()
                     .relative()
+                    .flex_none()
                     .w(u(w))
                     .h(u(h))
                     .p(u(6.))

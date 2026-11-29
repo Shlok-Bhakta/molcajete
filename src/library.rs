@@ -165,7 +165,8 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
         // Steam names the wide picture differently from game to game.
         tile: ["header.jpg", "library_header.jpg", "library_hero.jpg"]
             .iter()
-            .find_map(|name| existing(&art.join(id).join(name))),
+            .find_map(|name| existing(&art.join(id).join(name)))
+            .and_then(|path| tile_picture(&path)),
         hero: existing(&art.join(id).join("library_hero.jpg")),
         command: format!("steam steam://rungameid/{id}"),
         window: Some(Match::app(&format!("steam_app_{id}"))),
@@ -223,6 +224,28 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf) -> Shelf {
             })
             .collect(),
     }
+}
+
+/// Returns a copy of a tile picture cropped to exactly 16:9 (from the middle),
+/// made once and kept in `~/.cache/molcajete/tiles`. Tiles are 16:9 inside,
+/// so the picture fills them exactly and all four corners round.
+pub fn tile_picture(path: &Path) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles");
+    let name = path.to_string_lossy().replace('/', "_");
+    let out = dir.join(format!("{name}.jpg"));
+    if out.exists() {
+        return Some(out);
+    }
+    let picture = image::open(path).ok()?;
+    let (width, height) = (picture.width(), picture.height());
+    let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
+    if (crop_w, crop_h) == (width, height) {
+        return Some(path.to_path_buf());
+    }
+    let cropped = picture.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h).to_rgb8();
+    std::fs::create_dir_all(&dir).ok()?;
+    cropped.save(&out).ok()?;
+    Some(out)
 }
 
 /// Finds an installed app's icon in the usual icon folders, biggest first.
