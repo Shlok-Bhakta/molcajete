@@ -5,6 +5,7 @@
 mod home;
 mod input;
 mod library;
+mod windows;
 
 use std::borrow::Cow;
 
@@ -13,7 +14,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
-actions!(molcajete, [Left, Right, Up, Down, Select, Back, Quit]);
+actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Quit]);
 
 fn main() {
     let windowed = std::env::args().any(|arg| arg == "--windowed");
@@ -32,6 +33,7 @@ fn main() {
             KeyBinding::new("down", Down, None),
             KeyBinding::new("enter", Select, None),
             KeyBinding::new("escape", Back, None),
+            KeyBinding::new("x", Secondary, None),
             KeyBinding::new("ctrl-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());

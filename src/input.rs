@@ -23,6 +23,9 @@ pub enum Nav {
     Home,
     /// Select and Start held together: close whatever is in front.
     Close,
+    /// X (the left face button): close the focused tile's app, from the home
+    /// screen only.
+    Secondary,
 }
 
 /// How far a stick has to tilt before it counts as a direction.
@@ -86,6 +89,7 @@ fn read_pads(send: UnboundedSender<Nav>) {
                 EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
                 EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
                 EventType::ButtonPressed(Button::Mode, _) => Some(Nav::Home),
+                EventType::ButtonPressed(Button::West, _) => Some(Nav::Secondary),
                 EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }

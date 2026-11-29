@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::windows::Match;
+
 /// One thing on a shelf.
 #[derive(Clone)]
 pub struct Item {
@@ -17,6 +19,8 @@ pub struct Item {
     pub hero: Option<PathBuf>,
     /// Shell command that opens it.
     pub command: String,
+    /// How to find its window once it is open.
+    pub window: Option<Match>,
 }
 
 pub struct Shelf {
@@ -35,24 +39,34 @@ pub fn shelves() -> Vec<Shelf> {
 }
 
 fn apps() -> Vec<Item> {
-    let app = |title: &str, line: &str, command: &str| Item {
+    let app = |title: &str, line: &str, command: &str, window: Match| Item {
         title: title.into(),
         line: line.into(),
         tile: None,
         hero: None,
         command: command.into(),
+        window: Some(window),
     };
     vec![
-        app("Steam", "Store, friends and settings", "steam steam://open/bigpicture"),
+        app(
+            "Steam",
+            "Store, friends and settings",
+            "steam steam://open/bigpicture",
+            Match::titled("steamwebhelper", "Steam Big Picture Mode"),
+        ),
         app(
             "Jellyfin",
             "Shows and movies on this machine",
-            "google-chrome-stable --kiosk --ozone-platform=wayland http://localhost:8096",
+            // Jellyfin's own client in its TV layout: moves with a controller
+            // and plays through mpv.
+            "jellyfin-desktop --tv --fullscreen",
+            Match::app("org.jellyfin.JellyfinDesktop"),
         ),
         app(
             "Browser",
             "Chrome, for anything with a web page",
             "google-chrome-stable --start-fullscreen --ozone-platform=wayland",
+            Match::app("google-chrome"),
         ),
     ]
 }
@@ -108,6 +122,7 @@ fn steam_games() -> Vec<Item> {
                     .find_map(|name| existing(&art.join(&id).join(name))),
                 hero: existing(&art.join(&id).join("library_hero.jpg")),
                 command: format!("steam steam://rungameid/{id}"),
+                window: Some(Match::app(&format!("steam_app_{id}"))),
                 title,
             });
         }
