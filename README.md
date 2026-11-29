@@ -1,0 +1,82 @@
+# molcajete
+
+A home screen for a PC that lives under a TV and is driven by game controllers.
+It replaces the desktop: the machine boots straight into it, and from there you
+start a game, a show or a browser without touching a keyboard.
+
+A molcajete is the stone mortar guacamole is made in. The machine this was
+built for is called `guac`.
+
+**Status: early.** The home screen runs, reads the installed Steam library and
+launches things. Everything under "Planned" is not written yet.
+
+## What it does today
+
+- Shows the installed Steam games (read from Steam's own files) and a few apps.
+- The focused item's art fills the screen and fades into true black.
+- Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
+  opens the focused item.
+- Drifts the whole interface slowly so no bright pixel rests in one place,
+  which matters on an OLED TV.
+
+## Run it
+
+It needs Linux with Wayland and a Vulkan driver.
+
+```sh
+nix run github:Shlok-Bhakta/molcajete              # full screen
+nix run github:Shlok-Bhakta/molcajete -- --windowed
+```
+
+To work on it:
+
+```sh
+nix develop
+cargo run -- --windowed
+```
+
+| Input | Action |
+|---|---|
+| D-pad, left stick, arrow keys | Move |
+| A, Enter | Open |
+| B, Escape | Back |
+| Ctrl+Q | Quit |
+
+## Use it as the session on NixOS
+
+Add the flake as an input and start `molcajete` from a small Wayland
+compositor such as labwc, in place of a desktop. The machine it was written
+for does this in
+[`system/features/console-session`](https://github.com/Shlok-Bhakta/nixos-config/tree/main/system/features/console-session).
+
+## How it is built
+
+- **Rust**, with [GPUI](https://www.gpui.rs/) (the UI framework from the Zed
+  editor) for layout, text and drawing. GPUI is taken from Zed's repository at
+  a pinned commit, because the overlay window type the in-game menu needs is
+  not in the crates.io release yet.
+- **gilrs** reads controllers. GPUI itself only knows keyboards and pointers.
+- No web view and no Electron.
+
+## Rules for the screen
+
+These exist to protect an OLED panel and apply to every screen that gets added:
+
+- Everything drifts. Nothing bright stays on the same pixels.
+- Nothing bright is thicker than a thin line unless it is a picture. Focus is
+  a ring, never a filled block.
+- Black is true black, so those pixels are off.
+
+## Planned
+
+- A quick menu drawn over a running game (volume, keyboard, sleep, quit).
+- An on-screen keyboard that types into any app.
+- Jellyfin shows and movies on the home screen, played through mpv.
+- Phones as extra controllers, joined by scanning a QR code.
+- System settings: network, Bluetooth, sound, picture.
+- Dimming and a rotating backdrop when nobody is using it.
+
+## Licence
+
+MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
+`assets/fonts/OFL.txt`.

@@ -1,0 +1,19 @@
+[package]
+name = "molcajete"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A TV console home screen for a living-room PC, driven by game controllers"
+repository = "https://github.com/Shlok-Bhakta/molcajete"
+
+[dependencies]
+# GPUI from Zed's repository: the crates.io release has no Wayland layer-shell
+# windows, which the in-game overlay needs. Pinned to one commit.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["wayland"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["wayland"] }
+futures = "0.3"
+gilrs = "0.11"
+
+[profile.release]
+opt-level = 3
+debug = "line-tables-only"
