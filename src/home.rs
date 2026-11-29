@@ -116,6 +116,8 @@ pub struct Home {
     player: Option<WindowHandle<PlayerView>>,
     /// Which playback the controls belong to.
     playback: Option<u64>,
+    /// The number of the newest short-list read applied.
+    shelves_asked: u64,
     /// The search page, while it is open (search.rs).
     search: Option<search::Search>,
     /// A show's or movie's details page, drawn over the shelves. The shelves
@@ -127,7 +129,8 @@ pub struct Home {
 enum Event {
     Code(String, String),
     SignedIn(Session),
-    Shelves(Vec<MediaShelf>),
+    /// Short lists, numbered by when they were asked for (see `ask_number`).
+    Shelves(u64, Vec<MediaShelf>),
     /// One shelf per Jellyfin library (browse.rs).
     Library(Vec<MediaShelf>),
     /// Pictures fetched after their tiles were shown.
@@ -303,6 +306,7 @@ impl Home {
             previous_hero: None,
             player: None,
             playback: None,
+            shelves_asked: 0,
             search: None,
             detail: None,
         };
@@ -462,9 +466,10 @@ impl Home {
         let events = self.events.clone();
         std::thread::spawn(move || {
             loop {
+                let asked = ask_number();
                 match jellyfin::shelves(&session) {
                     Ok(shelves) => {
-                        if events.unbounded_send(Event::Shelves(shelves)).is_err() {
+                        if events.unbounded_send(Event::Shelves(asked, shelves)).is_err() {
                             return;
                         }
                     }
@@ -498,7 +503,13 @@ impl Home {
                 self.load_library(session.clone());
                 self.jellyfin = Some(session);
             }
-            Event::Shelves(media) => self.set_media_shelves(media, false),
+            // A read that started earlier but finished later is stale.
+            Event::Shelves(asked, media) => {
+                if asked > self.shelves_asked {
+                    self.shelves_asked = asked;
+                    self.set_media_shelves(media, false);
+                }
+            }
             Event::Library(media) => self.set_media_shelves(media, true),
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
@@ -571,7 +582,17 @@ impl Home {
             ..Default::default()
         };
         let view_media = media.clone();
-        if let Ok(handle) = cx.open_window(options, |_, cx| cx.new(|cx| PlayerView::new(view_media, cx))) {
+        // An mpv already in front (one video replacing another) keeps the
+        // controls; otherwise they appear when mpv takes the focus.
+        let in_front = self.screen.player_in_front();
+        let view = move |cx: &mut gpui::App| {
+            cx.new(|cx| {
+                let mut view = PlayerView::new(view_media, cx);
+                view.in_front = in_front;
+                view
+            })
+        };
+        if let Ok(handle) = cx.open_window(options, |_, cx| view(cx)) {
             self.player = Some(handle);
         }
         let events = self.events.clone();
@@ -590,8 +611,9 @@ impl Home {
         if let Some(session) = self.jellyfin.clone() {
             let events = self.events.clone();
             std::thread::spawn(move || {
+                let asked = ask_number();
                 if let Ok(shelves) = jellyfin::shelves(&session) {
-                    let _ = events.unbounded_send(Event::Shelves(shelves));
+                    let _ = events.unbounded_send(Event::Shelves(asked, shelves));
                 }
             });
         }
@@ -1301,6 +1323,12 @@ fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
             .child(div().flex().flex_col().children(rows))
             .into_any_element(),
     )
+}
+
+/// Numbers each read of the short lists in the order they start.
+fn ask_number() -> u64 {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    ASKED.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.

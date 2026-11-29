@@ -667,10 +667,10 @@ fn free_player_slot() {
     changed.notify_all();
 }
 
-/// Asks a player to quit over the socket and ends it if it has not after
+/// Asks a player to quit over its socket and ends it if it has not after
 /// 1.5 s. Its own thread reaps it.
-fn end_player(pid: u32) {
-    player_command(json!(["quit"]));
+fn end_player(playback: u64, pid: u32) {
+    send_to(playback, &json!(["quit"]));
     std::thread::sleep(Duration::from_millis(1500));
     // A process already reaped is gone from /proc; a zombie ignores the signal.
     if std::path::Path::new(&format!("/proc/{pid}")).exists() {
@@ -681,9 +681,9 @@ fn end_player(pid: u32) {
 /// Ends the player this app started, if any. A playback still starting
 /// sees it has been given up and does not start mpv.
 pub fn stop_player() {
-    let Some((_, pid)) = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.take()) else { return };
+    let Some((playback, pid)) = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.take()) else { return };
     if let Some(pid) = pid {
-        std::thread::spawn(move || end_player(pid));
+        std::thread::spawn(move || end_player(playback, pid));
     }
 }
 
@@ -692,9 +692,17 @@ fn owns(playback: u64) -> bool {
     CURRENT_PLAYER.lock().is_ok_and(|current| current.is_some_and(|(owner, _)| owner == playback))
 }
 
-fn player_socket() -> PathBuf {
+/// Each playback's mpv gets its own control socket, so a command or a
+/// position read can only ever reach the player it was meant for.
+fn player_socket(playback: u64) -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    dir.join("molcajete-mpv.sock")
+    dir.join(format!("molcajete-mpv-{playback}.sock"))
+}
+
+fn send_to(playback: u64, command: &Value) {
+    if let Ok(mut stream) = UnixStream::connect(player_socket(playback)) {
+        let _ = stream.write_all(format!("{}\n", json!({ "command": command })).as_bytes());
+    }
 }
 
 /// What the player overlay needs to know, sent as it changes.
@@ -750,15 +758,16 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
 /// a few times a second, then `Stopped` (or `Failed`), each with this
 /// playback's number, which is also returned; events from any other playback
 /// should be ignored.
-pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) + Send + 'static) -> u64 {
+pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) + Send + Sync + 'static) -> u64 {
+    let on_event = std::sync::Arc::new(on_event);
     // One player at a time: claim the player now, so a second press cannot
     // start another, and end the old one before starting (they share the
     // control socket).
     let playback = NEXT_PLAYBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let previous = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.replace((playback, None)));
     std::thread::spawn(move || {
-        if let Some((_, Some(pid))) = previous {
-            std::thread::spawn(move || end_player(pid));
+        if let Some((old, Some(pid))) = previous {
+            std::thread::spawn(move || end_player(old, pid));
         }
         // Wait until no mpv exists (the old one reaped), then check this
         // playback is still wanted.
@@ -767,7 +776,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             free_player_slot();
             return; // Stopped, or another video chosen, before this one started.
         }
-        let socket = player_socket();
+        let socket = player_socket(playback);
         let _ = std::fs::remove_file(&socket);
         let source = media
             .path
@@ -821,16 +830,24 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         // Reap mpv on its own thread, so a slow Jellyfin report can never
         // keep the next player waiting or the controls on screen.
         let (exited, on_exit) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            if let Ok(mut current) = CURRENT_PLAYER.lock()
-                && *current == Some((playback, Some(pid)))
-            {
-                *current = None;
-            }
-            free_player_slot();
-            let _ = exited.send(());
-        });
+        let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let (gone, on_event, socket) = (gone.clone(), on_event.clone(), socket.clone());
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                gone.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Ok(mut current) = CURRENT_PLAYER.lock()
+                    && *current == Some((playback, Some(pid)))
+                {
+                    *current = None;
+                }
+                let _ = std::fs::remove_file(&socket);
+                free_player_slot();
+                // The controls go now, whatever the reporting is doing.
+                on_event(playback, PlayerEvent::Exited);
+                let _ = exited.send(());
+            });
+        }
         let token = Some(session.token.as_str());
         let report = |path: &str, position: f64, paused: bool| {
             let ticks = (position * 10_000_000.) as u64;
@@ -840,11 +857,15 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             }
         };
 
-        // Wait for mpv's control socket.
+        // Wait for this mpv's control socket, giving up if it has exited.
         let stream = (0..50).find_map(|_| {
             std::thread::sleep(Duration::from_millis(100));
-            UnixStream::connect(&socket).ok()
+            if gone.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(None);
+            }
+            UnixStream::connect(&socket).ok().map(Some)
         });
+        let stream = stream.flatten();
         let (mut position, mut paused) = (start as f64, false);
         report("/Sessions/Playing", position, paused);
         if let Some(mut stream) = stream {
@@ -878,7 +899,6 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             }
         }
         let _ = on_exit.recv();
-        on_event(playback, PlayerEvent::Exited);
         // Report before `Stopped`, so whatever reloads then sees the final position.
         report("/Sessions/Playing/Stopped", position, paused);
         on_event(playback, PlayerEvent::Stopped);
@@ -888,7 +908,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
 
 /// Sends a command to the playing mpv, if there is one.
 pub fn player_command(command: Value) {
-    if let Ok(mut stream) = UnixStream::connect(player_socket()) {
-        let _ = stream.write_all(format!("{}\n", json!({ "command": command })).as_bytes());
+    if let Some((playback, _)) = CURRENT_PLAYER.lock().ok().and_then(|current| *current) {
+        send_to(playback, &command);
     }
 }
