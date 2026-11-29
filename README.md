@@ -46,8 +46,9 @@ cargo run -- --windowed
 | D-pad, left stick, arrow keys | Move |
 | A, Enter | Open |
 | B, Escape | Back |
-| Home button | Back to the home screen; a game keeps running behind it |
-| Select + Start together | Close the app or game in front and return here |
+| Select + Start together | Back here from any game or app; it keeps running |
+| X on a running tile | Close that game or app |
+| Home button | Left to Steam: its in-game overlay, keyboard and settings |
 | Ctrl+Q | Quit |
 
 ## Updates

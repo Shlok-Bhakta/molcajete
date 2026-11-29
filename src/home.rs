@@ -92,18 +92,9 @@ impl Home {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
                     if nav == Nav::Home {
-                        // Steam also reacts to the home button by opening Big
-                        // Picture, a moment later. Raise the home screen, then
-                        // tuck Big Picture away if it popped up.
-                        launch(
-                            "wlrctl toplevel focus app_id:molcajete; sleep 1.2; \
-                             wlrctl toplevel minimize 'title:Steam Big Picture Mode'; \
-                             wlrctl toplevel focus app_id:molcajete",
-                        );
-                    } else if nav == Nav::Close {
-                        // Works from inside a game or app: close what is in front.
-                        if let Some(active) = this.screen.active.as_ref().filter(|_| !this.screen.home_in_front()) {
-                            launch(&windows::Match::titled(&active.app_id, &active.title).stop());
+                        // Works from inside a game or app; the game keeps running.
+                        if !this.screen.home_in_front() {
+                            launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
                         }
                     } else if this.screen.home_in_front() {
                         this.nav(nav, cx);
@@ -230,7 +221,7 @@ impl Home {
                     launch(&find.stop());
                 }
             }
-            Nav::Back | Nav::Home | Nav::Close => {}
+            Nav::Back | Nav::Home => {}
         }
         cx.notify();
     }
