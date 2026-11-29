@@ -230,6 +230,10 @@ impl KeyboardView {
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
         let rows = self.rows();
         let width = rows[self.row].len();
+        // Holding A repeats only the ⌫ key.
+        if key == Key::PressHeld && !matches!(rows[self.row][self.column].0, Cell::Erase) {
+            return;
+        }
         sound::play(match key {
             Key::Left | Key::Right | Key::Up | Key::Down => Sound::Move,
             _ => Sound::Key,
@@ -242,7 +246,7 @@ impl KeyboardView {
                 self.row = if key == Key::Up { (self.row + 4) % 5 } else { (self.row + 1) % 5 };
                 self.column = Self::nearest(rows[self.row], x);
             }
-            Key::Press => self.press(rows[self.row][self.column].0),
+            Key::Press | Key::PressHeld => self.press(rows[self.row][self.column].0),
             Key::Erase => self.typist.borrow_mut().key(KeyCode::KEY_BACKSPACE),
             Key::Space => self.typist.borrow_mut().text(" "),
             Key::Shift => self.press(Cell::Shift),
