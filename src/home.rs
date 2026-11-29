@@ -1,6 +1,9 @@
 //! The home screen: the focused item's art across the whole TV, graded into
 //! black, with the shelf names on the left and one ribbon of tiles at the bottom.
 
+mod browse;
+mod search;
+
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -110,6 +113,8 @@ pub struct Home {
     previous_hero: Option<std::path::PathBuf>,
     /// The controls drawn over a playing video.
     player: Option<WindowHandle<PlayerView>>,
+    /// The search page, while it is open (search.rs).
+    search: Option<search::Search>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -117,6 +122,12 @@ enum Event {
     Code(String, String),
     SignedIn(Session),
     Shelves(Vec<MediaShelf>),
+    /// One shelf per Jellyfin library (browse.rs).
+    Library(Vec<MediaShelf>),
+    /// Pictures fetched after their tiles were shown.
+    Pictures(Vec<browse::Picture>),
+    /// Search results for the question with this number (search.rs).
+    Found(u64, Result<Vec<jellyfin::Media>, String>),
     Failed(String),
     Player(PlayerEvent),
     Preview(f64, std::path::PathBuf),
@@ -268,6 +279,7 @@ impl Home {
             previous: None,
             previous_hero: None,
             player: None,
+            search: None,
         };
         home.start_jellyfin();
         // For screenshots: open the keyboard at start. Use with
@@ -276,6 +288,15 @@ impl Home {
             let handle = cx.entity().downgrade();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
+            });
+        }
+        // For screenshots: open the search page at start, so a test never
+        // has to press Enter on the home shelf (a dropped key there could
+        // start an app).
+        if std::env::var_os("MOLCAJETE_PREVIEW_SEARCH").is_some() {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.open_search(cx));
             });
         }
         home
@@ -326,10 +347,12 @@ impl Home {
             ..Default::default()
         };
         let already_grabbed = self.keyboard_open.load(Ordering::Relaxed);
+        let searching = self.search.is_some();
         let view = |cx: &mut gpui::App| {
             cx.new(|cx| {
                 let mut view = KeyboardView::new(typist, cx);
                 view.at_top = at_top;
+                view.b_closes = searching;
                 view
             })
         };
@@ -359,6 +382,9 @@ impl Home {
     }
 
     fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.search_keyboard_key(key, cx) {
+            return;
+        }
         if key == Key::Close {
             self.close_keyboard(cx);
         } else if key == Key::Flip {
@@ -405,7 +431,8 @@ impl Home {
         });
     }
 
-    /// Reads the media shelves in the background, now and every two minutes.
+    /// Reads the media shelves in the background, now and every two minutes:
+    /// the short lists first, then every library (browse.rs).
     fn load_library(&self, session: Session) {
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -417,6 +444,9 @@ impl Home {
                         }
                     }
                     Err(error) => eprintln!("molcajete: could not read Jellyfin: {error}"),
+                }
+                if !browse::load(&session, &events) {
+                    return;
                 }
                 std::thread::sleep(Duration::from_secs(120));
             }
@@ -433,6 +463,9 @@ impl Home {
                 self.connect_link = None;
                 let fresh = self.connect_code.take().is_some();
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
+                if !self.shelves[0].items.iter().any(|item| item.opens_search) {
+                    self.shelves[0].items.push(library::search_tile());
+                }
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
                 if fresh {
                     self.notify("Jellyfin connected", "Your shows and movies are on the way", GREEN);
@@ -440,18 +473,10 @@ impl Home {
                 self.load_library(session.clone());
                 self.jellyfin = Some(session);
             }
-            Event::Shelves(media) => {
-                // Keep the first shelf; replace the media shelves, keeping the
-                // focus on the same shelf name and title where possible.
-                let shelf_name = self.shelves.get(self.shelf).map(|shelf| shelf.name);
-                let title = self.shelves.get(self.shelf).and_then(|shelf| shelf.items.get(self.item[self.shelf])).map(|item| item.title.clone());
-                self.shelves.truncate(1);
-                self.shelves.extend(media.into_iter().map(library::media_shelf));
-                self.item.resize(self.shelves.len(), 0);
-                self.shelf = shelf_name.and_then(|name| self.shelves.iter().position(|shelf| shelf.name == name)).unwrap_or(0);
-                let items = &self.shelves[self.shelf].items;
-                self.item[self.shelf] = title.and_then(|title| items.iter().position(|item| item.title == title)).unwrap_or(0).min(items.len().saturating_sub(1));
-            }
+            Event::Shelves(media) => self.set_media_shelves(media, false),
+            Event::Library(media) => self.set_media_shelves(media, true),
+            Event::Pictures(pictures) => self.apply_pictures(pictures),
+            Event::Found(asked, result) => self.on_found(asked, result),
             Event::Player(PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
@@ -528,6 +553,18 @@ impl Home {
         jellyfin::play(session, media, move |event| {
             let _ = events.unbounded_send(Event::Player(event));
         });
+    }
+
+    /// Opens a series or movie picked from a library shelf or from search.
+    /// The details page will live here; until then a movie or an episode
+    /// plays and a series does nothing.
+    fn open_details(&mut self, media: jellyfin::Media, cx: &mut Context<Self>) {
+        if media.kind == "Series" {
+            return;
+        }
+        if let Some(session) = self.jellyfin.clone() {
+            self.play(session, media, cx);
+        }
     }
 
     /// The controller while a video plays. Any press shows the controls.
@@ -737,6 +774,9 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.search_nav(nav, cx);
+        }
         self.last_input = Instant::now();
         let before = (self.shelf, self.item[self.shelf]);
         let hero_before = self.focused().hero.clone();
@@ -750,8 +790,11 @@ impl Home {
             // A running item comes back to the front instead of starting again.
             Nav::Select => {
                 let item = self.focused().clone();
+                let whole_library = self.shelves[self.shelf].whole_library;
                 match (&item.media, &item.window, &self.jellyfin) {
+                    (Some(media), _, Some(_)) if whole_library => self.open_details(media.clone(), cx),
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
+                    _ if item.opens_search => self.open_search(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => launch(&find.wlrctl("focus")),
                     _ if !item.command.is_empty() => launch(&item.command),
@@ -779,6 +822,7 @@ impl Home {
             self.previous = Some(before);
             self.previous_hero = hero_before;
             self.moved_at = Instant::now();
+            self.want_hero();
         }
         match nav {
             Nav::Select => sound::play(Sound::Select),
@@ -851,6 +895,11 @@ impl Render for Home {
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = self.notice_view(window, k, dx, dy);
 
+        // The search page covers the whole screen.
+        if let Some(page) = self.search_view(window, k, dx, dy) {
+            return self.root(cx).child(page).children(notice);
+        }
+
         let moved = ease(self.moved_at, MOVE_TIME);
         let faded = ease(self.moved_at, FADE_TIME);
         if faded < 1. {
@@ -903,7 +952,7 @@ impl Render for Home {
                 div()
                     .text_size(u(if on { 46. } else { 34. }))
                     .text_color(rgb(if on { TEXT } else { OVERLAY }))
-                    .child(other.name)
+                    .child(other.name.clone())
             }),
         );
 
@@ -1017,21 +1066,7 @@ impl Render for Home {
             }),
         );
 
-        div()
-            .id("home")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Left, _, cx| this.nav(Nav::Left, cx)))
-            .on_action(cx.listener(|this, _: &Right, _, cx| this.nav(Nav::Right, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.nav(Nav::Up, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.nav(Nav::Down, cx)))
-            .on_action(cx.listener(|this, _: &Select, _, cx| this.nav(Nav::Select, cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.nav(Nav::Back, cx)))
-            .on_action(cx.listener(|this, _: &Secondary, _, cx| this.nav(Nav::Secondary, cx)))
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            .bg(black)
-            .font_family("Patrick Hand")
+        self.root(cx)
             .children(art)
             .children(self.connect_view(k))
             .children(notice)
@@ -1083,6 +1118,37 @@ impl Render for Home {
                             ),
                     ),
             )
+    }
+}
+
+impl Home {
+    /// The outermost element, which has the keyboard focus: arrow keys and
+    /// the rest arrive here as actions, and typed text for the search page.
+    fn root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("home")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.nav(Nav::Left, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.nav(Nav::Right, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.nav(Nav::Up, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.nav(Nav::Down, cx)))
+            .on_action(cx.listener(|this, _: &Select, _, cx| this.nav(Nav::Select, cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.nav(Nav::Back, cx)))
+            .on_action(cx.listener(|this, _: &Secondary, _, cx| {
+                // X is bound to Secondary; on the search page it is a letter,
+                // so let the key press go on to `search_key`.
+                if this.search.is_some() {
+                    cx.propagate();
+                } else {
+                    this.nav(Nav::Secondary, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.search_key(event, cx)))
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(hsla(0., 0., 0., 1.))
+            .font_family("Patrick Hand")
     }
 }
 

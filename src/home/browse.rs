@@ -1,0 +1,175 @@
+//! Whole-library shelves: one per Jellyfin library, after the short lists
+//! (Continue watching and the rest). They are read without pictures so they
+//! show at once; tile pictures are then fetched in the background and the
+//! tiles refresh as they arrive. A tile's background picture is fetched when
+//! the tile first gets focus.
+
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use futures::channel::mpsc::UnboundedSender;
+
+use super::{Event, Home};
+use crate::{
+    jellyfin::{self, Media, MediaShelf, Session},
+    library::{self, Shelf},
+};
+
+/// Pictures fetched at once. The server is usually on the same machine.
+const FETCHERS: usize = 4;
+/// Fetched pictures are sent in batches at most this often, so the screen
+/// redraws a few times a second rather than once per picture.
+const BATCH_EVERY: Duration = Duration::from_millis(400);
+
+/// A picture that arrived for a Jellyfin item.
+pub struct Picture {
+    pub id: String,
+    pub tile: Option<PathBuf>,
+    pub hero: Option<PathBuf>,
+}
+
+/// Reads the library shelves and sends them, then fetches the tile pictures
+/// that were not cached yet. Runs on the loader thread. Returns false once
+/// the home screen is gone.
+pub(super) fn load(session: &Session, events: &UnboundedSender<Event>) -> bool {
+    let shelves = match jellyfin::library_shelves(session) {
+        Ok(shelves) => shelves,
+        Err(error) => {
+            eprintln!("molcajete: could not read the Jellyfin libraries: {error}");
+            return true;
+        }
+    };
+    let missing: Vec<Media> = shelves
+        .iter()
+        .flat_map(|shelf| &shelf.items)
+        .filter(|media| media.tile.is_none() && media.art.tile.is_some())
+        .cloned()
+        .collect();
+    if events.unbounded_send(Event::Library(shelves)).is_err() {
+        return false;
+    }
+    fetch_tiles(session, missing, events, || true)
+}
+
+/// Fetches tile pictures for `items` on a few threads and sends them in
+/// batches. Stops early when `wanted` turns false (a search that has been
+/// typed over). Returns false once the home screen is gone.
+pub(super) fn fetch_tiles(
+    session: &Session,
+    items: Vec<Media>,
+    events: &UnboundedSender<Event>,
+    wanted: impl Fn() -> bool + Sync,
+) -> bool {
+    let queue = Mutex::new(items.into_iter());
+    let batch = Mutex::new((Vec::new(), Instant::now()));
+    let send = |pictures: Vec<Picture>| pictures.is_empty() || events.unbounded_send(Event::Pictures(pictures)).is_ok();
+    let alive = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..FETCHERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        if !wanted() {
+                            return true;
+                        }
+                        let Some(media) = queue.lock().ok().and_then(|mut queue| queue.next()) else { return true };
+                        let Some(tile) = jellyfin::fetch_tile(session, &media) else { continue };
+                        let Ok(mut batch) = batch.lock() else { return true };
+                        batch.0.push(Picture { id: media.id, tile: Some(tile), hero: None });
+                        if batch.1.elapsed() >= BATCH_EVERY {
+                            batch.1 = Instant::now();
+                            if !send(std::mem::take(&mut batch.0)) {
+                                return false;
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().all(|worker| worker.join().unwrap_or(true))
+    });
+    let rest = batch.into_inner().map(|batch| batch.0).unwrap_or_default();
+    alive && (!wanted() || send(rest))
+}
+
+impl Home {
+    /// Puts in new Jellyfin shelves after the first one: the short lists
+    /// (`whole_library` false) first, then the libraries. Focus stays on the
+    /// same shelf and title where it can, and every shelf keeps its place.
+    pub(super) fn set_media_shelves(&mut self, media: Vec<MediaShelf>, whole_library: bool) {
+        let focused_name = self.shelves.get(self.shelf).map(|shelf| shelf.name.clone());
+        let focused_title = self.focused_item().map(|item| item.title.clone());
+        let places: Vec<(String, usize)> =
+            self.shelves.iter().zip(&self.item).map(|(shelf, &item)| (shelf.name.clone(), item)).collect();
+
+        let new = media.into_iter().map(|shelf| library::media_shelf(shelf, whole_library));
+        let kept: Vec<Shelf> = self.shelves.drain(1..).filter(|shelf| shelf.whole_library != whole_library).collect();
+        if whole_library {
+            self.shelves.extend(kept);
+            self.shelves.extend(new);
+        } else {
+            self.shelves.extend(new);
+            self.shelves.extend(kept);
+        }
+
+        self.item = self
+            .shelves
+            .iter()
+            .map(|shelf| {
+                let place = places.iter().find(|(name, _)| *name == shelf.name).map_or(0, |(_, item)| *item);
+                place.min(shelf.items.len().saturating_sub(1))
+            })
+            .collect();
+        self.shelf = focused_name.and_then(|name| self.shelves.iter().position(|shelf| shelf.name == name)).unwrap_or(0);
+        let items = &self.shelves[self.shelf].items;
+        if let Some(index) = focused_title.and_then(|title| items.iter().position(|item| item.title == title)) {
+            self.item[self.shelf] = index;
+        }
+    }
+
+    fn focused_item(&self) -> Option<&library::Item> {
+        self.shelves.get(self.shelf)?.items.get(*self.item.get(self.shelf)?)
+    }
+
+    /// Puts arrived pictures on every tile and search result for that item.
+    pub(super) fn apply_pictures(&mut self, pictures: Vec<Picture>) {
+        let shelved = self.shelves.iter_mut().flat_map(|shelf| shelf.items.iter_mut());
+        for item in shelved {
+            let Some(media) = item.media.as_mut() else { continue };
+            for picture in pictures.iter().filter(|picture| picture.id == media.id) {
+                if let Some(tile) = &picture.tile {
+                    item.tile = Some(tile.clone());
+                    media.tile = Some(tile.clone());
+                }
+                if let Some(hero) = &picture.hero {
+                    item.hero = Some(hero.clone());
+                    media.hero = Some(hero.clone());
+                }
+            }
+        }
+        if let Some(search) = self.search.as_mut() {
+            search.apply_pictures(&pictures);
+        }
+    }
+
+    /// Fetches the focused tile's background picture if it was left out
+    /// when the shelf was read. Asked once per item.
+    pub(super) fn want_hero(&mut self) {
+        let Some(session) = self.jellyfin.clone() else { return };
+        let Some(item) = self.shelves.get_mut(self.shelf).and_then(|shelf| shelf.items.get_mut(self.item[self.shelf])) else {
+            return;
+        };
+        let Some(media) = item.media.as_mut().filter(|media| media.hero.is_none()) else { return };
+        let Some(art) = media.art.hero.take() else { return };
+        let mut asked = media.clone();
+        asked.art.hero = Some(art);
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            if let Some(hero) = jellyfin::fetch_hero(&session, &asked) {
+                let _ = events.unbounded_send(Event::Pictures(vec![Picture { id: asked.id, tile: None, hero: Some(hero) }]));
+            }
+        });
+    }
+}
