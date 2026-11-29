@@ -503,13 +503,35 @@ impl Render for Home {
                 let on = index == focused_index;
                 let running = self.running(item);
                 let (w, h) = if on { (368., 172.) } else { (300., 140.) };
-                let face = match &item.tile {
-                    Some(tile) => img(tile.clone())
+                let face = match (&item.brand, &item.tile) {
+                    (Some(brand), _) => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .gap(u(22.))
+                        .px(u(30.))
+                        .rounded(u(14.))
+                        .bg(linear_gradient(
+                            120.,
+                            linear_color_stop(rgb(brand.from), 0.),
+                            linear_color_stop(rgb(brand.to), 1.),
+                        ))
+                        .children(brand.icon.clone().map(|icon| {
+                            img(icon).size(u(if on { 92. } else { 76. })).flex_none().object_fit(ObjectFit::Contain)
+                        }))
+                        .child(
+                            div()
+                                .text_size(u(if on { 44. } else { 38. }))
+                                .text_color(rgb(TEXT))
+                                .child(item.title.clone()),
+                        )
+                        .into_any_element(),
+                    (None, Some(tile)) => img(tile.clone())
                         .size_full()
                         .rounded(u(14.))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
-                    None => div()
+                    (None, None) => div()
                         .size_full()
                         .flex()
                         .items_center()

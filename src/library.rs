@@ -23,6 +23,17 @@ pub struct Item {
     pub window: Option<Match>,
     /// A tile added because the game is running, removed when it closes.
     pub is_running_game: bool,
+    /// For apps: the app's own icon and brand colours, drawn as a banner
+    /// instead of a picture.
+    pub brand: Option<Brand>,
+}
+
+#[derive(Clone)]
+pub struct Brand {
+    pub icon: Option<PathBuf>,
+    /// Two colours for the banner's gradient, kept dark so the panel rests.
+    pub from: u32,
+    pub to: u32,
 }
 
 pub struct Shelf {
@@ -32,9 +43,9 @@ pub struct Shelf {
 
 pub fn shelves() -> Vec<Shelf> {
     let mut apps = apps();
-    // Games live in Steam Big Picture. The Steam tile borrows a picture from
-    // an installed game, a different one each start.
-    let games = steam_games();
+    // Games live in Steam Big Picture. Behind the Steam tile goes a picture
+    // from an installed game, a different one each start.
+    let games: Vec<Item> = steam_games().into_iter().filter(|game| game.hero.is_some()).collect();
     if !games.is_empty() {
         let pick = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -42,13 +53,12 @@ pub fn shelves() -> Vec<Shelf> {
             .unwrap_or(0)
             % games.len();
         apps[0].hero = games[pick].hero.clone();
-        apps[0].tile = games[pick].tile.clone();
     }
     vec![Shelf { name: "Home", items: apps }]
 }
 
 fn apps() -> Vec<Item> {
-    let app = |title: &str, line: &str, command: &str, window: Match| Item {
+    let app = |title: &str, line: &str, command: &str, window: Match, icon: &str, from: u32, to: u32| Item {
         title: title.into(),
         line: line.into(),
         tile: None,
@@ -56,6 +66,7 @@ fn apps() -> Vec<Item> {
         command: command.into(),
         window: Some(window),
         is_running_game: false,
+        brand: Some(Brand { icon: icon_path(icon), from, to }),
     };
     vec![
         app(
@@ -65,6 +76,9 @@ fn apps() -> Vec<Item> {
             // straight into Big Picture, or it opens its desktop window.
             "if pgrep -x steam > /dev/null; then steam steam://open/bigpicture; else steam -gamepadui; fi",
             Match::titled("steamwebhelper", "Steam Big Picture Mode"),
+            "steam",
+            0x171a21,
+            0x1b2838,
         ),
         app(
             "Jellyfin",
@@ -73,12 +87,18 @@ fn apps() -> Vec<Item> {
             // and plays through mpv.
             "jellyfin-desktop --tv --fullscreen",
             Match::app("org.jellyfin.JellyfinDesktop"),
+            "org.jellyfin.JellyfinDesktop",
+            0x1d0f2a,
+            0x062636,
         ),
         app(
             "Browser",
             "Chrome, for anything with a web page",
             "google-chrome-stable --start-fullscreen --ozone-platform=wayland",
             Match::app("google-chrome"),
+            "google-chrome",
+            0x111a2e,
+            0x0f1f17,
         ),
     ]
 }
@@ -144,6 +164,7 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
         command: format!("steam steam://rungameid/{id}"),
         window: Some(Match::app(&format!("steam_app_{id}"))),
         is_running_game: false,
+        brand: None,
         title,
     }
 }
@@ -155,6 +176,24 @@ pub fn running_game(window: &crate::windows::Window) -> Option<Item> {
     let art = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/Steam/appcache/librarycache");
     let title = if window.title.is_empty() { "Game".to_string() } else { window.title.clone() };
     Some(game_item(&art, id, title))
+}
+
+/// Finds an installed app's icon in the usual icon folders, biggest first.
+/// Nothing is bundled: the icon comes with the app.
+fn icon_path(name: &str) -> Option<PathBuf> {
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/run/current-system/sw/share:/usr/share".into());
+    let sizes = ["scalable", "512x512", "256x256", "128x128"];
+    for dir in dirs.split(':').filter(|dir| !dir.is_empty()) {
+        for size in sizes {
+            for ext in ["svg", "png"] {
+                let path = PathBuf::from(dir).join(format!("icons/hicolor/{size}/apps/{name}.{ext}"));
+                if path.exists() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Reads `"key"  "value"` from one line of Valve's text format.
