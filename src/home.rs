@@ -263,7 +263,7 @@ impl Home {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let quit = this.update(cx, |this, cx| {
                     cx.notify();
-                    this.settle_scrub(cx);
+                    this.player_tick(cx);
                     this.restart_pending
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
@@ -317,6 +317,14 @@ impl Home {
             let handle = cx.entity().downgrade();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
+            });
+        }
+        // For screenshots: the player's controls over a made-up episode, with
+        // no mpv and nothing sent to Jellyfin. The value picks the scene.
+        if let Ok(scene) = std::env::var("MOLCAJETE_PREVIEW_PLAYER") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_player(&scene, cx));
             });
         }
         // For screenshots: open the search page at start, so a test never
@@ -516,7 +524,23 @@ impl Home {
             // Reloading watch data is right whichever playback stopped.
             Event::Player(_, PlayerEvent::Stopped) => self.reload_watch_data(),
             Event::Player(playback, _) if self.playback != Some(playback) => {}
-            Event::Player(_, PlayerEvent::Exited) => self.close_player(cx),
+            Event::Player(_, PlayerEvent::Exited { finished }) => {
+                // A file played to its end goes on to the next episode,
+                // unless its card was dismissed.
+                let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
+                match (next, self.jellyfin.clone()) {
+                    (Some(media), Some(session)) => self.play(session, media, cx),
+                    _ => self.close_player(cx),
+                }
+            }
+            Event::Player(_, PlayerEvent::Tracks(tracks)) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.tracks = tracks;
+                        cx.notify();
+                    });
+                }
+            }
             Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
@@ -566,21 +590,7 @@ impl Home {
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
-        let options = WindowOptions {
-            titlebar: None,
-            focus: false,
-            app_id: Some("molcajete-player".into()),
-            window_background: WindowBackgroundAppearance::Transparent,
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(1080.)) })),
-            kind: WindowKind::LayerShell(LayerShellOptions {
-                namespace: "molcajete-player".into(),
-                layer: Layer::Overlay,
-                anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-                keyboard_interactivity: KeyboardInteractivity::None,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let options = player_window_options();
         let view_media = media.clone();
         // An mpv already in front (one video replacing another) keeps the
         // controls; otherwise they appear when mpv takes the focus.
@@ -594,6 +604,24 @@ impl Home {
         };
         if let Ok(handle) = cx.open_window(options, |_, cx| view(cx)) {
             self.player = Some(handle);
+            // The episode after this one, asked for once per playback, off
+            // this thread. It goes to this playback's own controls window.
+            if media.kind == "Episode" {
+                let (send, receive) = futures::channel::oneshot::channel();
+                let (session, current) = (session.clone(), media.clone());
+                std::thread::spawn(move || {
+                    let _ = send.send(jellyfin::next_episode(&session, &current));
+                });
+                cx.spawn(async move |_, cx| {
+                    if let Ok(Some(next)) = receive.await {
+                        let _ = handle.update(cx, |view, _, cx| {
+                            view.up_next = Some(next);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
         }
         let events = self.events.clone();
         let playback = jellyfin::play(session, media, move |playback, event| {
@@ -636,7 +664,8 @@ impl Home {
         }
     }
 
-    /// The controller while a video plays. Any press shows the controls.
+    /// The controller while a video plays. Any press shows the controls,
+    /// except A and B on "Skip opening" or the next episode card.
     fn player_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         use serde_json::json;
         let Some(handle) = self.player else {
@@ -650,16 +679,72 @@ impl Home {
         };
         let session = self.jellyfin.clone();
         let events = self.events.clone();
+        let mut play_next = None;
+        let mut close = false;
         let _ = handle.update(cx, |view, _, cx| {
+            view.tick();
+            cx.notify();
+            // The made-up playback for screenshots has no mpv to update it.
+            let demo = view.demo.is_some();
+            let seek = |view: &mut PlayerView, to: f64| {
+                jellyfin::player_command(json!(["seek", to, "absolute"]));
+                view.position = to;
+            };
+
+            // The tracks panel takes every press while it is open.
+            if view.tracks_open() {
+                match view.tracks_nav(nav) {
+                    Some(command) => {
+                        jellyfin::player_command(command);
+                        sound::play(Sound::Select);
+                    }
+                    None if matches!(nav, Nav::Back | Nav::Secondary) => sound::play(Sound::Back),
+                    None if matches!(nav, Nav::Up | Nav::Down | Nav::Left | Nav::Right) => sound::play(Sound::Move),
+                    None => {}
+                }
+                return;
+            }
+
+            // A and B answer a pop-up first, unless a scrub is waiting.
+            if view.scrub.is_none() {
+                match nav {
+                    Nav::Select if view.skip_up() => {
+                        if let Some(to) = view.close_skip(true) {
+                            seek(view, to);
+                        }
+                        return sound::play(Sound::Select);
+                    }
+                    Nav::Back if view.skip_up() => {
+                        view.close_skip(false);
+                        return sound::play(Sound::Back);
+                    }
+                    Nav::Select if view.next_up() => {
+                        play_next = view.close_next(true);
+                        if demo && play_next.take().is_some() {
+                            view.note = Some(("The next episode would start now".into(), Instant::now()));
+                            view.show();
+                        }
+                        return sound::play(Sound::Select);
+                    }
+                    Nav::Back if view.next_up() => {
+                        view.close_next(false);
+                        return sound::play(Sound::Back);
+                    }
+                    _ => {}
+                }
+            }
+
             let was_visible = view.visible();
             view.show();
             match nav {
                 Nav::Select => match view.scrub.take() {
-                    Some(at) => {
-                        jellyfin::player_command(json!(["seek", at, "absolute"]));
-                        view.position = at;
+                    Some(at) => seek(view, at),
+                    None => {
+                        jellyfin::player_command(json!(["cycle", "pause"]));
+                        if demo {
+                            view.paused = !view.paused;
+                        }
                     }
-                    None => jellyfin::player_command(json!(["cycle", "pause"])),
                 },
                 Nav::Left | Nav::Right => {
                     let at = view.scrub_by(if nav == Nav::Left { -1. } else { 1. });
@@ -676,20 +761,24 @@ impl Home {
                 Nav::Up => {
                     view.scrub = None;
                     let to = view.next_chapter().unwrap_or(view.position + 60.);
-                    jellyfin::player_command(json!(["seek", to, "absolute"]));
-                    view.position = to;
+                    seek(view, to);
                     sound::play(Sound::Shelf);
                 }
                 Nav::Down => {
                     view.scrub = None;
                     let to = view.previous_chapter().unwrap_or((view.position - 60.).max(0.));
-                    jellyfin::player_command(json!(["seek", to, "absolute"]));
-                    view.position = to;
+                    seek(view, to);
                     sound::play(Sound::Shelf);
                 }
                 Nav::Secondary => {
-                    jellyfin::player_command(json!(["cycle", "sub"]));
-                    view.note = Some(("Subtitles changed".into(), Instant::now()));
+                    if view.tracks.is_empty() {
+                        // mpv has not said what the file holds yet.
+                        jellyfin::player_command(json!(["cycle", "sub"]));
+                        view.note = Some(("Subtitles changed".into(), Instant::now()));
+                    } else {
+                        view.open_tracks();
+                        sound::play(Sound::Select);
+                    }
                 }
                 Nav::Back => {
                     if view.scrub.take().is_some() {
@@ -698,13 +787,124 @@ impl Home {
                         view.hide();
                     } else {
                         sound::play(Sound::Back);
-                        jellyfin::stop_player();
+                        if demo {
+                            close = true;
+                        } else {
+                            jellyfin::stop_player();
+                        }
                     }
                 }
                 _ => {}
             }
-            cx.notify();
         });
+        if let (Some(media), Some(session)) = (play_next, self.jellyfin.clone()) {
+            self.play(session, media, cx);
+        } else if close {
+            self.close_player(cx);
+        }
+    }
+
+    /// Twice a second while something plays: applies a settled scrub and
+    /// starts the next episode when its countdown has run out.
+    fn player_tick(&mut self, cx: &mut Context<Self>) {
+        self.settle_scrub(cx);
+        let Some(handle) = self.player else { return };
+        let due = handle.update(cx, |view, _, cx| {
+            view.tick();
+            let due = view.next_due()?;
+            if view.demo.is_some() {
+                view.note = Some(("The next episode would start now".into(), Instant::now()));
+                view.show();
+                cx.notify();
+                return None;
+            }
+            Some(due)
+        });
+        if let (Ok(Some(media)), Some(session)) = (due, self.jellyfin.clone()) {
+            self.play(session, media, cx);
+        }
+    }
+
+    /// For screenshots (`MOLCAJETE_PREVIEW_PLAYER`): the controls over a
+    /// made-up episode, with no mpv and nothing sent to Jellyfin. The scene
+    /// is `opening` (in the opening), `next` (as the credits start),
+    /// `tracks` (the tracks panel open), or anything else for the middle of
+    /// the episode. Pictures come from the cache, when there are any.
+    fn preview_player(&mut self, scene: &str, cx: &mut Context<Self>) {
+        let mut pictures: Vec<std::path::PathBuf> = std::env::var_os("HOME")
+            .and_then(|home| std::fs::read_dir(std::path::PathBuf::from(home).join(".cache/molcajete/jellyfin")).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .collect();
+        pictures.sort();
+        let named = |end: &str| -> Vec<std::path::PathBuf> {
+            pictures.iter().filter(|path| path.to_string_lossy().ends_with(end)).cloned().collect()
+        };
+        let frame = named("-Backdrop-1920.jpg").into_iter().next();
+        let still = named("-Thumb-720.jpg").into_iter().nth(1);
+        let chapters = [(0., "Prologue"), (95., "Opening"), (185., "Part A"), (760., "Part B"), (1290., "Ending"), (1380., "Preview")];
+        let media = jellyfin::Media {
+            id: "preview".into(),
+            kind: "Episode".into(),
+            series_id: None,
+            season_id: None,
+            title: "Harbor Lights".into(),
+            line: "Season 1, episode 7  ·  The Lighthouse Keeper".into(),
+            tile: None,
+            hero: None,
+            path: None,
+            resume_ticks: 0,
+            chapters: chapters.iter().map(|(start, name)| (*start, name.to_string())).collect(),
+            trickplay: None,
+            art: Default::default(),
+        };
+        let next = jellyfin::Episode {
+            media: jellyfin::Media { id: "preview-next".into(), line: "Season 1, episode 8  ·  Fog Over the Bay".into(), ..media.clone() },
+            season_number: Some(1),
+            number: Some(8),
+            name: "Fog Over the Bay".into(),
+            overview: String::new(),
+            runtime_ticks: 0,
+            played: false,
+            still,
+        };
+        let track = |id: i64, audio: bool, lang: &str, title: Option<&str>, channels: Option<u64>, forced: bool, selected: bool| {
+            jellyfin::Track { id, audio, title: title.map(String::from), lang: Some(lang.into()), channels, forced, selected }
+        };
+        let tracks = vec![
+            track(1, true, "jpn", None, Some(2), false, true),
+            track(2, true, "eng", None, Some(6), false, false),
+            track(1, false, "eng", Some("Full"), None, false, true),
+            track(2, false, "eng", Some("Signs and songs"), None, true, false),
+            track(3, false, "spa", Some("Latin America"), None, false, false),
+        ];
+        let position = match scene {
+            "opening" => 96.,
+            "next" => 1289.,
+            _ => 312.,
+        };
+        let tracks_open = scene == "tracks";
+        if let Some(old) = self.player.take() {
+            let _ = old.update(cx, |_, window, _| window.remove_window());
+        }
+        let opened = cx.open_window(player_window_options(), move |_, cx| {
+            cx.new(|cx| {
+                let mut view = PlayerView::new(media, cx);
+                view.position = position;
+                view.duration = 1420.;
+                view.tracks = tracks;
+                view.up_next = Some(next);
+                view.demo = Some(player::Demo::new(frame));
+                if tracks_open {
+                    view.open_tracks();
+                }
+                view
+            })
+        });
+        if let Ok(handle) = opened {
+            self.player = Some(handle);
+        }
     }
 
     /// Applies a scrub once the stick has been still for a moment.
@@ -853,6 +1053,10 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        // The made-up playback for screenshots takes the keys.
+        if self.player.is_some_and(|handle| handle.read(cx).is_ok_and(|view| view.demo.is_some())) {
+            return self.player_nav(nav, cx);
+        }
         // An open details page takes every press until B closes it, also when
         // it was opened from search (B then returns to the results).
         let detail_open = self.detail.as_ref().is_some_and(|page| page.is_open());
@@ -1266,6 +1470,26 @@ impl Home {
             .overflow_hidden()
             .bg(hsla(0., 0., 0., 1.))
             .font_family("Patrick Hand")
+    }
+}
+
+/// The controls window: a see-through layer above every other window, mpv
+/// included, that never takes the keyboard.
+fn player_window_options() -> WindowOptions {
+    WindowOptions {
+        titlebar: None,
+        focus: false,
+        app_id: Some("molcajete-player".into()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(1080.)) })),
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "molcajete-player".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }
 

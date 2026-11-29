@@ -35,8 +35,15 @@ episodes appear as you type. B puts the keyboard away, then leaves the page.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
-open their details page. While it plays: A pauses, left and right skip 10 seconds,
-up and down a minute, B stops.
+open their details page. While it plays: A pauses, left and right scrub (10
+second steps, growing to 30 and then 60 seconds while held), up and down go to
+the next or previous chapter, X opens the audio and subtitle tracks, B hides
+the controls and then stops. The timeline shows the time left and when the
+video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
+up for a few seconds: A skips it, B dismisses it. When an episode's credits
+start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
+a card shows the next episode and starts it after 10 seconds, or at the end of
+the file; A starts it now, B dismisses it.
 
 Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or

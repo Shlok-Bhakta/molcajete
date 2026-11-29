@@ -582,6 +582,25 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     Ok(list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect())
 }
 
+/// The episode after `current` in its show, with its picture: what plays
+/// next when it ends. None for the last episode and for anything that is not
+/// an episode. Call it off the interface thread.
+pub fn next_episode(session: &Session, current: &Media) -> Option<Episode> {
+    if current.kind != "Episode" {
+        return None;
+    }
+    let series = current.series_id.as_ref()?;
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    // The list starts at the current episode itself.
+    let reply = get(&format!("/Shows/{series}/Episodes?userId={user}&startItemId={}&limit=3&{DETAIL_FIELDS}", current.id), token).ok()?;
+    let items = list(&reply["Items"]);
+    let after = items.iter().position(|item| item["Id"].as_str() == Some(current.id.as_str())).map_or(0, |at| at + 1);
+    let mut next = episode(items.get(after)?, token)?;
+    next.still = still(session, &next.media.id).or_else(|| fetch_tile(session, &next.media));
+    Some(next)
+}
+
 /// An episode's own picture, cut to 16:9 and kept like the other pictures.
 pub fn still(session: &Session, episode_id: &str) -> Option<PathBuf> {
     picture(episode_id, "Primary", 480, Some(&session.token), true).and_then(|path| crate::library::tile_picture(&path))
@@ -708,10 +727,14 @@ fn free_player_slot() {
     changed.notify_all();
 }
 
+/// mpv's exit code when it quits because it was asked to, so a stopped
+/// player can be told apart from one that reached the end of its file (0).
+const QUIT_ASKED: i32 = 4;
+
 /// Asks a player to quit over its socket and ends it if it has not after
 /// 1.5 s. Its own thread reaps it.
 fn end_player(playback: u64, pid: u32) {
-    send_to(playback, &json!(["quit"]));
+    send_to(playback, &json!(["quit", QUIT_ASKED]));
     std::thread::sleep(Duration::from_millis(1500));
     // A process already reaped is gone from /proc; a zombie ignores the signal.
     if std::path::Path::new(&format!("/proc/{pid}")).exists() {
@@ -750,8 +773,12 @@ fn send_to(playback: u64, command: &Value) {
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
     Position { position: f64, duration: f64, paused: bool },
-    /// mpv exited: the controls can go.
-    Exited,
+    /// The audio and subtitle tracks, sent when mpv has read them and again
+    /// whenever the chosen one changes.
+    Tracks(Vec<Track>),
+    /// mpv exited: the controls can go. `finished` is true when it played to
+    /// the end of the file, false when it was stopped or failed.
+    Exited { finished: bool },
     /// The final position has been reported (or the report gave up): watch
     /// data can be reloaded.
     Stopped,
@@ -816,7 +843,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         if !owns(playback) {
             free_player_slot();
             // Stopped, or another video chosen, before this one started.
-            return on_event(playback, PlayerEvent::Exited);
+            return on_event(playback, PlayerEvent::Exited { finished: false });
         }
         let socket = player_socket(playback);
         let _ = std::fs::remove_file(&socket);
@@ -868,7 +895,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             let _ = child.wait();
             let _ = std::fs::remove_file(&socket);
             free_player_slot();
-            return on_event(playback, PlayerEvent::Exited);
+            return on_event(playback, PlayerEvent::Exited { finished: false });
         }
         // Take this playback's place in the report order now, while it still
         // holds the player slot: a short video reaped at once must not let
@@ -884,7 +911,9 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         {
             let (gone, on_event, socket) = (gone.clone(), on_event.clone(), socket.clone());
             std::thread::spawn(move || {
-                let _ = child.wait();
+                // 0 only at the end of the file: stopping sends QUIT_ASKED,
+                // a kill leaves no code, a file that cannot play gives 2.
+                let finished = child.wait().is_ok_and(|status| status.code() == Some(0));
                 gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Ok(mut current) = CURRENT_PLAYER.lock()
                     && *current == Some((playback, Some(pid)))
@@ -894,7 +923,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 let _ = std::fs::remove_file(&socket);
                 free_player_slot();
                 // The controls go now, whatever the reporting is doing.
-                on_event(playback, PlayerEvent::Exited);
+                on_event(playback, PlayerEvent::Exited { finished });
                 let _ = exited.send(());
             });
         }
@@ -912,7 +941,8 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         report("/Sessions/Playing", position, paused);
         if let Some(mut stream) = stream {
             let _ = stream.write_all(
-                b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n",
+                b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n\
+                  {\"command\":[\"observe_property\",4,\"track-list\"]}\n",
             );
             let mut last = Instant::now();
             let mut told = Instant::now();
@@ -927,6 +957,14 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                             told = Instant::now() - Duration::from_secs(1);
                         }
                         Some(3) => duration = event["data"].as_f64().unwrap_or(duration),
+                        Some(4) => {
+                            // Empty once the file is closed; nothing to show then.
+                            let tracks = tracks(&event["data"]);
+                            if !tracks.is_empty() {
+                                on_event(playback, PlayerEvent::Tracks(tracks));
+                            }
+                            continue;
+                        }
                         _ => {}
                     }
                     if told.elapsed() >= Duration::from_millis(250) {
@@ -947,9 +985,76 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
     playback
 }
 
+/// An audio or subtitle track of the playing file, from mpv's `track-list`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// mpv's track number, what `aid` and `sid` are set to.
+    pub id: i64,
+    pub audio: bool,
+    pub title: Option<String>,
+    /// The language code, such as `eng` or `jpn`.
+    pub lang: Option<String>,
+    pub channels: Option<u64>,
+    pub forced: bool,
+    pub selected: bool,
+}
+
+fn tracks(list: &Value) -> Vec<Track> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| {
+            let audio = match track["type"].as_str()? {
+                "audio" => true,
+                "sub" => false,
+                _ => return None,
+            };
+            let text = |key: &str| track[key].as_str().map(str::trim).filter(|text| !text.is_empty()).map(String::from);
+            Some(Track {
+                id: track["id"].as_i64()?,
+                audio,
+                title: text("title"),
+                lang: text("lang"),
+                channels: track["demux-channel-count"].as_u64(),
+                forced: track["forced"].as_bool().unwrap_or(false),
+                selected: track["selected"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// Sends a command to the playing mpv, if there is one.
 pub fn player_command(command: Value) {
     if let Some((playback, _)) = CURRENT_PLAYER.lock().ok().and_then(|current| *current) {
         send_to(playback, &command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_mpv_track_list() {
+        // As mpv 0.40 sends it for a file with one video, two audio and two
+        // subtitle tracks.
+        let list: Value = serde_json::from_str(
+            r#"[{"id":1,"type":"video","selected":true,"codec":"h264"},
+                {"id":1,"type":"audio","title":"Stereo","lang":"eng","selected":true,"default":true,"forced":false,"demux-channel-count":2},
+                {"id":2,"type":"audio","lang":"jpn","selected":false,"forced":false,"demux-channel-count":6},
+                {"id":1,"type":"sub","lang":"eng","selected":false,"forced":true},
+                {"id":2,"type":"sub","title":"Latin America","lang":"spa","selected":true,"forced":false}]"#,
+        )
+        .unwrap();
+        let tracks = tracks(&list);
+        assert_eq!(tracks.len(), 4);
+        assert_eq!(
+            tracks[0],
+            Track { id: 1, audio: true, title: Some("Stereo".into()), lang: Some("eng".into()), channels: Some(2), forced: false, selected: true }
+        );
+        assert_eq!(tracks[1].channels, Some(6));
+        assert!(!tracks[2].audio && tracks[2].forced && !tracks[2].selected);
+        assert_eq!((tracks[3].id, tracks[3].selected), (2, true));
+        assert!(super::tracks(&Value::Null).is_empty());
     }
 }
