@@ -34,6 +34,9 @@ pub struct Status {
     pub state: State,
     pub version: String,
     pub message: String,
+    /// False for a status written long before the home screen started: it
+    /// still counts, but is not worth a notice.
+    pub fresh: bool,
 }
 
 impl Status {
@@ -67,10 +70,14 @@ pub fn watch() -> UnboundedReceiver<Status> {
                 let modified = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
                 if modified.is_some() && modified != seen {
                     seen = modified;
-                    if let Some(status) = fs::read_to_string(&path).ok().and_then(|text| parse(&text))
-                        && send.unbounded_send(status).is_err()
-                    {
-                        return;
+                    let fresh = modified
+                        .and_then(|time| time.elapsed().ok())
+                        .is_some_and(|age| age < Duration::from_secs(120));
+                    if let Some(mut status) = fs::read_to_string(&path).ok().and_then(|text| parse(&text)) {
+                        status.fresh = fresh;
+                        if send.unbounded_send(status).is_err() {
+                            return;
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -92,5 +99,6 @@ fn parse(text: &str) -> Option<Status> {
         state,
         version: fields.get("version").unwrap_or(&"").to_string(),
         message: fields.get("message").unwrap_or(&"").to_string(),
+        fresh: true,
     })
 }

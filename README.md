@@ -49,6 +49,7 @@ cargo run -- --windowed
 | Home button | Back here, except while Steam is in front: then it is Steam's |
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
+| Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
 | Ctrl+Q | Quit |
 
 ## Updates

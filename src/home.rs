@@ -1,17 +1,32 @@
 //! The home screen: the focused item's art across the whole TV, graded into
 //! black, with the shelf names on the left and one ribbon of tiles at the bottom.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    channel::mpsc::{UnboundedSender, unbounded},
+};
 use gpui::{
-    Context, FocusHandle, ObjectFit, Window, div, hsla, img, linear_color_stop, linear_gradient, prelude::*, px,
-    rgb,
+    Bounds, Context, FocusHandle, ObjectFit, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, hsla, img,
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
 
 use crate::{
     Back, Down, Left, Right, Secondary, Select, Up,
+    grab::{self, Key},
     input::{self, Nav},
+    keyboard::{self, KeyboardView, Typist},
     library::{Item, Shelf},
     update::{self, State, Status},
     windows::{self, Snapshot},
@@ -64,6 +79,11 @@ pub struct Home {
     /// Set when a newer version is installed; the home screen restarts into
     /// it once it is in front and idle.
     restart_pending: bool,
+    keyboard: Option<WindowHandle<KeyboardView>>,
+    /// Set while the keyboard is open; the controllers are grabbed for it.
+    keyboard_open: Arc<AtomicBool>,
+    keys: UnboundedSender<Key>,
+    typist: Option<Rc<RefCell<Typist>>>,
 }
 
 impl Home {
@@ -94,8 +114,20 @@ impl Home {
         })
         .detach();
 
+        // Moves from the controllers while the on-screen keyboard has them.
+        let (keys, mut key_moves) = unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Some(key) = key_moves.next().await {
+                if this.update(cx, |this, cx| this.keyboard_key(key, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // Controllers feed the same moves as the keyboard.
-        let mut pads = input::controllers();
+        let keyboard_open = Arc::new(AtomicBool::new(false));
+        let mut pads = input::controllers(keyboard_open.clone());
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
@@ -107,7 +139,12 @@ impl Home {
                         Nav::HomeButton => !this.screen.steam_in_front(),
                         _ => false,
                     };
-                    if go_home {
+                    if nav == Nav::Keyboard {
+                        // Steam has its own keyboard (Steam + X).
+                        if !this.screen.steam_in_front() {
+                            this.open_keyboard(cx);
+                        }
+                    } else if go_home {
                         if !this.screen.home_in_front() {
                             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
                         }
@@ -157,7 +194,7 @@ impl Home {
         })
         .detach();
 
-        Home {
+        let home = Home {
             item: vec![0; shelves.len()],
             shelves,
             shelf: 0,
@@ -168,11 +205,85 @@ impl Home {
             notices_shown: 0,
             last_input: Instant::now(),
             restart_pending: false,
+            keyboard: None,
+            keyboard_open,
+            keys,
+            typist: None,
+        };
+        // For screenshots: open the keyboard at start without grabbing pads.
+        if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| {
+                    home.open_keyboard(cx);
+                    home.keyboard_open.store(false, Ordering::Relaxed);
+                });
+            });
         }
+        home
     }
 
     fn focused(&self) -> &Item {
         &self.shelves[self.shelf].items[self.item[self.shelf]]
+    }
+
+    fn open_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.keyboard.is_some() {
+            return;
+        }
+        if self.typist.is_none() {
+            match Typist::new() {
+                Ok(typist) => self.typist = Some(Rc::new(RefCell::new(typist))),
+                Err(error) => {
+                    self.notify("Keyboard unavailable", error.to_string(), RED);
+                    return;
+                }
+            }
+        }
+        let Some(typist) = self.typist.clone() else { return };
+        let options = WindowOptions {
+            titlebar: None,
+            focus: false,
+            app_id: Some("molcajete-keyboard".into()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1920.), px(keyboard::HEIGHT)),
+            })),
+            // An overlay along the bottom that never takes keyboard focus, so
+            // what it types goes to the app underneath.
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "molcajete-keyboard".into(),
+                layer: Layer::Overlay,
+                anchor: Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM,
+                keyboard_interactivity: KeyboardInteractivity::None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match cx.open_window(options, |_, cx| cx.new(|cx| KeyboardView::new(typist, cx))) {
+            Ok(handle) => {
+                self.keyboard = Some(handle);
+                self.keyboard_open.store(true, Ordering::Relaxed);
+                grab::grab(self.keyboard_open.clone(), self.keys.clone());
+            }
+            Err(error) => self.notify("Keyboard unavailable", error.to_string(), RED),
+        }
+    }
+
+    fn close_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.keyboard_open.store(false, Ordering::Relaxed);
+        if let Some(handle) = self.keyboard.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        if key == Key::Close {
+            self.close_keyboard(cx);
+        } else if let Some(handle) = &self.keyboard {
+            let _ = handle.update(cx, |view, _, cx| view.key(key, cx));
+        }
     }
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
@@ -197,6 +308,11 @@ impl Home {
             return; // Already running this one.
         }
         let version = status.short_version().to_string();
+        if !status.fresh {
+            // Old news: no notice, but a newer installed version still counts.
+            self.restart_pending = status.state == State::Ready && running.is_some();
+            return;
+        }
         match status.state {
             State::Downloading => self.notify(format!("Updating to {version}"), status.message, LAVENDER),
             State::Ready => {
@@ -236,7 +352,7 @@ impl Home {
                     launch(&find.stop());
                 }
             }
-            Nav::Back | Nav::Home | Nav::HomeButton => {}
+            Nav::Back | Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
         }
         cx.notify();
     }

@@ -4,6 +4,10 @@
 
 use std::{
     collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +31,8 @@ pub enum Nav {
     /// X (the left face button): close the focused tile's app, from the home
     /// screen only.
     Secondary,
+    /// Select + Y: open or close the on-screen keyboard.
+    Keyboard,
 }
 
 /// How far a stick has to tilt before it counts as a direction.
@@ -59,16 +65,18 @@ impl Pad {
     }
 }
 
-pub fn controllers() -> UnboundedReceiver<Nav> {
+/// `keyboard_open` is set while the on-screen keyboard has the controllers
+/// grabbed; their events then go to the keyboard instead of here.
+pub fn controllers(keyboard_open: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
     let (send, receive) = unbounded();
     std::thread::Builder::new()
         .name("controllers".into())
-        .spawn(move || read_pads(send))
+        .spawn(move || read_pads(send, keyboard_open))
         .expect("spawn controller thread");
     receive
 }
 
-fn read_pads(send: UnboundedSender<Nav>) {
+fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>) {
     let mut gilrs = match Gilrs::new() {
         Ok(gilrs) => gilrs,
         Err(error) => {
@@ -78,8 +86,20 @@ fn read_pads(send: UnboundedSender<Nav>) {
     };
     let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
     let mut pads: HashMap<GamepadId, Pad> = HashMap::new();
+    let mut grabbed = false;
 
     loop {
+        // Buttons released while the keyboard had the pads never reached us;
+        // start from a clean state once they are back.
+        let now_grabbed = keyboard_open.load(Ordering::Relaxed);
+        if grabbed && !now_grabbed {
+            pads.clear();
+        }
+        grabbed = now_grabbed;
+        if grabbed {
+            std::thread::sleep(Duration::from_millis(30));
+            continue;
+        }
         while let Some(event) = gilrs.next_event_blocking(Some(Duration::from_millis(30))) {
             let pad = pads.entry(event.id).or_default();
             let nav = match event.event {
@@ -89,6 +109,7 @@ fn read_pads(send: UnboundedSender<Nav>) {
                 EventType::ButtonPressed(Button::DPadDown, _) => Some(Nav::Down),
                 EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
                 EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
+                EventType::ButtonPressed(Button::North, _) if pad.select => Some(Nav::Keyboard),
                 EventType::ButtonPressed(Button::West, _) => Some(Nav::Secondary),
                 EventType::ButtonPressed(Button::Mode, _) => Some(Nav::HomeButton),
                 EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {

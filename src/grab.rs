@@ -1,0 +1,155 @@
+//! Exclusive controller reading for the on-screen keyboard.
+//!
+//! While the keyboard is open, every controller is grabbed (EVIOCGRAB), so its
+//! buttons go only to the keyboard and not also to the app behind it. When the
+//! keyboard closes, the grab is released and the pads behave as before.
+
+use std::{
+    os::fd::AsRawFd,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use evdev::{AbsoluteAxisCode, Device, EventSummary, KeyCode};
+use futures::channel::mpsc::UnboundedSender;
+
+/// What the keyboard needs from a controller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// A: press the key under the cursor.
+    Press,
+    /// B: delete the character before the text cursor.
+    Erase,
+    /// X: a space.
+    Space,
+    /// Y: shift for the next letter.
+    Shift,
+    /// The bumpers: move the text cursor.
+    CursorLeft,
+    CursorRight,
+    /// Start: Enter.
+    Enter,
+    /// Select + Y, or the home button: close the keyboard.
+    Close,
+}
+
+/// How far a stick has to tilt before it counts, as a share of its range.
+const TILT: f32 = 0.6;
+const REPEAT_DELAY: Duration = Duration::from_millis(380);
+const REPEAT: Duration = Duration::from_millis(110);
+
+/// Starts grabbing every controller and sending keyboard moves until `open`
+/// goes false.
+pub fn grab(open: Arc<AtomicBool>, send: UnboundedSender<Key>) {
+    for (path, device) in evdev::enumerate() {
+        let is_pad = device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH));
+        if !is_pad {
+            continue;
+        }
+        let (open, send) = (open.clone(), send.clone());
+        let _ = std::thread::Builder::new().name("keyboard-pad".into()).spawn(move || {
+            if let Err(error) = read(device, &open, &send) {
+                eprintln!("molcajete: keyboard could not use {}: {error}", path.display());
+            }
+        });
+    }
+}
+
+fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
+    device.grab()?;
+    // Stick ranges, to turn raw values into -1..1.
+    let ranges = device.get_abs_state().ok();
+    let scale = |axis: AbsoluteAxisCode, value: i32| -> f32 {
+        let Some(info) = ranges.as_ref().map(|state| state[axis.0 as usize]) else { return 0. };
+        let (min, max) = (info.minimum as f32, info.maximum as f32);
+        if max <= min { 0. } else { (value as f32 - min) / (max - min) * 2. - 1. }
+    };
+    let (mut x, mut y) = (0f32, 0f32);
+    let mut held: Option<(Key, Instant)> = None;
+    let mut select = false;
+    let fd = device.as_raw_fd();
+
+    while open.load(Ordering::Relaxed) {
+        // Wait up to 50 ms for input, so closing the keyboard is noticed quickly.
+        let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let ready = unsafe { libc::poll(&mut poll, 1, 50) };
+        if ready > 0 {
+            for event in device.fetch_events()? {
+                let key = match event.destructure() {
+                    EventSummary::Key(_, code, 1) => match code {
+                        KeyCode::BTN_DPAD_LEFT => Some(Key::Left),
+                        KeyCode::BTN_DPAD_RIGHT => Some(Key::Right),
+                        KeyCode::BTN_DPAD_UP => Some(Key::Up),
+                        KeyCode::BTN_DPAD_DOWN => Some(Key::Down),
+                        KeyCode::BTN_SOUTH => Some(Key::Press),
+                        KeyCode::BTN_EAST => Some(Key::Erase),
+                        KeyCode::BTN_WEST => Some(Key::Space),
+                        KeyCode::BTN_NORTH if select => Some(Key::Close),
+                        KeyCode::BTN_NORTH => Some(Key::Shift),
+                        KeyCode::BTN_TL => Some(Key::CursorLeft),
+                        KeyCode::BTN_TR => Some(Key::CursorRight),
+                        KeyCode::BTN_START => Some(Key::Enter),
+                        KeyCode::BTN_MODE => Some(Key::Close),
+                        KeyCode::BTN_SELECT => {
+                            select = true;
+                            None
+                        }
+                        _ => None,
+                    },
+                    EventSummary::Key(_, KeyCode::BTN_SELECT, 0) => {
+                        select = false;
+                        None
+                    }
+                    // Some pads report the d-pad as a hat instead of buttons.
+                    EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_HAT0X, value) => match value {
+                        -1 => Some(Key::Left),
+                        1 => Some(Key::Right),
+                        _ => None,
+                    },
+                    EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_HAT0Y, value) => match value {
+                        -1 => Some(Key::Up),
+                        1 => Some(Key::Down),
+                        _ => None,
+                    },
+                    EventSummary::AbsoluteAxis(_, axis @ (AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y), value) => {
+                        if axis == AbsoluteAxisCode::ABS_X { x = scale(axis, value) } else { y = scale(axis, value) }
+                        let tilt = if x.abs() >= y.abs() {
+                            (x.abs() > TILT).then_some(if x > 0. { Key::Right } else { Key::Left })
+                        } else {
+                            // evdev's Y grows downwards.
+                            (y.abs() > TILT).then_some(if y > 0. { Key::Down } else { Key::Up })
+                        };
+                        if tilt == held.map(|(key, _)| key) {
+                            None
+                        } else {
+                            held = tilt.map(|key| (key, Instant::now() + REPEAT_DELAY));
+                            tilt
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(key) = key
+                    && send.unbounded_send(key).is_err()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some((key, due)) = held
+            && Instant::now() >= due
+        {
+            held = Some((key, Instant::now() + REPEAT));
+            if send.unbounded_send(key).is_err() {
+                return Ok(());
+            }
+        }
+    }
+    device.ungrab()
+}
