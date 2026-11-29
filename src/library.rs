@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::windows::Match;
+use crate::{steam, windows::Match};
 
 /// One thing on a shelf.
 #[derive(Clone)]
@@ -32,6 +32,9 @@ pub struct Item {
     pub connects_jellyfin: bool,
     /// The tile that opens the search page.
     pub opens_search: bool,
+    /// For Steam games: what Steam's files say about it, for the download
+    /// bar on its tile.
+    pub game: Option<steam::Game>,
 }
 
 #[derive(Clone)]
@@ -45,25 +48,99 @@ pub struct Brand {
 pub struct Shelf {
     pub name: String,
     pub items: Vec<Item>,
-    /// One of Jellyfin's libraries in full, rather than a short list such as
-    /// Continue watching.
-    pub whole_library: bool,
+    pub kind: Kind,
+}
+
+/// What a shelf holds. Shelves are kept in this order, so each source of
+/// shelves can replace its own without moving anyone else's.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Kind {
+    /// The apps, and running games in front of them.
+    Home,
+    /// Jump back in and Downloads, from Steam's files.
+    Games,
+    /// Jellyfin's short lists: Continue watching and the rest.
+    Lists,
+    /// One of Jellyfin's libraries in full.
+    Library,
+    /// Every installed game, after the Jellyfin libraries as one more.
+    GameLibrary,
 }
 
 pub fn shelves() -> Vec<Shelf> {
+    let games = steam::games();
     let mut apps = apps();
-    // Games live in Steam Big Picture. Behind the Steam tile goes a picture
-    // from an installed game, a different one each start.
-    let games: Vec<Item> = steam_games().into_iter().filter(|game| game.hero.is_some()).collect();
-    if !games.is_empty() {
-        let pick = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|time| time.as_secs() as usize)
-            .unwrap_or(0)
-            % games.len();
-        apps[0].hero = games[pick].hero.clone();
+    // Behind the Steam tile goes a picture from an installed game, a
+    // different one each start.
+    let heroes: Vec<PathBuf> = games.iter().filter(|game| game.installed).filter_map(|game| steam::art(&game.id, "library_hero.jpg")).collect();
+    if !heroes.is_empty() {
+        apps[0].hero = Some(heroes[steam::now() as usize % heroes.len()].clone());
     }
-    vec![Shelf { name: "Home".into(), items: apps, whole_library: false }]
+    // The game shelves come a moment later from the home screen's watcher
+    // (home/games.rs), which may first have tile pictures to make.
+    vec![Shelf { name: "Home".into(), items: apps, kind: Kind::Home }]
+}
+
+/// How many games Jump back in shows, as on a console's home screen: the
+/// rest are in the Games shelf.
+const RECENT_GAMES: usize = 10;
+
+/// The shelves made from Steam's files, as of `now` (seconds since 1970):
+/// - Jump back in: installed games that have been played, newest first.
+/// - Downloads: games Steam is downloading or updating, or has an update
+///   waiting for; ones that are moving first. Only while there are any.
+/// - Games: every installed game, A to Z.
+pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
+    let today = steam::local_day(now);
+    let days_ago = |game: &steam::Game| today - steam::local_day(game.last_played);
+    // The download comes first in the line while there is one.
+    let line = |game: &steam::Game| match (game.download_line(), game.last_played) {
+        (Some(download), _) if game.download.running() => download,
+        (Some(download), 0) => download,
+        (Some(download), _) => format!("{download}  ·  {}", game.played_line(days_ago(game))),
+        (None, _) => game.played_line(days_ago(game)),
+    };
+
+    let mut recent: Vec<&steam::Game> = games.iter().filter(|game| game.installed && game.last_played > 0).collect();
+    recent.sort_by_key(|game| std::cmp::Reverse(game.last_played));
+    recent.truncate(RECENT_GAMES);
+
+    let mut downloads: Vec<&steam::Game> = games.iter().filter(|game| game.download != steam::Download::None).collect();
+    downloads.sort_by_key(|game| match game.download {
+        steam::Download::Running(_) => 0,
+        steam::Download::Paused(_) => 1,
+        _ => 2,
+    });
+
+    let installed: Vec<&steam::Game> = games.iter().filter(|game| game.installed).collect();
+
+    let mut shelves = Vec::new();
+    let mut add = |name: &str, kind: Kind, items: Vec<Item>| {
+        if !items.is_empty() {
+            shelves.push(Shelf { name: name.into(), items, kind });
+        }
+    };
+    add("Jump back in", Kind::Games, recent.iter().map(|game| game_item(game, line(game))).collect());
+    add(
+        "Downloads",
+        Kind::Games,
+        downloads
+            .iter()
+            .map(|game| {
+                let mut item = game_item(game, game.download_line().unwrap_or_default());
+                // Steam's downloads page is where a download is paused,
+                // started or put first. Started like the Steam tile, so a
+                // stopped Steam opens in Big Picture.
+                item.command = "if pgrep -x steam > /dev/null; then steam steam://open/downloads; \
+                                else steam -gamepadui steam://open/downloads; fi"
+                    .into();
+                item.window = None;
+                item
+            })
+            .collect(),
+    );
+    add("Games", Kind::GameLibrary, installed.iter().map(|game| game_item(game, line(game))).collect());
+    shelves
 }
 
 fn apps() -> Vec<Item> {
@@ -79,6 +156,7 @@ fn apps() -> Vec<Item> {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        game: None,
     };
     vec![
         app(
@@ -115,65 +193,21 @@ fn apps() -> Vec<Item> {
     ]
 }
 
-/// Steam tools that are installed like games but are not games.
-const NOT_GAMES: [&str; 4] = ["Proton", "Steam Linux Runtime", "Steamworks Common", "Steam Controller Configs"];
-
-/// Installed Steam games, read from Steam's own files. No network, no Steam API.
-fn steam_games() -> Vec<Item> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let steam = home.join(".local/share/Steam");
-    let art = steam.join("appcache/librarycache");
-
-    // `libraryfolders.vdf` lists every folder games are installed in.
-    let mut folders = vec![steam.clone()];
-    if let Ok(text) = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")) {
-        for line in text.lines() {
-            if let Some(path) = vdf_value(line, "path") {
-                let path = PathBuf::from(path);
-                if !folders.contains(&path) {
-                    folders.push(path);
-                }
-            }
-        }
-    }
-
-    let mut games = Vec::new();
-    for folder in folders {
-        let Ok(entries) = fs::read_dir(folder.join("steamapps")) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !(name.starts_with("appmanifest_") && name.ends_with(".acf")) {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
-            let (mut id, mut title) = (None, None);
-            for line in text.lines() {
-                id = id.or_else(|| vdf_value(line, "appid"));
-                title = title.or_else(|| vdf_value(line, "name"));
-            }
-            let (Some(id), Some(title)) = (id, title) else { continue };
-            if NOT_GAMES.iter().any(|tool| title.starts_with(tool)) {
-                continue;
-            }
-            games.push(game_item(&art, &id, title));
-        }
-    }
-    games.sort_by_key(|game| game.title.to_lowercase());
-    games
-}
-
-fn game_item(art: &Path, id: &str, title: String) -> Item {
+/// A tile for a Steam game, started through Steam. Its pictures are
+/// Steam's own (see `game_tile`), and the big hero picture goes behind the
+/// screen.
+fn game_item(game: &steam::Game, line: String) -> Item {
+    let id = &game.id;
     Item {
-        line: "Installed".into(),
-        // Steam names the wide picture differently from game to game.
-        tile: ["header.jpg", "library_header.jpg", "library_hero.jpg"]
-            .iter()
-            .find_map(|name| existing(&art.join(id).join(name)))
-            .and_then(|path| tile_picture(&path)),
-        hero: existing(&art.join(id).join("library_hero.jpg")),
+        title: game.name.clone(),
+        line,
+        tile: game_tile(id).or_else(|| {
+            ["header.jpg", "library_header.jpg", "library_hero.jpg"]
+                .iter()
+                .find_map(|name| steam::art(id, name))
+                .and_then(|path| tile_picture(&path))
+        }),
+        hero: steam::art(id, "library_hero.jpg"),
         command: format!("steam steam://rungameid/{id}"),
         window: Some(Match::app(&format!("steam_app_{id}"))),
         is_running_game: false,
@@ -181,7 +215,7 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
-        title,
+        game: Some(game.clone()),
     }
 }
 
@@ -189,9 +223,18 @@ fn game_item(art: &Path, id: &str, title: String) -> Item {
 /// or closed from the home screen. `None` for windows that are not Steam games.
 pub fn running_game(window: &crate::windows::Window) -> Option<Item> {
     let id = window.app_id.strip_prefix("steam_app_")?;
-    let art = PathBuf::from(std::env::var_os("HOME")?).join(".local/share/Steam/appcache/librarycache");
     let title = if window.title.is_empty() { "Game".to_string() } else { window.title.clone() };
-    Some(game_item(&art, id, title))
+    let game = steam::Game {
+        id: id.to_string(),
+        name: title,
+        installed: true,
+        last_played: 0,
+        minutes: 0,
+        download: steam::Download::None,
+    };
+    let mut item = game_item(&game, String::new());
+    item.game = None;
+    Some(item)
 }
 
 /// The tile shown until the home screen is signed in to Jellyfin.
@@ -208,6 +251,7 @@ pub fn connect_jellyfin() -> Item {
         media: None,
         connects_jellyfin: true,
         opens_search: false,
+        game: None,
     }
 }
 
@@ -225,6 +269,7 @@ pub fn search_tile() -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: true,
+        game: None,
     }
 }
 
@@ -241,9 +286,9 @@ pub fn magnifier() -> Option<PathBuf> {
 }
 
 /// A shelf of things from Jellyfin.
-pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, whole_library: bool) -> Shelf {
+pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, kind: Kind) -> Shelf {
     Shelf {
-        whole_library,
+        kind,
         name: shelf.name,
         items: shelf
             .items
@@ -260,6 +305,7 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, whole_library: bool) -> S
                 media: Some(media),
                 connects_jellyfin: false,
                 opens_search: false,
+                game: None,
             })
             .collect(),
     }
@@ -287,6 +333,47 @@ pub fn write_atomic(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 /// Saves a picture as a JPEG with `write_atomic`.
 pub fn save_jpeg(picture: &image::RgbImage, path: &Path) -> std::io::Result<()> {
     write_atomic(path, |temp| picture.save_with_format(temp, image::ImageFormat::Jpeg).map_err(std::io::Error::other))
+}
+
+/// A game's tile picture, laid out the way Steam's own library shows a
+/// game: its big hero picture cut to 16:9, with its logo in the middle.
+/// Steam's wide header has the name in it too, but it is wider than 16:9
+/// and cutting it to fit cuts into the name. Made once and kept with the
+/// other tiles; named after the pictures' ages, so new art from Steam makes
+/// a new tile.
+fn game_tile(id: &str) -> Option<PathBuf> {
+    let hero_path = steam::art(id, "library_hero.jpg")?;
+    let logo_path = steam::art(id, "logo.png")?;
+    let age = |path: &Path| {
+        fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|age| age.as_secs())
+    };
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles");
+    // The number after "steam" changes with the layout, so old tiles are not reused.
+    let out = dir.join(format!("steam2-{id}-{}-{}.jpg", age(&hero_path)?, age(&logo_path)?));
+    if out.exists() {
+        return Some(out);
+    }
+    use image::imageops::{self, FilterType};
+    // The tile is at most about 740 pixels wide on a 4K screen.
+    const W: u32 = 960;
+    const H: u32 = 540;
+    let hero = image::open(&hero_path).ok()?;
+    let (width, height) = (hero.width(), hero.height());
+    let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
+    let hero = hero.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h);
+    let mut tile = hero.resize_exact(W, H, FilterType::Triangle).to_rgba8();
+    // The logo as large as fits in the middle, clear of the rounded corners.
+    let logo = image::open(&logo_path).ok()?;
+    let scale = (W as f32 * 0.84 / logo.width() as f32).min(H as f32 * 0.6 / logo.height() as f32);
+    let (logo_w, logo_h) = ((logo.width() as f32 * scale) as u32, (logo.height() as f32 * scale) as u32);
+    if logo_w == 0 || logo_h == 0 {
+        return None;
+    }
+    let logo = logo.resize_exact(logo_w, logo_h, FilterType::Lanczos3).to_rgba8();
+    imageops::overlay(&mut tile, &logo, ((W - logo_w) / 2) as i64, ((H - logo_h) / 2) as i64);
+    fs::create_dir_all(&dir).ok()?;
+    save_jpeg(&image::DynamicImage::ImageRgba8(tile).to_rgb8(), &out).ok()?;
+    Some(out)
 }
 
 /// Returns a copy of a tile picture cropped to exactly 16:9 (from the middle),
@@ -327,18 +414,6 @@ fn icon_path(name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Reads `"key"  "value"` from one line of Valve's text format.
-fn vdf_value(line: &str, key: &str) -> Option<String> {
-    let mut parts = line.trim().split('"');
-    (parts.next()? == "" && parts.next()? == key).then_some(())?;
-    parts.next()?;
-    Some(parts.next()?.replace("\\\\", "\\"))
-}
-
-fn existing(path: &Path) -> Option<PathBuf> {
-    path.exists().then(|| path.to_path_buf())
 }
 
 #[cfg(test)]

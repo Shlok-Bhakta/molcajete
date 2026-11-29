@@ -16,7 +16,7 @@ use futures::channel::mpsc::UnboundedSender;
 use super::{Event, Home};
 use crate::{
     jellyfin::{self, Media, MediaShelf, Session},
-    library::{self, Shelf},
+    library::{self, Kind, Shelf},
 };
 
 /// Pictures fetched at once. The server is usually on the same machine.
@@ -133,29 +133,39 @@ pub(super) fn fetch_tiles(
 }
 
 impl Home {
-    /// Puts in new Jellyfin shelves after the first one: the short lists
-    /// (`whole_library` false) first, then the libraries. Focus stays on the
-    /// same shelf and title where it can, and every shelf keeps its place.
+    /// Puts in new Jellyfin shelves: the short lists (`whole_library`
+    /// false) or the libraries.
     pub(super) fn set_media_shelves(&mut self, media: Vec<MediaShelf>, whole_library: bool) {
+        let kind = if whole_library { Kind::Library } else { Kind::Lists };
+        let new = media.into_iter().map(|shelf| library::media_shelf(shelf, kind)).collect();
+        self.replace_shelves(|other| other == kind, new);
+    }
+
+    /// Swaps the shelves of the kinds `replaced` picks for `new`, keeping
+    /// every shelf in the order of its kind. Focus stays on the same shelf
+    /// and item where it can, and every shelf keeps its place. When the
+    /// focused shelf goes away (Downloads, once they are done), focus moves
+    /// to the shelf above it.
+    pub(super) fn replace_shelves(&mut self, replaced: impl Fn(Kind) -> bool, new: Vec<Shelf>) {
         // A shelf is known by its name and kind (a library may be called
-        // "Next up" too), an item by its Jellyfin id (episodes of one show
-        // share a title).
-        let shelf_key = |shelf: &Shelf| (shelf.name.clone(), shelf.whole_library);
-        let item_key = |item: &library::Item| item.media.as_ref().map_or_else(|| item.title.clone(), |media| media.id.clone());
+        // "Next up" too), an item by its Jellyfin or Steam id (episodes of
+        // one show share a title).
+        let shelf_key = |shelf: &Shelf| (shelf.name.clone(), shelf.kind);
+        let item_key = |item: &library::Item| match (&item.media, &item.game) {
+            (Some(media), _) => media.id.clone(),
+            (None, Some(game)) => game.id.clone(),
+            (None, None) => item.title.clone(),
+        };
+        let focused_index = self.shelf;
         let focused_shelf = self.shelves.get(self.shelf).map(shelf_key);
         let focused_item = self.focused_item().map(item_key);
-        let places: Vec<((String, bool), usize)> =
+        let places: Vec<((String, Kind), usize)> =
             self.shelves.iter().zip(&self.item).map(|(shelf, &item)| (shelf_key(shelf), item)).collect();
 
-        let new = media.into_iter().map(|shelf| library::media_shelf(shelf, whole_library));
-        let kept: Vec<Shelf> = self.shelves.drain(1..).filter(|shelf| shelf.whole_library != whole_library).collect();
-        if whole_library {
-            self.shelves.extend(kept);
-            self.shelves.extend(new);
-        } else {
-            self.shelves.extend(new);
-            self.shelves.extend(kept);
-        }
+        self.shelves.retain(|shelf| !replaced(shelf.kind));
+        self.shelves.extend(new);
+        // Stable, so shelves of one kind keep the order they came in.
+        self.shelves.sort_by_key(|shelf| shelf.kind);
 
         self.item = self
             .shelves
@@ -165,7 +175,9 @@ impl Home {
                 place.min(shelf.items.len().saturating_sub(1))
             })
             .collect();
-        self.shelf = focused_shelf.and_then(|key| self.shelves.iter().position(|shelf| shelf_key(shelf) == key)).unwrap_or(0);
+        self.shelf = focused_shelf
+            .and_then(|key| self.shelves.iter().position(|shelf| shelf_key(shelf) == key))
+            .unwrap_or_else(|| focused_index.saturating_sub(1).min(self.shelves.len() - 1));
         let items = &self.shelves[self.shelf].items;
         if let Some(index) = focused_item.and_then(|key| items.iter().position(|item| item_key(item) == key)) {
             self.item[self.shelf] = index;

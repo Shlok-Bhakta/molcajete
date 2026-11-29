@@ -3,6 +3,7 @@
 
 mod backdrop;
 mod browse;
+mod games;
 mod idle;
 mod ribbon;
 mod search;
@@ -64,6 +65,11 @@ pub(crate) fn ease(since: Instant, length: Duration) -> f32 {
     let t = (since.elapsed().as_secs_f32() / length.as_secs_f32()).min(1.);
     1. - (1. - t).powi(3)
 }
+
+/// How many shelf names the list on the left shows at once, and the
+/// height of each one's row. More than that scroll.
+const NAMES_SHOWN: usize = 7;
+const NAME_ROW: f32 = 64.;
 
 /// How long a notice stays up, and how long it takes to slide in or out.
 const NOTICE_TIME: Duration = Duration::from_secs(7);
@@ -137,6 +143,8 @@ pub struct Home {
     /// A show's or movie's details page, drawn over the shelves. The shelves
     /// keep their focus underneath for when it closes.
     detail: Option<Detail>,
+    /// How far the list of shelf names is scrolled, in 1080p units.
+    names_scroll: detail::Glide,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -157,6 +165,9 @@ enum Event {
     /// A preview frame for item `String` at the given second.
     Preview(String, f64, std::path::PathBuf),
     Detail(detail::Update),
+    /// Fresh game shelves from Steam's files, and the games that just
+    /// finished downloading (games.rs).
+    Games(Vec<Shelf>, Vec<(String, bool)>),
 }
 
 impl Home {
@@ -337,8 +348,10 @@ impl Home {
             shelves_asked: 0,
             search: None,
             detail: None,
+            names_scroll: detail::Glide::new(0., MOVE_TIME),
         };
         home.start_jellyfin();
+        games::watch(home.events.clone());
         // For screenshots: open the keyboard at start. Use with
         // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
         if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
@@ -606,6 +619,7 @@ impl Home {
                     page.update(update);
                 }
             }
+            Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
             Event::Failed(error) => {
                 self.connect_code = None;
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
@@ -1146,7 +1160,7 @@ impl Home {
             Nav::Select => {
                 let item = self.focused().clone();
                 let shelf_name = self.shelves[self.shelf].name.clone();
-                let whole_library = self.shelves[self.shelf].whole_library;
+                let whole_library = self.shelves[self.shelf].kind == library::Kind::Library;
                 match (&item.media, &item.window, &self.jellyfin) {
                     // Library shelves list series and movies to look into first.
                     (Some(media), _, Some(session)) if whole_library || detail::opens_on_select(media, &shelf_name) => {
@@ -1318,11 +1332,17 @@ impl Render for Home {
         let waiting = self.backdrop.settle(backdrop::SETTLE, fade);
 
         self.ribbon.follow(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len());
+        // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
+        // focused one in the middle.
+        let shown = NAMES_SHOWN.min(self.shelves.len());
+        let first = self.shelf.saturating_sub(NAMES_SHOWN / 2).min(self.shelves.len() - shown);
+        self.names_scroll.set(first as f32 * NAME_ROW);
         let dim = dimmed_for.map_or(0., idle::dimmed);
         if moved < 1.
             || waiting
             || self.backdrop.moving()
             || self.ribbon.moving()
+            || self.names_scroll.moving()
             || dimmed_for.is_some_and(idle::dimming)
             || (!panning && self.woke_at.elapsed() < FADE_TIME)
         {
@@ -1366,7 +1386,10 @@ impl Render for Home {
             .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(shade(0.55, 130.)));
 
         // The shelf names grow and shrink into place rather than jumping.
-        let shelf_names = div().flex().flex_col().gap(u(10.)).children(self.shelves.iter().enumerate().map(|(index, other)| {
+        // Names sliding out at either end of the list fade as they go.
+        let scroll = self.names_scroll.now();
+        let names_h = shown as f32 * NAME_ROW;
+        let shelf_names = div().relative().w(u(900.)).h(u(names_h)).overflow_hidden().children(self.shelves.iter().enumerate().map(|(index, other)| {
             let on = if index == self.shelf {
                 if previous_shelf.is_some() { moved } else { 1. }
             } else if previous_shelf == Some(index) {
@@ -1374,7 +1397,19 @@ impl Render for Home {
             } else {
                 0.
             };
-            div().text_size(u(34. + 12. * on)).text_color(mix(OVERLAY, TEXT, on)).child(other.name.clone())
+            let top = index as f32 * NAME_ROW - scroll;
+            let outside = (-top).max(top - (names_h - NAME_ROW)).max(0.);
+            div()
+                .absolute()
+                .left_0()
+                .top(u(top))
+                .h(u(NAME_ROW))
+                .flex()
+                .items_center()
+                .opacity((1. - outside / NAME_ROW).clamp(0., 1.))
+                .text_size(u(34. + 12. * on))
+                .text_color(mix(OVERLAY, TEXT, on))
+                .child(other.name.clone())
         }));
 
         // Long titles wrap onto two smaller lines rather than running
