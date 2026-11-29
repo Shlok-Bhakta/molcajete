@@ -76,6 +76,17 @@ const NOTICE_TIME: Duration = Duration::from_secs(7);
 const NOTICE_SLIDE: Duration = Duration::from_millis(380);
 /// A ready update restarts the home screen only after this long without input.
 const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
+/// After handing the screen to an app, the pads are left to it for this long
+/// even if the app's window has not come up yet.
+const HAND_OVER: Duration = Duration::from_secs(2);
+/// Steam pulls itself forward again after the home screen has been asked for:
+/// Start (of Select + Start) opens a menu in Big Picture, which raises it,
+/// and a game that ends raises Big Picture. For this long after going home,
+/// or after closing a game from here, that is undone.
+const STAY_HOME: Duration = Duration::from_secs(2);
+const STAY_HOME_AFTER_STOP: Duration = Duration::from_secs(10);
+/// Long enough for the home screen's window to come up after a restart.
+const STAY_HOME_AT_START: Duration = Duration::from_secs(5);
 
 /// A short message that slides in from a corner and leaves on its own.
 struct Notice {
@@ -108,6 +119,12 @@ pub struct Home {
     keyboard: Option<WindowHandle<KeyboardView>>,
     /// Set while the keyboard is open; the controllers are grabbed for it.
     keyboard_open: Arc<AtomicBool>,
+    /// Set while the home screen keeps the controllers to itself (input.rs).
+    own_pads: Arc<AtomicBool>,
+    /// When the screen was last handed to an app or game from here.
+    handed_over: Option<Instant>,
+    /// Until when Steam coming forward is undone (see `STAY_HOME`).
+    stay_home: Option<Instant>,
     keys: UnboundedSender<Key>,
     typist: Option<Rc<RefCell<Typist>>>,
     jellyfin: Option<Session>,
@@ -177,10 +194,17 @@ impl Home {
 
         // The compositor focuses every new window. When the home screen
         // starts (after an update, say) while a game or Big Picture is in
-        // front, it steps back at once and hands the focus back.
+        // front, it steps back at once and hands the focus back. But when the
+        // copy before was in front itself, the window behind it only got the
+        // focus because that copy closed: then the home screen takes it back.
+        let mut stay_home = None;
         if let Some(other) = windows::active_now().filter(|active| active.app_id != windows::HOME_APP_ID) {
-            window.minimize_window();
-            launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+            if windows::home_was_in_front() {
+                stay_home = Some(Instant::now() + STAY_HOME_AT_START);
+            } else {
+                window.minimize_window();
+                launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+            }
         }
 
         let mut screen = windows::watch();
@@ -208,6 +232,8 @@ impl Home {
                         });
                     }
                     sound::ambient(this.screen.home_in_front() && this.player.is_none());
+                    this.keep_home();
+                    this.sync_pads();
                     this.place_running_games();
                     cx.notify();
                 })
@@ -242,7 +268,8 @@ impl Home {
 
         // Controllers feed the same moves as the keyboard.
         let keyboard_open = Arc::new(AtomicBool::new(false));
-        let mut pads = input::controllers(keyboard_open.clone());
+        let own_pads = Arc::new(AtomicBool::new(false));
+        let mut pads = input::controllers(keyboard_open.clone(), own_pads.clone());
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
@@ -262,6 +289,11 @@ impl Home {
                     } else if go_home {
                         if !this.screen.home_in_front() {
                             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+                            // Take the pads back now rather than at the next
+                            // look at the screen.
+                            this.handed_over = None;
+                            this.own_pads.store(true, Ordering::Relaxed);
+                            this.stay_home = Some(Instant::now() + STAY_HOME);
                         }
                     } else if this.screen.home_in_front() && nav != Nav::HomeButton {
                         this.nav(nav, cx);
@@ -296,6 +328,8 @@ impl Home {
                 let quit = this.update(cx, |this, cx| {
                     cx.notify();
                     this.player_tick(cx);
+                    this.keep_home();
+                    this.sync_pads();
                     every = this.tick();
                     this.restart_pending
                         && this.screen.home_in_front()
@@ -305,6 +339,7 @@ impl Home {
                 match quit {
                     // The session starts the new version straight away.
                     Ok(true) => {
+                        windows::quitting();
                         let _ = cx.update(|cx| cx.quit());
                         break;
                     }
@@ -328,6 +363,9 @@ impl Home {
             restart_pending: false,
             keyboard: None,
             keyboard_open,
+            own_pads,
+            handed_over: None,
+            stay_home,
             keys,
             typist: None,
             jellyfin: None,
@@ -1068,6 +1106,34 @@ impl Home {
         cx.notify();
     }
 
+    /// Lets the app being opened have the controllers. It must not get the
+    /// press that opened it, so input.rs lets go once that press is over.
+    fn hand_over(&mut self) {
+        self.handed_over = Some(Instant::now());
+        self.stay_home = None;
+        self.own_pads.store(false, Ordering::Relaxed);
+    }
+
+    /// The controllers are the home screen's while it (or its video player)
+    /// is in front, and everyone else's otherwise.
+    fn sync_pads(&self) {
+        let ours = self.screen.home_in_front() || self.screen.player_in_front();
+        let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
+        self.own_pads.store(ours && !handing, Ordering::Relaxed);
+    }
+
+    /// Puts the home screen back in front if something else (Steam, mostly)
+    /// has pulled itself forward since the home screen was asked for (see
+    /// `STAY_HOME`). Its own video player is left alone.
+    fn keep_home(&mut self) {
+        let Some(until) = self.stay_home else { return };
+        if Instant::now() > until {
+            self.stay_home = None;
+        } else if !self.screen.home_in_front() && !self.screen.player_in_front() {
+            launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+        }
+    }
+
     /// Running Steam games get tiles at the front of the first shelf, so they
     /// can be returned to or closed even though games live in Big Picture.
     fn place_running_games(&mut self) {
@@ -1169,8 +1235,14 @@ impl Home {
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     _ if item.opens_search => self.open_search(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
-                    (_, Some(find), _) if self.running(&item) => launch(&find.wlrctl("focus")),
-                    _ if !item.command.is_empty() => launch(&item.command),
+                    (_, Some(find), _) if self.running(&item) => {
+                        self.hand_over();
+                        launch(&find.wlrctl("focus"))
+                    }
+                    _ if !item.command.is_empty() => {
+                        self.hand_over();
+                        launch(&item.command)
+                    }
                     _ => {}
                 }
             }
@@ -1179,6 +1251,9 @@ impl Home {
                     && self.running(self.focused())
                 {
                     launch(&find.stop());
+                    if find.app_id.starts_with("steam_app_") {
+                        self.stay_home = Some(Instant::now() + STAY_HOME_AFTER_STOP);
+                    }
                 }
             }
             // B puts away the Quick Connect code.

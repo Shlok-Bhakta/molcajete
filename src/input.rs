@@ -1,9 +1,16 @@
 //! Game controllers. GPUI only knows keyboards and pointers, so a thread reads
 //! pads through gilrs (evdev underneath) and sends the same moves the arrow
 //! keys make.
+//!
+//! Every other program reads the same pads at the same time. Steam acts on
+//! them even from behind: a press on the home screen would also move Big
+//! Picture, and the A that brings a game forward would reach the game too.
+//! So while the home screen is in front, the pads are grabbed (EVIOCGRAB) and
+//! their presses come only here.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    os::fd::RawFd,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -12,7 +19,7 @@ use std::{
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, LinuxGamepadExt};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -37,6 +44,9 @@ pub enum Nav {
     /// or movie.
     Details,
 }
+
+/// How often the grab on the pads is brought in line with what is in front.
+const HOLD_EVERY: Duration = Duration::from_millis(60);
 
 /// How far a stick has to tilt before it counts as a direction.
 const TILT: f32 = 0.6;
@@ -99,6 +109,9 @@ struct Pad {
     dpad: Option<Held<Nav>>,
     select: bool,
     start: bool,
+    /// Buttons down right now. The grab only changes while none are, so no
+    /// program sees a press without its release.
+    down: HashSet<Button>,
 }
 
 impl Pad {
@@ -115,6 +128,67 @@ impl Pad {
     }
 }
 
+/// Grabs the pads while `own` is set and lets go of them otherwise. A pad only
+/// changes hands with no button down, so the A that starts a game is not
+/// also seen by the game, and Start held to come home is let go of in the
+/// game too. The keyboard takes the pads at once.
+fn hold_pads(gilrs: &Gilrs, pads: &HashMap<GamepadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
+    let files = pad_files();
+    for (id, gamepad) in gilrs.gamepads() {
+        let idle = pads.get(&id).is_none_or(|pad| pad.down.is_empty());
+        let file = files.get(gamepad.devpath()).filter(|fds| fds.len() == 1).map(|fds| fds[0]);
+        match held.get(&id) {
+            Some(&fd) if keyboard_open || (!own && idle) => {
+                set_grab(fd, false);
+                held.remove(&id);
+            }
+            // While the keyboard still has its own file open on this pad,
+            // there are two and gilrs's cannot be told apart: wait.
+            None if own && !keyboard_open && idle => {
+                if let Some(fd) = file
+                    && set_grab(fd, true)
+                {
+                    held.insert(id, fd);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The files this process has open on input devices, by device path. A pad's
+/// one file is gilrs's own: grabbing that one leaves gilrs reading it.
+///
+/// gilrs opens them without close-on-exec, so every app started from here
+/// would get a copy, and a grab lives as long as any copy: an app started
+/// while the home screen holds a pad would keep it held after the home
+/// screen quits. They are marked close-on-exec here, well before any launch.
+fn pad_files() -> HashMap<std::path::PathBuf, Vec<RawFd>> {
+    let mut files: HashMap<_, Vec<RawFd>> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else { return files };
+    for entry in entries.flatten() {
+        let Ok(target) = std::fs::read_link(entry.path()) else { continue };
+        if !target.starts_with("/dev/input/") {
+            continue;
+        }
+        let Some(fd) = entry.file_name().to_str().and_then(|name| name.parse::<RawFd>().ok()) else { continue };
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+        files.entry(target).or_default().push(fd);
+    }
+    files
+}
+
+fn set_grab(fd: RawFd, on: bool) -> bool {
+    // EVIOCGRAB, _IOW('E', 0x90, int).
+    const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+    unsafe { libc::ioctl(fd, EVIOCGRAB as _, libc::c_int::from(on)) == 0 }
+}
+
 fn dpad(button: Button) -> Option<Nav> {
     match button {
         Button::DPadLeft => Some(Nav::Left),
@@ -127,7 +201,9 @@ fn dpad(button: Button) -> Option<Nav> {
 
 /// `keyboard_open` is set while the on-screen keyboard has the controllers
 /// grabbed; their events then go to the keyboard instead of here.
-pub fn controllers(keyboard_open: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
+/// `own` is set while the home screen is in front: the pads are then grabbed,
+/// so their presses reach nothing else.
+pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
     let (send, receive) = unbounded();
     // Test copies (screenshots in a hidden session) must not react to the
     // controllers of the real session.
@@ -137,12 +213,12 @@ pub fn controllers(keyboard_open: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
     }
     std::thread::Builder::new()
         .name("controllers".into())
-        .spawn(move || read_pads(send, keyboard_open))
+        .spawn(move || read_pads(send, keyboard_open, own))
         .expect("spawn controller thread");
     receive
 }
 
-fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>) {
+fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>) {
     let mut gilrs = match Gilrs::new() {
         Ok(gilrs) => gilrs,
         Err(error) => {
@@ -153,8 +229,17 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>) {
     let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
     let mut pads: HashMap<GamepadId, Pad> = HashMap::new();
     let mut grabbed = false;
+    // Pads this thread holds exclusively, and the file it holds each through.
+    let mut held: HashMap<GamepadId, RawFd> = HashMap::new();
+    let mut last_hold = Instant::now() - HOLD_EVERY;
 
     loop {
+        // Checked a few times a second: the home screen coming forward or
+        // stepping back, and the keyboard opening, take effect within that.
+        if last_hold.elapsed() >= HOLD_EVERY {
+            last_hold = Instant::now();
+            hold_pads(&gilrs, &pads, &mut held, own.load(Ordering::Relaxed), keyboard_open.load(Ordering::Relaxed));
+        }
         // Buttons released while the keyboard had the pads never reached us;
         // start from a clean state once they are back.
         let now_grabbed = keyboard_open.load(Ordering::Relaxed);
@@ -177,6 +262,19 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>) {
         if let Some(event) = gilrs.next_event_blocking(Some(wait)) {
             let now = Instant::now();
             let pad = pads.entry(event.id).or_default();
+            match event.event {
+                EventType::ButtonPressed(button, _) => {
+                    pad.down.insert(button);
+                }
+                EventType::ButtonReleased(button, _) => {
+                    pad.down.remove(&button);
+                }
+                // A pad that comes back is a newly opened file, not grabbed.
+                EventType::Connected | EventType::Disconnected => {
+                    held.remove(&event.id);
+                }
+                _ => {}
+            }
             let nav = match event.event {
                 EventType::ButtonPressed(button, _) if dpad(button).is_some() => {
                     let nav = dpad(button);

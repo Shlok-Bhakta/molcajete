@@ -84,7 +84,16 @@ fn repeating(code: KeyCode) -> Option<Key> {
 }
 
 fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
-    device.grab()?;
+    // The home screen holds the pads while it is in front (input.rs) and
+    // lets go within a moment of the keyboard opening.
+    let mut tries = 0;
+    while let Err(error) = device.grab() {
+        tries += 1;
+        if tries >= 50 || !open.load(Ordering::Relaxed) {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     // Stick ranges, to turn raw values into -1..1.
     let ranges = device.get_abs_state().ok();
     let scale = |axis: AbsoluteAxisCode, value: i32| -> f32 {

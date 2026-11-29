@@ -3,7 +3,12 @@
 //! second, so the home screen knows which games are running, what is in
 //! front, and can hide Steam's own windows when they pop up.
 
-use std::{process::Command, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
@@ -101,9 +106,25 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
         .name("windows".into())
         .spawn(move || {
             let mut last = None;
+            let mut bare = 0;
             loop {
                 if let Some(snapshot) = snapshot() {
                     tidy();
+                    if last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
+                        note_front(snapshot.home_in_front());
+                    }
+                    // Nothing has the focus and nothing but the home screen is
+                    // open, as when Steam quits while the home screen is
+                    // minimized (it steps back that way when it starts behind
+                    // a game). The TV would stay black: bring it back. Seen
+                    // twice in a row, so a window that is just changing hands
+                    // is left alone.
+                    let lone = snapshot.active.is_none()
+                        && list(&["state:unminimized"]).is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
+                    bare = if lone { bare + 1 } else { 0 };
+                    if bare == 2 {
+                        let _ = Command::new("sh").arg("-c").arg(Match::app(HOME_APP_ID).wlrctl("focus")).status();
+                    }
                     if last.as_ref() != Some(&snapshot) {
                         if send.unbounded_send(snapshot.clone()).is_err() {
                             return;
@@ -116,6 +137,39 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
         })
         .expect("spawn window thread");
     receive
+}
+
+/// Set once this copy is on its way out, so its last look at the screen
+/// (its own window gone, the game behind it in front) is not noted.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Where the running copy notes whether the home screen is in front, so the
+/// next copy (after an update or a crash) knows whether to take the screen or
+/// to stay behind the game or Big Picture that was in front. One per display,
+/// so a hidden test copy does not write over the real one.
+fn front_file() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let display = std::env::var("WAYLAND_DISPLAY").ok()?;
+    Some(PathBuf::from(runtime).join(format!("molcajete-front-{display}")))
+}
+
+fn note_front(home: bool) {
+    if QUITTING.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(path) = front_file() {
+        let _ = std::fs::write(path, if home { "home\n" } else { "other\n" });
+    }
+}
+
+/// Whether the home screen was in front when the copy before this one ended.
+pub fn home_was_in_front() -> bool {
+    front_file().and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|text| text.trim() == "home")
+}
+
+/// Called just before quitting on purpose: stops noting what is in front.
+pub fn quitting() {
+    QUITTING.store(true, Ordering::Relaxed);
 }
 
 /// The window that has focus right now, asked once.
