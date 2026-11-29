@@ -40,6 +40,7 @@ cargo run -- --windowed
 | D-pad, left stick, arrow keys | Move |
 | A, Enter | Open |
 | B, Escape | Back |
+| Home button | Back to the home screen; a game keeps running behind it |
 | Select + Start together | Close the app or game in front and return here |
 | Ctrl+Q | Quit |
 
