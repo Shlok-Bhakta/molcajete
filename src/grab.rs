@@ -31,7 +31,10 @@ pub enum Key {
     Space,
     /// Y: shift for the next letter.
     Shift,
-    /// The bumpers: move the text cursor.
+    /// The bumpers: previous and next field (Shift+Tab and Tab).
+    PreviousField,
+    NextField,
+    /// The triggers: move the text cursor.
     CursorLeft,
     CursorRight,
     /// Start: Enter.
@@ -76,6 +79,7 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
     let (mut x, mut y) = (0f32, 0f32);
     let mut held: Option<(Key, Instant)> = None;
     let mut select = false;
+    let mut triggers = [false; 2];
     let fd = device.as_raw_fd();
 
     while open.load(Ordering::Relaxed) {
@@ -98,8 +102,10 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
                         KeyCode::BTN_NORTH => Some(Key::Space),
                         KeyCode::BTN_WEST if select => Some(Key::Close),
                         KeyCode::BTN_WEST => Some(Key::Shift),
-                        KeyCode::BTN_TL => Some(Key::CursorLeft),
-                        KeyCode::BTN_TR => Some(Key::CursorRight),
+                        KeyCode::BTN_TL => Some(Key::PreviousField),
+                        KeyCode::BTN_TR => Some(Key::NextField),
+                        KeyCode::BTN_TL2 => Some(Key::CursorLeft),
+                        KeyCode::BTN_TR2 => Some(Key::CursorRight),
                         KeyCode::BTN_START => Some(Key::Enter),
                         KeyCode::BTN_MODE => Some(Key::Close),
                         KeyCode::BTN_THUMBR => Some(Key::Flip),
@@ -124,6 +130,14 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
                         1 => Some(Key::Down),
                         _ => None,
                     },
+                    // Analog triggers: a press past halfway counts once.
+                    EventSummary::AbsoluteAxis(_, axis @ (AbsoluteAxisCode::ABS_Z | AbsoluteAxisCode::ABS_RZ), value) => {
+                        let pressed = (scale(axis, value) + 1.) / 2. > 0.5;
+                        let slot = usize::from(axis == AbsoluteAxisCode::ABS_RZ);
+                        let fire = pressed && !triggers[slot];
+                        triggers[slot] = pressed;
+                        fire.then_some(if slot == 0 { Key::CursorLeft } else { Key::CursorRight })
+                    }
                     EventSummary::AbsoluteAxis(_, axis @ (AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y), value) => {
                         if axis == AbsoluteAxisCode::ABS_X { x = scale(axis, value) } else { y = scale(axis, value) }
                         let tilt = if x.abs() >= y.abs() {

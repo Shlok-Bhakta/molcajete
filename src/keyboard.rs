@@ -65,6 +65,10 @@ impl Typist {
     pub fn key(&mut self, key: KeyCode) {
         self.tap(key, false);
     }
+
+    pub fn shifted(&mut self, key: KeyCode) {
+        self.tap(key, true);
+    }
 }
 
 /// The key and shift state that type a character on a US layout.
@@ -126,6 +130,7 @@ enum Cell {
     Shift,
     Symbols,
     Space,
+    Tab,
     Erase,
     Enter,
 }
@@ -137,7 +142,8 @@ macro_rules! row {
     ($($text:literal),*) => { &[$((Cell::Text($text), 1.)),*] };
 }
 
-const BOTTOM: Row = &[(Cell::Shift, 1.5), (Cell::Symbols, 1.5), (Cell::Space, 4.), (Cell::Erase, 1.5), (Cell::Enter, 1.5)];
+const BOTTOM: Row =
+    &[(Cell::Shift, 1.5), (Cell::Symbols, 1.5), (Cell::Space, 3.), (Cell::Tab, 1.), (Cell::Erase, 1.5), (Cell::Enter, 1.5)];
 
 const LETTERS: [Row; 5] = [
     row!("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
@@ -228,6 +234,8 @@ impl KeyboardView {
             Key::Erase => self.typist.borrow_mut().key(KeyCode::KEY_BACKSPACE),
             Key::Space => self.typist.borrow_mut().text(" "),
             Key::Shift => self.press(Cell::Shift),
+            Key::NextField => self.typist.borrow_mut().key(KeyCode::KEY_TAB),
+            Key::PreviousField => self.typist.borrow_mut().shifted(KeyCode::KEY_TAB),
             Key::CursorLeft => self.typist.borrow_mut().key(KeyCode::KEY_LEFT),
             Key::CursorRight => self.typist.borrow_mut().key(KeyCode::KEY_RIGHT),
             Key::Enter => self.typist.borrow_mut().key(KeyCode::KEY_ENTER),
@@ -258,6 +266,7 @@ impl KeyboardView {
                 self.column = self.column.min(rows[self.row].len() - 1);
             }
             Cell::Space => self.typist.borrow_mut().text(" "),
+            Cell::Tab => self.typist.borrow_mut().key(KeyCode::KEY_TAB),
             Cell::Erase => self.typist.borrow_mut().key(KeyCode::KEY_BACKSPACE),
             Cell::Enter => self.typist.borrow_mut().key(KeyCode::KEY_ENTER),
         }
@@ -283,6 +292,7 @@ impl Render for KeyboardView {
                 Cell::Symbols if self.symbols => "abc".into(),
                 Cell::Symbols => "#+=".into(),
                 Cell::Space => "Space".into(),
+                Cell::Tab => "Tab".into(),
                 Cell::Erase => "⌫".into(),
                 Cell::Enter => "Enter".into(),
             }
@@ -338,7 +348,7 @@ impl Render for KeyboardView {
                         div()
                             .text_size(u(18.))
                             .text_color(rgb(SUBTEXT))
-                            .child("A type · B delete · X space · Y shift · bumpers move · Start enter · right stick moves up or down · Home closes"),
+                            .child("A type · B delete · X space · Y shift · LB/RB previous/next field · triggers move cursor · Start enter · right stick moves up/down · Home closes"),
                     ),
             )
     }

@@ -50,6 +50,8 @@ cargo run -- --windowed
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
+
+On the keyboard: A types, B deletes, X is a space, Y is shift (twice for caps), LB and RB go to the previous and next field, the triggers move the text cursor, Start is Enter, a right stick click moves it to the top or bottom, and Home or Select + Y closes it.
 | Ctrl+Q | Quit |
 
 ## Updates
