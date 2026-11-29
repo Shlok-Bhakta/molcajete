@@ -32,10 +32,16 @@ followed by one shelf per library (Shows, Movies...) with every series and
 movie in it, sorted by name. The **Search** tile opens a search page with the
 on-screen keyboard up: type a name and the matching series, movies and
 episodes appear as you type. B puts the keyboard away, then leaves the page.
-Selecting something plays it full screen in mpv, straight from the file when
-it is on the same machine, and reports the position back so Jellyfin's own
-apps stay in step. While it plays: A pauses, left and right skip 10 seconds,
+Selecting an episode, or a movie you were watching, plays it full screen in
+mpv, straight from the file when it is on the same machine, and reports the
+position back so Jellyfin's own apps stay in step. Series and other movies
+open their details page. While it plays: A pauses, left and right skip 10 seconds,
 up and down a minute, B stops.
+
+Y on any of those tiles (or A on a show, or on a movie under Recently added)
+opens its details page: the backdrop, logo, facts and overview, Resume or
+Play, and for a show its seasons and episodes, with what has been watched
+ticked off. B goes back.
 
 ## Run it
 
@@ -67,6 +73,7 @@ cargo run -- --windowed
 | Home button | Back here, except while Steam is in front: then it is Steam's |
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
+| Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
 
 On the keyboard: A types, B deletes, X is a space, Y is shift (twice for caps), LB and RB go to the previous and next field, the triggers move the text cursor, Start is Enter, a right stick click moves it to the top or bottom, and Home or Select + Y closes it.

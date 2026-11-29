@@ -147,8 +147,11 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 #[derive(Clone, Debug)]
 pub struct Media {
     pub id: String,
-    /// Jellyfin's item type: `Series`, `Movie`, `Episode`...
+    /// Jellyfin's item type: Movie, Episode, Series, Season...
     pub kind: String,
+    /// For episodes and seasons, the show they belong to.
+    pub series_id: Option<String>,
+    pub season_id: Option<String>,
     pub title: String,
     pub line: String,
     pub tile: Option<PathBuf>,
@@ -222,7 +225,7 @@ fn list(value: &Value) -> Vec<Value> {
 /// Reads one item. With `download` false, pictures not yet in the cache are
 /// left out (and can be fetched later from `Media::art`), so long lists read
 /// quickly.
-fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
+pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
     let id = item["Id"].as_str()?.to_string();
     let kind = item["Type"].as_str().unwrap_or("");
     let name = item["Name"].as_str().unwrap_or("").to_string();
@@ -294,6 +297,8 @@ fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
     Some(Media {
         id,
         kind: kind.to_string(),
+        series_id: item["SeriesId"].as_str().map(String::from),
+        season_id: item["SeasonId"].as_str().map(String::from),
         title,
         line,
         tile,
@@ -403,6 +408,222 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         .ok()?;
     std::fs::write(&path, bytes).ok()?;
     Some(path)
+}
+
+// ---------------------------------------------------------------- details --
+
+/// What the details page shows about a show or a movie.
+#[derive(Clone, Debug)]
+pub struct Details {
+    pub title: String,
+    pub series: bool,
+    pub overview: String,
+    /// Year, seasons or running time, genres: shown on one line.
+    pub facts: Vec<String>,
+    /// The age rating, such as TV-14.
+    pub rating: Option<String>,
+    /// The show's logo, with its width over its height so it can be laid
+    /// out at its own shape.
+    pub logo: Option<(PathBuf, f32)>,
+    pub backdrop: Option<PathBuf>,
+    pub seasons: Vec<Season>,
+    /// What Play starts: the movie itself, or for a show the episode in
+    /// progress or the next one to watch.
+    pub up_next: Option<Episode>,
+    /// The season to show first.
+    pub season_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Season {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Episode {
+    pub media: Media,
+    pub season_number: Option<u64>,
+    pub number: Option<u64>,
+    pub name: String,
+    pub overview: String,
+    pub runtime_ticks: u64,
+    pub played: bool,
+    /// The episode's own picture, cut to 16:9. Fetched separately with
+    /// `still`, since a season can have dozens.
+    pub still: Option<PathBuf>,
+}
+
+impl Episode {
+    /// `S1:E5`, or empty for a movie.
+    pub fn code(&self) -> String {
+        match (self.season_number, self.number) {
+            (Some(season), Some(number)) => format!("S{season}:E{number}"),
+            (None, Some(number)) => format!("E{number}"),
+            _ => String::new(),
+        }
+    }
+
+    /// Seconds left when partly watched.
+    pub fn left(&self) -> Option<u64> {
+        (self.media.resume_ticks > 0 && self.runtime_ticks > self.media.resume_ticks)
+            .then(|| (self.runtime_ticks - self.media.resume_ticks) / 10_000_000)
+    }
+
+    /// How far through it is, 0 to 1, when partly watched.
+    pub fn progress(&self) -> Option<f32> {
+        (self.media.resume_ticks > 0 && self.runtime_ticks > 0)
+            .then(|| (self.media.resume_ticks as f32 / self.runtime_ticks as f32).clamp(0., 1.))
+    }
+}
+
+const DETAIL_FIELDS: &str = "Fields=Overview,Path,ParentId,Chapters,Trickplay,Genres";
+
+/// Reads what the details page shows for `opened`, a tile from the home
+/// screen. An episode or season opens its show. Downloads the backdrop and
+/// logo the first time; call it off the interface thread.
+pub fn details(session: &Session, opened: &Media) -> Result<Details> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let root = match opened.kind.as_str() {
+        "Episode" | "Season" => opened.series_id.clone().unwrap_or_else(|| opened.id.clone()),
+        _ => opened.id.clone(),
+    };
+    let item = get(&format!("/Items/{root}?userId={user}"), token)?;
+    let series = item["Type"] == "Series";
+
+    let seasons: Vec<Season> = if series {
+        list(&get(&format!("/Shows/{root}/Seasons?userId={user}"), token)?["Items"])
+            .iter()
+            .filter_map(|season| {
+                Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let up_next = if !series {
+        episode(&item, token)
+    } else if opened.kind == "Episode" {
+        get(&format!("/Items/{}?userId={user}", opened.id), token).ok().and_then(|item| episode(&item, token))
+    } else {
+        // The episode in progress, else the next one, else the first.
+        let first = |path: String| get(&path, token).ok().and_then(|reply| list(&reply["Items"]).first().cloned());
+        first(format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"))
+            .or_else(|| first(format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}")))
+            .or_else(|| first(format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}")))
+            .and_then(|item| episode(&item, token))
+    };
+    let season_id = if opened.kind == "Season" {
+        Some(opened.id.clone())
+    } else {
+        up_next.as_ref().and_then(|next| next.media.season_id.clone()).or_else(|| seasons.first().map(|season| season.id.clone()))
+    };
+
+    let mut facts = Vec::new();
+    if let Some(year) = item["ProductionYear"].as_u64() {
+        let end = item["EndDate"].as_str().and_then(|date| date.get(..4)?.parse::<u64>().ok());
+        facts.push(match end {
+            Some(end) if series && item["Status"] == "Ended" && end > year => format!("{year}–{end}"),
+            _ => year.to_string(),
+        });
+    }
+    if series {
+        let count = seasons.iter().filter(|season| season.name != "Specials").count().max(1);
+        facts.push(if count == 1 { "1 season".into() } else { format!("{count} seasons") });
+    } else if let Some(ticks) = item["RunTimeTicks"].as_u64() {
+        facts.push(duration(ticks / 10_000_000));
+    }
+    let genres: Vec<&str> = item["Genres"].as_array().into_iter().flatten().filter_map(Value::as_str).take(3).collect();
+    if !genres.is_empty() {
+        facts.push(genres.join(", "));
+    }
+
+    let logo = item["ImageTags"]["Logo"]
+        .is_string()
+        .then(|| picture(&root, "Logo", 800, token, true))
+        .flatten()
+        .and_then(|path| {
+            // Saved as .jpg like every picture, but logos are PNGs: read
+            // the size from the bytes, not the name.
+            let (width, height) = image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+            (height > 0).then(|| (path, width as f32 / height as f32))
+        });
+    let backdrop = item["BackdropImageTags"]
+        .as_array()
+        .is_some_and(|tags| !tags.is_empty())
+        .then(|| picture(&root, "Backdrop", 1920, token, true))
+        .flatten();
+
+    Ok(Details {
+        title: item["Name"].as_str().unwrap_or(&opened.title).to_string(),
+        series,
+        overview: plain(item["Overview"].as_str().unwrap_or("")),
+        facts,
+        rating: item["OfficialRating"].as_str().map(String::from),
+        logo,
+        backdrop,
+        seasons,
+        up_next,
+        season_id,
+    })
+}
+
+/// The episodes of one season, without their pictures (see `still`).
+pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<Vec<Episode>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&{DETAIL_FIELDS}"), token)?;
+    Ok(list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect())
+}
+
+/// An episode's own picture, cut to 16:9 and kept like the other pictures.
+pub fn still(session: &Session, episode_id: &str) -> Option<PathBuf> {
+    picture(episode_id, "Primary", 480, Some(&session.token), true).and_then(|path| crate::library::tile_picture(&path))
+}
+
+fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
+    let media = media(item, token, false)?;
+    let episode = media.kind == "Episode";
+    Some(Episode {
+        season_number: if episode { item["ParentIndexNumber"].as_u64() } else { None },
+        number: if episode { item["IndexNumber"].as_u64() } else { None },
+        name: item["Name"].as_str().unwrap_or("").to_string(),
+        overview: plain(item["Overview"].as_str().unwrap_or("")),
+        runtime_ticks: item["RunTimeTicks"].as_u64().unwrap_or(0),
+        played: item["UserData"]["Played"].as_bool().unwrap_or(false),
+        still: None,
+        media,
+    })
+}
+
+/// `1h 52m` or `24m`.
+pub fn duration(seconds: u64) -> String {
+    let (hours, minutes) = (seconds / 3600, (seconds / 60 % 60).max(if seconds < 3600 { 1 } else { 0 }));
+    match (hours, minutes) {
+        (0, minutes) => format!("{minutes}m"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    }
+}
+
+/// Overviews can carry a little HTML; keep only the words.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn clock(ticks: u64) -> String {

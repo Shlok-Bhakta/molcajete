@@ -33,6 +33,9 @@ pub enum Nav {
     Secondary,
     /// Select + Y: open or close the on-screen keyboard.
     Keyboard,
+    /// Y (the top face button) alone: the details page of the focused show
+    /// or movie.
+    Details,
 }
 
 /// How far a stick has to tilt before it counts as a direction.
@@ -116,6 +119,7 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>) {
                 EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
                 EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
                 EventType::ButtonPressed(Button::North, _) if pad.select => Some(Nav::Keyboard),
+                EventType::ButtonPressed(Button::North, _) => Some(Nav::Details),
                 EventType::ButtonPressed(Button::West, _) => Some(Nav::Secondary),
                 EventType::ButtonPressed(Button::Mode, _) => Some(Nav::HomeButton),
                 EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {

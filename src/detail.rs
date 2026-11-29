@@ -1,0 +1,946 @@
+//! The details page for a show or a movie, opened from a Jellyfin tile: the
+//! backdrop across the TV graded into black, the logo (or the title), a line
+//! of facts, the overview and the play buttons. A show also gets a row of
+//! seasons and a row of episodes for the chosen season.
+//!
+//! Everything is read from Jellyfin on background threads; the page shows at
+//! once with what the tile already knew and fills in as answers arrive.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use gpui::{AnyElement, ObjectFit, Window, div, hsla, img, linear_color_stop, linear_gradient, prelude::*, px, rgb};
+
+use crate::{
+    home::{FADE_TIME, MOVE_TIME, ease},
+    input::Nav,
+    jellyfin::{self, Details, Episode, Media, Session},
+    sound::{self, Sound},
+};
+
+// Catppuccin Mocha, as on the home screen.
+const TEXT: u32 = 0xcdd6f4;
+const SUBTEXT: u32 = 0xa6adc8;
+const OVERLAY: u32 = 0x6c7086;
+const SURFACE: u32 = 0x45475a;
+const LAVENDER: u32 = 0xb4befe;
+const GREEN: u32 = 0xa6e3a1;
+
+/// How long the page takes to fade away after B.
+const CLOSE_TIME: Duration = Duration::from_millis(260);
+
+/// Episode tiles: the picture inside is exactly 16:9, like the home tiles
+/// (6 padding and 4 ring on each side around it).
+const STILL_W: f32 = 360.;
+const STILL_H: f32 = STILL_W * 9. / 16.;
+const TILE_GAP: f32 = 24.;
+const TILE_STEP: f32 = STILL_W + 20. + TILE_GAP;
+/// Season tabs all have one width, so the row scrolls by whole tabs.
+const TAB_W: f32 = 184.;
+const TAB_STEP: f32 = TAB_W + 12.;
+/// Tabs shown in full; the next one is dimmed to say there are more.
+const TABS_SHOWN: usize = 7;
+
+/// Where the seasons row sits with the buttons focused (0) and with the
+/// episodes focused (1), and how far below it the episode tiles start.
+const SEASONS_TOP: (f32, f32) = (668., 318.);
+const TILES_BELOW: (f32, f32) = (72., 262.);
+
+/// News for an open page from its background threads. Each carries the
+/// page number it was asked for, so answers for a closed page are dropped.
+pub enum Update {
+    Details(u64, Details),
+    Episodes(u64, String, Vec<Episode>),
+    Still(u64, String, PathBuf),
+    Failed(u64, String),
+}
+
+/// What the home screen should do after a press on the page.
+pub enum Action {
+    None,
+    Play(Media),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Row {
+    Buttons,
+    Seasons,
+    Episodes,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Button {
+    Resume,
+    Play,
+    FromStart,
+    Episodes,
+}
+
+/// A number that glides to a new value instead of jumping.
+#[derive(Clone, Copy)]
+struct Glide {
+    from: f32,
+    to: f32,
+    at: Instant,
+    length: Duration,
+}
+
+impl Glide {
+    fn new(value: f32, length: Duration) -> Glide {
+        Glide { from: value, to: value, at: Instant::now() - length, length }
+    }
+
+    fn now(&self) -> f32 {
+        self.from + (self.to - self.from) * ease(self.at, self.length)
+    }
+
+    fn set(&mut self, to: f32) {
+        if to != self.to {
+            self.from = self.now();
+            self.to = to;
+            self.at = Instant::now();
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.at.elapsed() < self.length
+    }
+}
+
+static PAGES: AtomicU64 = AtomicU64::new(1);
+
+/// Whether A on this tile opens its page instead of playing it: shows and
+/// seasons cannot be played as one thing, and a movie that is only "recently
+/// added" is more likely to be looked at first.
+pub fn opens_on_select(media: &Media, shelf: &str) -> bool {
+    match media.kind.as_str() {
+        "Series" | "Season" => true,
+        "Movie" => shelf == "Recently added",
+        _ => false,
+    }
+}
+
+pub struct Detail {
+    page: u64,
+    session: Session,
+    send: Arc<dyn Fn(Update) + Send + Sync>,
+    opened: Media,
+    details: Option<Details>,
+    /// When the details arrived, for fading them in.
+    arrived_at: Option<Instant>,
+    failed: Option<String>,
+    /// The chosen season, as an index into `details.seasons`.
+    season: usize,
+    /// Episodes by season id, kept as they arrive so going back to a season
+    /// shows it at once.
+    episodes: HashMap<String, Vec<Episode>>,
+    row: Row,
+    button: usize,
+    episode: usize,
+    /// Whether focus in the episode row has been placed for this season yet.
+    placed: bool,
+    opened_at: Instant,
+    closing: Option<Instant>,
+    moved_at: Instant,
+    previous: Option<(Row, usize)>,
+    /// 0 with the buttons focused, 1 with the seasons or episodes focused:
+    /// the episodes rise up and the overview steps aside.
+    lift: Glide,
+    tiles_scroll: Glide,
+    tabs_scroll: Glide,
+}
+
+impl Detail {
+    pub fn open(session: Session, opened: Media, send: impl Fn(Update) + Send + Sync + 'static) -> Detail {
+        let page = Detail {
+            page: PAGES.fetch_add(1, Ordering::Relaxed),
+            session,
+            send: Arc::new(send),
+            opened,
+            details: None,
+            arrived_at: None,
+            failed: None,
+            season: 0,
+            episodes: HashMap::new(),
+            row: Row::Buttons,
+            button: 0,
+            episode: 0,
+            placed: false,
+            opened_at: Instant::now(),
+            closing: None,
+            moved_at: Instant::now(),
+            previous: None,
+            lift: Glide::new(0., FADE_TIME),
+            tiles_scroll: Glide::new(0., FADE_TIME),
+            tabs_scroll: Glide::new(0., FADE_TIME),
+        };
+        page.load_details(Duration::ZERO);
+        page
+    }
+
+    /// False once B has been pressed and the page is fading away.
+    pub fn is_open(&self) -> bool {
+        self.closing.is_none()
+    }
+
+    /// Reads everything again, after something was watched from the page.
+    /// Jellyfin takes a moment to settle the new position.
+    pub fn refresh(&self) {
+        self.load_details(Duration::from_secs(2));
+        if let Some(season) = self.season_id() {
+            self.load_season(season, Duration::from_secs(2));
+        }
+    }
+
+    fn load_details(&self, delay: Duration) {
+        let (page, session, opened, send) = (self.page, self.session.clone(), self.opened.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            send(match jellyfin::details(&session, &opened) {
+                Ok(details) => Update::Details(page, details),
+                Err(error) => Update::Failed(page, error),
+            });
+        });
+    }
+
+    fn load_season(&self, season: String, delay: Duration) {
+        let Some(series) = self.series_id() else { return };
+        let (page, session, send) = (self.page, self.session.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            let episodes = match jellyfin::episodes(&session, &series, &season) {
+                Ok(episodes) => episodes,
+                Err(error) => return send(Update::Failed(page, error)),
+            };
+            let ids: Vec<String> = episodes.iter().map(|episode| episode.media.id.clone()).collect();
+            send(Update::Episodes(page, season, episodes));
+            for id in ids {
+                if let Some(path) = jellyfin::still(&session, &id) {
+                    send(Update::Still(page, id, path));
+                }
+            }
+        });
+    }
+
+    fn series_id(&self) -> Option<String> {
+        match self.opened.kind.as_str() {
+            "Series" => Some(self.opened.id.clone()),
+            _ => self.opened.series_id.clone(),
+        }
+    }
+
+    fn season_id(&self) -> Option<String> {
+        self.details.as_ref()?.seasons.get(self.season).map(|season| season.id.clone())
+    }
+
+    fn is_series(&self) -> bool {
+        match &self.details {
+            Some(details) => details.series,
+            None => matches!(self.opened.kind.as_str(), "Series" | "Season" | "Episode"),
+        }
+    }
+
+    fn current_episodes(&self) -> &[Episode] {
+        self.season_id().and_then(|id| self.episodes.get(&id)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn update(&mut self, update: Update) {
+        match update {
+            Update::Details(page, details) if page == self.page => {
+                let first = self.details.is_none();
+                if first {
+                    self.arrived_at = Some(Instant::now());
+                    self.season = details
+                        .season_id
+                        .as_ref()
+                        .and_then(|id| details.seasons.iter().position(|season| &season.id == id))
+                        .unwrap_or(0);
+                } else {
+                    // Keep the season being looked at, found by id.
+                    let current = self.season_id();
+                    self.season = current
+                        .and_then(|id| details.seasons.iter().position(|season| season.id == id))
+                        .unwrap_or(0);
+                }
+                self.failed = None;
+                self.details = Some(details);
+                if first && let Some(season) = self.season_id() {
+                    self.load_season(season, Duration::ZERO);
+                }
+                self.button = self.button.min(self.buttons().len().saturating_sub(1));
+                self.tabs_scroll.set(self.tabs_offset());
+            }
+            Update::Episodes(page, season, mut list) if page == self.page => {
+                // Keep pictures already fetched for these episodes.
+                if let Some(old) = self.episodes.get(&season) {
+                    for episode in &mut list {
+                        if let Some(same) = old.iter().find(|other| other.media.id == episode.media.id) {
+                            episode.still = same.still.clone();
+                        }
+                    }
+                }
+                let current = self.season_id().as_deref() == Some(season.as_str());
+                self.episodes.insert(season, list);
+                if current {
+                    if !self.placed {
+                        self.episode = self.start_episode();
+                        self.placed = true;
+                    }
+                    self.episode = self.episode.min(self.current_episodes().len().saturating_sub(1));
+                    self.tiles_scroll.set(self.tiles_offset());
+                }
+            }
+            Update::Still(page, id, path) if page == self.page => {
+                for list in self.episodes.values_mut() {
+                    if let Some(episode) = list.iter_mut().find(|episode| episode.media.id == id) {
+                        episode.still = Some(path.clone());
+                    }
+                }
+            }
+            Update::Failed(page, error) if page == self.page => self.failed = Some(error),
+            _ => {}
+        }
+    }
+
+    /// Where focus starts in a season's episodes: the one Play would start,
+    /// else the first not yet watched, else the first.
+    fn start_episode(&self) -> usize {
+        let list = self.current_episodes();
+        let next = self.details.as_ref().and_then(|details| details.up_next.as_ref()).map(|next| next.media.id.as_str());
+        list.iter()
+            .position(|episode| Some(episode.media.id.as_str()) == next)
+            .or_else(|| list.iter().position(|episode| !episode.played))
+            .unwrap_or(0)
+    }
+
+    /// What Play and Resume start, with how much of it is left when known.
+    fn up_next(&self) -> Option<(Media, Option<&Episode>)> {
+        match &self.details {
+            Some(details) => details.up_next.as_ref().map(|next| (next.media.clone(), Some(next))),
+            None => matches!(self.opened.kind.as_str(), "Movie" | "Episode").then(|| (self.opened.clone(), None)),
+        }
+    }
+
+    fn buttons(&self) -> Vec<Button> {
+        let mut buttons = Vec::new();
+        if let Some((media, _)) = self.up_next() {
+            if media.resume_ticks > 0 {
+                buttons.extend([Button::Resume, Button::FromStart]);
+            } else {
+                buttons.push(Button::Play);
+            }
+        }
+        if self.is_series() && self.details.is_some() {
+            buttons.push(Button::Episodes);
+        }
+        buttons
+    }
+
+    /// The rows focus can move through, top to bottom.
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if !self.buttons().is_empty() {
+            rows.push(Row::Buttons);
+        }
+        if self.details.as_ref().is_some_and(|details| details.seasons.len() > 1) {
+            rows.push(Row::Seasons);
+        }
+        if !self.current_episodes().is_empty() {
+            rows.push(Row::Episodes);
+        }
+        rows
+    }
+
+    fn index(&self) -> usize {
+        match self.row {
+            Row::Buttons => self.button,
+            Row::Seasons => self.season,
+            Row::Episodes => self.episode,
+        }
+    }
+
+    pub fn nav(&mut self, nav: Nav) -> Action {
+        if self.closing.is_some() {
+            return Action::None;
+        }
+        let rows = self.rows();
+        // The row focus is in can disappear (a season with no episodes).
+        if !rows.contains(&self.row)
+            && let Some(first) = rows.first()
+        {
+            self.row = *first;
+        }
+        let before = (self.row, self.index());
+        let season_before = self.season;
+        let at = rows.iter().position(|row| *row == self.row).unwrap_or(0);
+        match nav {
+            Nav::Left | Nav::Right => {
+                let step = |index: usize, count: usize| {
+                    if nav == Nav::Left { index.saturating_sub(1) } else { (index + 1).min(count.saturating_sub(1)) }
+                };
+                match self.row {
+                    Row::Buttons => self.button = step(self.button, self.buttons().len()),
+                    Row::Seasons => {
+                        let count = self.details.as_ref().map_or(0, |details| details.seasons.len());
+                        self.season = step(self.season, count);
+                    }
+                    Row::Episodes => self.episode = step(self.episode, self.current_episodes().len()),
+                }
+            }
+            Nav::Up => self.row = rows[at.saturating_sub(1)],
+            Nav::Down => {
+                if let Some(row) = rows.get(at + 1) {
+                    self.row = *row;
+                }
+            }
+            Nav::Select => match self.row {
+                Row::Buttons => match self.buttons().get(self.button) {
+                    Some(Button::Resume | Button::Play) => {
+                        if let Some((media, _)) = self.up_next() {
+                            return Action::Play(media);
+                        }
+                    }
+                    Some(Button::FromStart) => {
+                        if let Some((mut media, _)) = self.up_next() {
+                            media.resume_ticks = 0;
+                            return Action::Play(media);
+                        }
+                    }
+                    Some(Button::Episodes) => {
+                        if rows.contains(&Row::Episodes) {
+                            self.row = Row::Episodes;
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    None => {}
+                },
+                Row::Seasons => {
+                    if rows.contains(&Row::Episodes) {
+                        self.row = Row::Episodes;
+                        sound::play(Sound::Select);
+                    }
+                }
+                Row::Episodes => {
+                    if let Some(episode) = self.current_episodes().get(self.episode) {
+                        return Action::Play(episode.media.clone());
+                    }
+                }
+            },
+            Nav::Back => {
+                sound::play(Sound::Back);
+                self.closing = Some(Instant::now());
+                return Action::None;
+            }
+            _ => {}
+        }
+
+        if self.season != season_before {
+            self.placed = false;
+            self.episode = 0;
+            if self.current_episodes().is_empty() {
+                if let Some(season) = self.season_id() {
+                    self.load_season(season, Duration::ZERO);
+                }
+            } else {
+                self.episode = self.start_episode();
+                self.placed = true;
+            }
+            // Snap the new season's row into place rather than sliding
+            // across from where the old season was.
+            self.tiles_scroll = Glide::new(self.tiles_offset(), FADE_TIME);
+        }
+        let after = (self.row, self.index());
+        if after != before {
+            sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
+            self.previous = Some(before);
+            self.moved_at = Instant::now();
+        }
+        self.lift.set(if self.row == Row::Buttons { 0. } else { 1. });
+        self.tiles_scroll.set(self.tiles_offset());
+        self.tabs_scroll.set(self.tabs_offset());
+        Action::None
+    }
+
+    /// How far the episode row is scrolled: the focused tile stays second
+    /// from the left once there are tiles before it.
+    fn tiles_offset(&self) -> f32 {
+        let count = self.current_episodes().len();
+        let first = self.episode.saturating_sub(1).min(count.saturating_sub(4));
+        first as f32 * TILE_STEP
+    }
+
+    fn tabs_offset(&self) -> f32 {
+        let count = self.details.as_ref().map_or(0, |details| details.seasons.len());
+        let first = self.season.saturating_sub(3).min(count.saturating_sub(TABS_SHOWN));
+        first as f32 * TAB_STEP
+    }
+
+    /// How focused one spot is, 0 to 1: the new one rings in while the old
+    /// one fades out.
+    fn focus(&self, row: Row, index: usize) -> f32 {
+        let moved = ease(self.moved_at, MOVE_TIME);
+        if self.row == row && self.index() == index {
+            if self.previous.is_some() { moved } else { 1. }
+        } else if self.previous == Some((row, index)) {
+            1. - moved
+        } else {
+            0.
+        }
+    }
+
+    /// The page, or `None` once it has faded away after B.
+    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+        let shown = match self.closing {
+            Some(at) => 1. - ease(at, CLOSE_TIME),
+            None => ease(self.opened_at, FADE_TIME),
+        };
+        if self.closing.is_some() && shown <= 0.001 {
+            return None;
+        }
+        let arrived = self.arrived_at.map_or(1., |at| ease(at, FADE_TIME));
+        let animating = shown < 1.
+            || arrived < 1.
+            || self.moved_at.elapsed() < MOVE_TIME
+            || self.lift.moving()
+            || self.tiles_scroll.moving()
+            || self.tabs_scroll.moving();
+        if animating {
+            window.request_animation_frame();
+        }
+        let u = |x: f32| px(x * k);
+        let lift = self.lift.now();
+        let black = hsla(0., 0., 0., 1.);
+        let clear = hsla(0., 0., 0., 0.);
+        let series = self.is_series();
+
+        let backdrop = self.details.as_ref().and_then(|details| details.backdrop.clone()).or_else(|| self.opened.hero.clone());
+        // The picture fills the right of the screen, like the home screen's,
+        // and is graded into black towards the words on the left and the
+        // episodes along the bottom. It dims further while the episodes are up.
+        let art = div()
+            .absolute()
+            .right(u(-24. - dx * 0.5))
+            .top(u(-16. + dy * 0.5))
+            .w(u(1560.))
+            .h(u(1112.))
+            .children(backdrop.map(|path| {
+                img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(0.9 - 0.4 * lift)
+            }))
+            .child(div().absolute().top_0().left_0().w(u(1100.)).h_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(black, 0.),
+                linear_color_stop(clear, 1.),
+            )))
+            .child(div().absolute().top_0().left_0().w(u(620.)).h_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(black, 0.),
+                linear_color_stop(clear, 1.),
+            )))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(if series { 760. } else { 560. })).bg(linear_gradient(
+                0.,
+                linear_color_stop(black, 0.18),
+                linear_color_stop(clear, 1.),
+            )));
+
+        let page = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .bg(black)
+            .opacity(shown)
+            .child(art)
+            .child(self.header(k, dx, dy, lift, arrived));
+        let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
+        Some(page.into_any_element())
+    }
+
+    /// Logo or title, facts, overview and buttons.
+    fn header(&self, k: f32, dx: f32, dy: f32, lift: f32, arrived: f32) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let details = self.details.as_ref();
+        let series = self.is_series();
+        // On a show's page the logo shrinks a little when the episodes come up.
+        let scale = 1. - 0.38 * lift;
+        let title: AnyElement = match details.and_then(|details| details.logo.clone()) {
+            Some((logo, aspect)) => {
+                let w = (190. * aspect).min(640.) * scale;
+                img(logo).w(u(w)).h(u(w / aspect)).object_fit(ObjectFit::Contain).opacity(arrived).into_any_element()
+            }
+            None => div()
+                .max_w(u(1200.))
+                .line_clamp(2)
+                .line_height(gpui::relative(1.02))
+                .text_size(u(88. * scale))
+                .text_color(rgb(TEXT))
+                .child(details.map_or(self.opened.title.clone(), |details| details.title.clone()))
+                .into_any_element(),
+        };
+
+        let dot = || div().text_color(rgb(OVERLAY)).child("·");
+        let mut facts = div().flex().items_center().gap(u(16.)).text_size(u(28.)).text_color(rgb(SUBTEXT));
+        if let Some(details) = details {
+            if let Some(rating) = &details.rating {
+                facts = facts.child(
+                    div()
+                        .px(u(10.))
+                        .rounded(u(8.))
+                        .border_2()
+                        .border_color(rgb(OVERLAY))
+                        .text_size(u(22.))
+                        .child(rating.clone()),
+                );
+            }
+            for (index, fact) in details.facts.iter().enumerate() {
+                if index > 0 {
+                    facts = facts.child(dot());
+                }
+                facts = facts.child(div().whitespace_nowrap().child(fact.clone()));
+            }
+        }
+        let facts = facts.opacity(arrived);
+
+        let overview = details.map(|details| details.overview.clone()).filter(|text| !text.is_empty());
+        let message = self.failed.as_ref().filter(|_| self.details.is_none()).map(|error| format!("Could not read the details: {error}"));
+        let words = div()
+            .max_w(u(900.))
+            .line_clamp(4)
+            .text_ellipsis()
+            .line_height(gpui::relative(1.25))
+            .text_size(u(29.))
+            .text_color(rgb(TEXT))
+            .opacity(arrived * 0.92)
+            .children(overview.or(message));
+
+        let buttons = div().flex().gap(u(20.)).children(self.buttons().into_iter().enumerate().map(|(index, button)| {
+            self.button_view(button, self.focus(Row::Buttons, index), k)
+        }));
+
+        // The overview and buttons step aside when the episodes come up.
+        let rest = div()
+            .flex()
+            .flex_col()
+            .gap(u(22.))
+            .relative()
+            .top(u(-40. * lift))
+            .opacity(1. - lift)
+            .child(words)
+            .child(div().pt(u(12.)).child(buttons));
+
+        let column = div()
+            .absolute()
+            .left(u(96. + dx))
+            .w(u(1500.))
+            .flex()
+            .flex_col()
+            .gap(u(22.))
+            .child(title)
+            .child(facts)
+            .child(rest);
+        // A show's page starts at the top, leaving room for its episodes; a
+        // movie's sits low on the screen, over the darker part of the picture.
+        let column = if series { column.top(u(64. + dy)) } else { column.bottom(u(150. - dy)) };
+        column.into_any_element()
+    }
+
+    fn button_view(&self, button: Button, focus: f32, k: f32) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let next = self.up_next();
+        let episode = next.as_ref().and_then(|(_, episode)| *episode);
+        let code = episode.map(Episode::code).filter(|code| !code.is_empty());
+        let (label, note): (&str, Option<String>) = match button {
+            Button::Resume => (
+                "Resume",
+                match (code, episode.and_then(Episode::left)) {
+                    (Some(code), Some(left)) => Some(format!("{code}  ·  {} left", jellyfin::duration(left))),
+                    (None, Some(left)) => Some(format!("{} left", jellyfin::duration(left))),
+                    (code, None) => code,
+                },
+            ),
+            Button::Play => ("Play", code),
+            Button::FromStart => ("Play from the start", None),
+            Button::Episodes => ("Episodes", None),
+        };
+        let lavender: gpui::Hsla = rgb(LAVENDER).into();
+        let rest: gpui::Hsla = rgb(SURFACE).into();
+        let ring = if focus > 0.01 { lavender.opacity(focus) } else { rest };
+        div()
+            .flex()
+            .items_center()
+            .gap(u(14.))
+            .h(u(76.))
+            .px(u(34.))
+            .rounded(u(38.))
+            .border_4()
+            .border_color(ring)
+            .bg(hsla(0., 0., 0., 0.55))
+            .opacity(0.7 + 0.3 * focus)
+            .children(matches!(button, Button::Resume | Button::Play | Button::FromStart).then(|| {
+                img(icon("play")).size(u(26.)).flex_none()
+            }))
+            .child(div().text_size(u(32.)).text_color(rgb(TEXT)).whitespace_nowrap().child(label))
+            .children(note.map(|note| div().text_size(u(25.)).text_color(rgb(SUBTEXT)).whitespace_nowrap().child(note)))
+            .into_any_element()
+    }
+
+    /// Seasons, the focused episode's words, and the episode row.
+    fn lower(&self, k: f32, dx: f32, dy: f32, lift: f32) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let top = SEASONS_TOP.0 + (SEASONS_TOP.1 - SEASONS_TOP.0) * lift;
+        let tiles_top = TILES_BELOW.0 + (TILES_BELOW.1 - TILES_BELOW.0) * lift;
+        let seasons = self.details.as_ref().map(|details| details.seasons.as_slice()).unwrap_or(&[]);
+        let lavender: gpui::Hsla = rgb(LAVENDER).into();
+        let clear = hsla(0., 0., 0., 0.);
+
+        let tabs_scroll = self.tabs_scroll.now();
+        let tabs = div()
+            .absolute()
+            .top_0()
+            .left(u(-tabs_scroll))
+            .flex()
+            .gap(u(TAB_STEP - TAB_W))
+            .children(seasons.iter().enumerate().map(|(index, season)| {
+                let chosen = index == self.season;
+                let focus = self.focus(Row::Seasons, index);
+                // Tabs past either end of the shown ones fade out.
+                let place = (index as f32 * TAB_STEP - tabs_scroll) / TAB_STEP;
+                let shown = if place < 0. {
+                    (1. + place).max(0.)
+                } else {
+                    (1. - (place - (TABS_SHOWN as f32 - 1.)) * 0.75).clamp(0., 1.)
+                };
+                div()
+                    .flex_none()
+                    .opacity(shown)
+                    .w(u(TAB_W))
+                    .h(u(54.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(u(27.))
+                    .border_4()
+                    .border_color(if focus > 0.01 { lavender.opacity(focus) } else { clear })
+                    .text_size(u(29.))
+                    .text_color(rgb(if chosen { TEXT } else { SUBTEXT }))
+                    .whitespace_nowrap()
+                    .child(season.name.clone())
+                    // The chosen season is underlined when focus is elsewhere.
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(u(4.))
+                            .w(u(56.))
+                            .h(u(3.))
+                            .rounded_full()
+                            .bg(if chosen { lavender.opacity(1. - focus) } else { clear }),
+                    )
+            }));
+        // A show with one season just names it.
+        let tabs = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(u(1760.))
+            .h(u(60.))
+            .overflow_hidden()
+            .opacity(if seasons.len() > 1 { 1. } else { 0.8 })
+            .child(tabs);
+
+        let list = self.current_episodes();
+        let focused = list.get(self.episode);
+        let info = focused.map(|episode| {
+            let mut line = vec![];
+            if episode.runtime_ticks > 0 {
+                line.push(jellyfin::duration(episode.runtime_ticks / 10_000_000));
+            }
+            if let Some(left) = episode.left() {
+                line.push(format!("{} left", jellyfin::duration(left)));
+            } else if episode.played {
+                line.push("Watched".into());
+            }
+            div()
+                .absolute()
+                .top(u(76.))
+                .left_0()
+                .w(u(1300.))
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .opacity(lift)
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(u(18.))
+                        .child(div().flex_none().text_size(u(30.)).text_color(rgb(LAVENDER)).child(episode.code()))
+                        .child(div().min_w_0().truncate().text_size(u(40.)).text_color(rgb(TEXT)).child(episode.name.clone()))
+                        .child(div().flex_none().text_size(u(26.)).text_color(rgb(SUBTEXT)).child(line.join("  ·  "))),
+                )
+                .child(
+                    div()
+                        .max_w(u(1000.))
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .line_height(gpui::relative(1.22))
+                        .text_size(u(27.))
+                        .text_color(rgb(SUBTEXT))
+                        .child(episode.overview.clone()),
+                )
+        });
+
+        let in_row = self.row == Row::Episodes;
+        let scroll = self.tiles_scroll.now();
+        // Only the tiles that can be on screen are drawn.
+        let start = ((scroll / TILE_STEP).floor().max(0.) as usize).saturating_sub(1);
+        let tiles = div().absolute().top_0().left(u(start as f32 * TILE_STEP - scroll)).flex().gap(u(TILE_GAP)).children(
+            list.iter().enumerate().skip(start).take(7).map(|(index, episode)| {
+                let focus = self.focus(Row::Episodes, index);
+                // A tile scrolling off the left fades instead of hanging
+                // in the margin.
+                let edge = ((index as f32 * TILE_STEP - scroll) / (TILE_STEP * 0.5) + 1.).clamp(0., 1.);
+                self.tile(episode, focus, in_row, edge, k)
+            }),
+        );
+        let row: AnyElement = if list.is_empty() {
+            let note = if self.failed.is_some() { "Could not read the episodes" } else { "Loading episodes" };
+            div().absolute().top(u(20.)).left(u(8.)).text_size(u(28.)).text_color(rgb(OVERLAY)).child(note).into_any_element()
+        } else {
+            tiles.into_any_element()
+        };
+        let row = div().absolute().top(u(tiles_top)).left_0().w(u(1880.)).h(u(STILL_H + 20. + 80.)).child(row);
+
+        div()
+            .absolute()
+            .left(u(96. + dx))
+            .top(u(top + dy))
+            .w(u(1824.))
+            .h(u(1080. - top))
+            .child(tabs)
+            .children(info)
+            .child(row)
+            .into_any_element()
+    }
+
+    fn tile(&self, episode: &Episode, focus: f32, in_row: bool, edge: f32, k: f32) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let lavender: gpui::Hsla = rgb(LAVENDER).into();
+        let face = match &episode.still {
+            Some(still) => div()
+                .size_full()
+                .overflow_hidden()
+                .rounded(u(14.))
+                .child(img(still.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill)),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(u(14.))
+                .border_2()
+                .border_color(rgb(SURFACE))
+                .text_size(u(56.))
+                .text_color(rgb(OVERLAY))
+                .child(episode.number.map(|n| n.to_string()).unwrap_or_default()),
+        };
+        let face = div()
+            .relative()
+            .size_full()
+            .child(face)
+            .children(episode.progress().map(|done| {
+                div()
+                    .absolute()
+                    .bottom(u(10.))
+                    .left(u(12.))
+                    .right(u(12.))
+                    .h(u(6.))
+                    .rounded_full()
+                    .bg(hsla(0., 0., 0., 0.7))
+                    .child(div().h_full().w(gpui::relative(done.max(0.03))).rounded_full().bg(rgb(LAVENDER)))
+            }))
+            .children(episode.played.then(|| {
+                div()
+                    .absolute()
+                    .top(u(10.))
+                    .right(u(10.))
+                    .size(u(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(hsla(0., 0., 0., 0.75))
+                    .border_2()
+                    .border_color(rgb(GREEN))
+                    .child(img(icon("tick")).size(u(20.)))
+            }));
+        let name = match episode.number {
+            Some(number) => format!("{number}. {}", episode.name),
+            None => episode.name.clone(),
+        };
+        let brightness = if in_row { 0.55 + 0.45 * focus } else { 0.6 };
+        div()
+            .flex_none()
+            .w(u(STILL_W + 20.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .opacity(brightness * edge)
+            .child(
+                div()
+                    .w(u(STILL_W + 20.))
+                    .h(u(STILL_H + 20.))
+                    .p(u(6.))
+                    .rounded(u(20.))
+                    .border_4()
+                    .border_color(if focus > 0.01 { lavender.opacity(focus) } else { hsla(0., 0., 0., 0.) })
+                    .child(face),
+            )
+            .child(
+                div()
+                    .px(u(8.))
+                    .truncate()
+                    .text_size(u(27.))
+                    .text_color(rgb(if focus > 0.5 { TEXT } else { SUBTEXT }))
+                    .child(name),
+            )
+            .into_any_element()
+    }
+}
+
+/// Small line drawings, written once into the cache as SVG (the font has
+/// no tick or play sign, and GPUI draws SVG files like pictures).
+fn icon(name: &str) -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(".cache/molcajete/icons");
+        let _ = std::fs::create_dir_all(&dir);
+        let icons = [
+            (
+                "play",
+                format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="#{TEXT:06x}" stroke="#{TEXT:06x}" stroke-width="1.5" stroke-linejoin="round"/></svg>"##),
+            ),
+            (
+                "tick",
+                format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11" fill="none" stroke="#{GREEN:06x}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##),
+            ),
+        ];
+        for (name, svg) in icons {
+            let path = dir.join(format!("{name}.svg"));
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(svg.as_str()) {
+                let _ = std::fs::write(&path, svg);
+            }
+        }
+        dir
+    });
+    dir.join(format!("{name}.svg"))
+}
