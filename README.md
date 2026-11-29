@@ -114,7 +114,7 @@ ES-DE's; the rest are on buttons ES-DE leaves free:
 | LT | Shift on or off |
 | RT | Accents and symbols (Alt) on or off; search page only |
 | X / Y | Next / previous field (Tab / Shift+Tab); not on the search page |
-| Right stick | Move the text cursor (arrow keys); not on the search page |
+| Right stick | Move the text cursor (arrow keys); on the search page, down goes to the results |
 | Start | Enter, keeping the keyboard up |
 | Right stick click | Move the keyboard to the top or bottom of the screen; not on the search page |
 | Select + Y, Home button | Put the keyboard away |

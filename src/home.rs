@@ -117,6 +117,9 @@ pub struct Home {
     /// it once it is in front and idle.
     restart_pending: bool,
     keyboard: Option<WindowHandle<KeyboardView>>,
+    /// Whether the home screen's window has the focus, as the compositor
+    /// says the moment it changes (`screen` is only looked at every so often).
+    home_active: bool,
     /// Set while the keyboard is open; the controllers are grabbed for it.
     keyboard_open: Arc<AtomicBool>,
     /// Set while the home screen keeps the controllers to itself (input.rs).
@@ -196,6 +199,7 @@ impl Home {
     pub fn new(shelves: Vec<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_activation(window, |this, window, _| this.home_active = window.is_window_active()).detach();
 
         // The compositor focuses every new window. When the home screen
         // starts (after an update, say) while a game or Big Picture is in
@@ -367,6 +371,7 @@ impl Home {
             last_input: Instant::now(),
             restart_pending: false,
             keyboard: None,
+            home_active: window.is_window_active(),
             keyboard_open,
             own_pads,
             handed_over: None,
@@ -551,6 +556,12 @@ impl Home {
             return;
         }
         if board.direct {
+            // Another app came to the front: the field being edited is no
+            // longer the one on screen.
+            if !self.home_active && !self.screen.home_in_front() {
+                self.close_keyboard(cx);
+                return;
+            }
             self.search_keyboard(action, cx);
             return;
         }
@@ -560,7 +571,7 @@ impl Home {
             // itself, which would take that Enter, arriving after the
             // keyboard is gone, as a press on the focused tile.
             Action::Accept => {
-                if !self.screen.home_in_front() {
+                if !self.home_active && !self.screen.home_in_front() {
                     self.type_out(action);
                 }
                 self.close_keyboard(cx);

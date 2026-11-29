@@ -283,8 +283,10 @@ impl Board {
             Key::Space => Action::Type(" "),
             Key::Shift => self.toggle_shift(),
             Key::Alt => self.toggle_alt(),
-            // The search page has one field, with the cursor always at the end.
-            Key::NextField | Key::PreviousField | Key::Cursor(_) if self.direct => Action::Nothing,
+            // The search page has one field, with the cursor always at the
+            // end; down leaves it for the results, as the Down arrow does.
+            Key::NextField | Key::PreviousField if self.direct => Action::Nothing,
+            Key::Cursor(dir) if self.direct && dir != Dir::Down => Action::Nothing,
             Key::NextField => Action::Field { back: false },
             Key::PreviousField => Action::Field { back: true },
             Key::Cursor(dir) => Action::Cursor(dir),
@@ -631,9 +633,10 @@ mod tests {
         assert_eq!(board, Board::new(false));
         // On the search page there are no other fields and no cursor to move.
         let mut board = Board::new(true);
-        for key in [Key::NextField, Key::PreviousField, Key::Cursor(Dir::Left)] {
+        for key in [Key::NextField, Key::PreviousField, Key::Cursor(Dir::Left), Key::Cursor(Dir::Right), Key::Cursor(Dir::Up)] {
             assert_eq!(board.input(key), Action::Nothing, "{key:?}");
         }
+        assert_eq!(board.input(Key::Cursor(Dir::Down)), Action::Cursor(Dir::Down));
         assert_eq!(board.input(Key::Enter), Action::Enter);
     }
 }

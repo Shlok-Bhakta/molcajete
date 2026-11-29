@@ -20,6 +20,7 @@ use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelu
 
 use super::{Event, FADE_TIME, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse, clock, ease};
 use crate::{
+    grab::Dir,
     input::Nav,
     jellyfin::{self, Media},
     keyboard::{self, Action},
@@ -301,6 +302,7 @@ impl Home {
             }),
             // OK and Start go to the results, as Enter does.
             Action::Accept | Action::Enter => self.search_nav(Nav::Select, cx),
+            Action::Cursor(Dir::Down) => self.search_nav(Nav::Down, cx),
             Action::Close => self.close_keyboard(cx),
             // No other fields here, and the text cursor is always at the end.
             _ => {}
