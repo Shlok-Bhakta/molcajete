@@ -60,6 +60,9 @@ const NOTE_TIME: Duration = Duration::from_secs(4);
 const TRIAL_TIME: Duration = Duration::from_secs(15);
 /// The page dims after this long with no input, to rest the panel.
 pub const DIM_AFTER: Duration = Duration::from_secs(180);
+/// Numbers each page, so news for a closed one is told apart.
+static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 /// The longest Wi-Fi password (WPA allows 63).
@@ -444,6 +447,13 @@ pub struct Settings {
     stats: Arc<Mutex<stats::History>>,
     /// For screenshots: the row to focus once the section has been read.
     preview_row: Option<usize>,
+    /// Picture changes still running, and whether the picture has been read
+    /// since the last one finished: a new change needs to know what to go
+    /// back to.
+    picture_changes: u32,
+    picture_read: bool,
+    /// Which page this is: news for a page that was closed is dropped.
+    pub id: u64,
 }
 
 impl Settings {
@@ -476,12 +486,22 @@ impl Settings {
             shown: Arc::new(AtomicUsize::new(0)),
             stats: Arc::new(Mutex::new(stats::History::default())),
             preview_row: None,
+            picture_changes: 0,
+            picture_read: true,
+            id: PAGES.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     /// Opens the page and starts reading the system.
-    pub fn open(send: impl Fn(Update) + Send + Sync + 'static) -> Settings {
-        let page = Settings::new(send);
+    /// A number for the next page, to tag its news with (see `id`).
+    pub fn next_id() -> u64 {
+        PAGES.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Opens page number `id` and starts reading the system.
+    pub fn open(id: u64, send: impl Fn(Update) + Send + Sync + 'static) -> Settings {
+        let mut page = Settings::new(send);
+        page.id = id;
         page.start();
         page
     }
@@ -610,7 +630,12 @@ impl Settings {
                 }
                 self.state.audio = Some(audio);
             }
-            Update::Display(display) => self.state.display = Some(display),
+            Update::Display(display) => {
+                self.state.display = Some(display);
+                if self.picture_changes == 0 {
+                    self.picture_read = true;
+                }
+            }
             Update::Power(power) => {
                 // A read that may have started before the last choice was written.
                 self.chosen.retain(|(_, _, at)| at.elapsed() < Duration::from_millis(1500));
@@ -627,6 +652,16 @@ impl Settings {
 
     fn done(&mut self, done: Done) {
         self.busy.retain(|(key, _)| *key != done.key);
+        if done.key == Key::Screen {
+            self.picture_changes = self.picture_changes.saturating_sub(1);
+            self.picture_read = false;
+            // The countdown starts once the new picture is up.
+            if done.result.is_ok()
+                && let Some(Popup::Trial { until, .. }) = &mut self.popup
+            {
+                *until = Instant::now() + TRIAL_TIME;
+            }
+        }
         self.refresh.fetch_or(done.refresh, Ordering::Relaxed);
         match done.result {
             Ok(_) => {
@@ -1209,6 +1244,9 @@ impl Settings {
                 sound::play(Sound::Select);
             }
             Key::AdaptiveSync => {
+                if !self.picture_ready() {
+                    return;
+                }
                 if let Some(Ok(Some(output))) = &self.state.display
                     && let Some(setup) = output.setup()
                 {
@@ -1348,7 +1386,21 @@ impl Settings {
         }
     }
 
+    /// Whether the picture can be changed now: not while a change is still
+    /// running or before the picture has been read again after one.
+    fn picture_ready(&mut self) -> bool {
+        let ready = self.picture_changes == 0 && self.picture_read;
+        if !ready {
+            self.refresh.fetch_or(part::DISPLAY, Ordering::Relaxed);
+            self.say("One moment: the picture is still changing", false);
+        }
+        ready
+    }
+
     fn open_pick(&mut self, key: &Key) {
+        if !self.picture_ready() {
+            return;
+        }
         let Some(Ok(Some(output))) = &self.state.display else { return };
         let Some(mode) = output.current() else { return };
         let (title, options, current, pick) = match key {
@@ -1448,7 +1500,8 @@ impl Settings {
                 Nav::Back => return self.act(Act::RevertPicture),
                 _ => {}
             },
-            Popup::Text { focus, show, .. } => {
+            Popup::Text { focus, show, purpose, .. } => {
+                let hidden_name = *purpose == TextFor::HiddenName;
                 // With the keyboard up, the arrows are its own; Enter (Start
                 // on the keyboard) finishes, and Escape puts it away (the
                 // home screen does that).
@@ -1471,6 +1524,13 @@ impl Settings {
                     (TextFocus::Button(index), Nav::Left | Nav::Right) => {
                         let mut at = index;
                         step_button(&mut at, 3, nav == Nav::Right);
+                        // The name box has no Show button: step over it.
+                        if at == 1 && hidden_name {
+                            step_button(&mut at, 3, nav == Nav::Right);
+                            if at == 1 {
+                                at = index;
+                            }
+                        }
                         *focus = TextFocus::Button(at);
                     }
                     (TextFocus::Button(0), Nav::Select) => return self.submit_text(),
@@ -1689,11 +1749,23 @@ impl Settings {
             self.busy.retain(|(other, _)| *other != key);
             self.busy.push((key.clone(), busy));
         }
+        let job_key = key.clone();
+        if job_key == Key::Screen {
+            self.picture_changes += 1;
+        }
         let send = self.send.clone();
-        let _ = std::thread::Builder::new().name("settings-change".into()).spawn(move || {
+        let job = move || {
             let result = work();
             send(Update::Done(Done { key, result, worked, refresh, failed }));
-        });
+        };
+        // The picture's changes and the choices' writes go one after another
+        // in the order asked: a revert must never overtake its apply, nor an
+        // older choice land after a newer one. The rest run side by side.
+        if ordered(&job_key) {
+            in_order(Box::new(job));
+        } else {
+            let _ = std::thread::Builder::new().name("settings-change".into()).spawn(job);
+        }
     }
 
     /// The graphs' samples, for drawing.
@@ -1706,6 +1778,27 @@ impl Drop for Settings {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Changes that must happen in the order they were asked for.
+fn ordered(key: &Key) -> bool {
+    matches!(key, Key::Screen | Key::ChargeLimit | Key::Performance)
+}
+
+/// Runs jobs one at a time, in the order sent, on one thread.
+fn in_order(job: Box<dyn FnOnce() + Send>) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Job>();
+        let _ = std::thread::Builder::new().name("settings-in-order".into()).spawn(move || {
+            for job in receive {
+                job();
+            }
+        });
+        Mutex::new(send)
+    });
+    let _ = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(job);
 }
 
 fn step_button(at: &mut usize, count: usize, forward: bool) {
@@ -1746,6 +1839,8 @@ fn parts_for(section: Section) -> u32 {
 fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, refresh: Arc<AtomicU32>, shown: Arc<AtomicUsize>) {
     let mut first = true;
     let mut last_round = Instant::now();
+    // Checked before each read: a page closed halfway through starts no more.
+    let live = || alive.load(Ordering::Relaxed);
     while alive.load(Ordering::Relaxed) {
         let mut wanted = refresh.swap(0, Ordering::Relaxed);
         // Every few seconds, the section in front; the network and
@@ -1756,28 +1851,28 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
             last_round = Instant::now();
             wanted |= parts_for(section) & !(part::STORAGE | part::ABOUT);
         }
-        if wanted & part::NETWORK != 0 {
-            send(Update::Network(network::read(first)));
+        if wanted & part::NETWORK != 0 && live() {
+            send(Update::Network(network::read(first && !run::dry())));
         }
-        if wanted & part::AUDIO != 0 {
+        if wanted & part::AUDIO != 0 && live() {
             send(Update::Audio(audio::read()));
         }
-        if wanted & part::POWER != 0 {
+        if wanted & part::POWER != 0 && live() {
             send(Update::Power(power::read()));
         }
-        if wanted & part::PADS != 0 {
+        if wanted & part::PADS != 0 && live() {
             send(Update::Pads(controllers::read()));
         }
-        if wanted & part::DISPLAY != 0 {
+        if wanted & part::DISPLAY != 0 && live() {
             send(Update::Display(display::read()));
         }
-        if wanted & part::ABOUT != 0 {
+        if wanted & part::ABOUT != 0 && live() {
             send(Update::About(system::read_about()));
         }
-        if wanted & part::BLUETOOTH != 0 {
+        if wanted & part::BLUETOOTH != 0 && live() {
             send(Update::Bluetooth(bluetooth::read()));
         }
-        if wanted & part::STORAGE != 0 {
+        if wanted & part::STORAGE != 0 && live() {
             send(Update::Storage(system::read_storage()));
         }
         first = false;

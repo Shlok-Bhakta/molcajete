@@ -19,8 +19,9 @@ impl Home {
             return;
         }
         let events = self.events.clone();
-        self.settings = Some(Settings::open(move |update| {
-            let _ = events.unbounded_send(Event::Settings(update));
+        let page = Settings::next_id();
+        self.settings = Some(Settings::open(page, move |update| {
+            let _ = events.unbounded_send(Event::Settings(page, update));
         }));
         // While it is open: a pop-up's countdown, notes running out, and the
         // graphs' scroll, which wants about 15 frames a second.
@@ -113,8 +114,9 @@ impl Home {
         true
     }
 
-    pub(super) fn on_settings_update(&mut self, update: Update) {
-        if let Some(page) = self.settings.as_mut() {
+    /// News for page number `id`; a page closed since does not get it.
+    pub(super) fn on_settings_update(&mut self, id: u64, update: Update) {
+        if let Some(page) = self.settings.as_mut().filter(|page| page.id == id) {
             page.update(update);
         }
     }

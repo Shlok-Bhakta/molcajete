@@ -13,9 +13,9 @@ fn page() -> Settings {
         wifi_device: Some(network::Device { name: "wlan0".into(), kind: "wifi".into(), state: "connected".into(), connection: "Home".into() }),
         networks: network::parse_wifi_list(
             "*:Home:80:WPA2\n :Upstairs:60:WPA2\n :Cafe:40:\n :Campus:30:WPA2 802.1X\n",
-            &[network::Profile { name: "Home".into(), uuid: "u-home".into(), kind: "802-11-wireless".into(), device: "wlan0".into() }],
+            &[network::Profile { name: "Home".into(), uuid: "u-home".into(), kind: "802-11-wireless".into(), device: "wlan0".into(), ssid: None }],
         ),
-        profiles: vec![network::Profile { name: "Home".into(), uuid: "u-home".into(), kind: "802-11-wireless".into(), device: "wlan0".into() }],
+        profiles: vec![network::Profile { name: "Home".into(), uuid: "u-home".into(), kind: "802-11-wireless".into(), device: "wlan0".into(), ssid: None }],
         ..Default::default()
     }));
     page.state.bluetooth = Some(Ok(bluetooth::Bluetooth {
@@ -389,6 +389,21 @@ fn power_actions_ask_first() {
     assert!(page.note.is_some());
 }
 
+/// The picture's changes finish (each one says so), then it is read again.
+fn picture_settles(page: &mut Settings) {
+    while page.picture_changes > 0 {
+        page.update(Update::Done(Done {
+            key: Key::Screen,
+            result: Ok(String::new()),
+            worked: String::new(),
+            refresh: 0,
+            failed: Failed::Say,
+        }));
+    }
+    let display = page.state.display.clone().unwrap();
+    page.update(Update::Display(display));
+}
+
 #[test]
 fn a_picture_change_goes_back_unless_kept() {
     let mut page = page();
@@ -410,18 +425,44 @@ fn a_picture_change_goes_back_unless_kept() {
     press(&mut page, &[Nav::Select, Nav::Down, Nav::Select]);
     let Some(Popup::Trial { before, .. }) = page.popup.clone() else { panic!("no trial") };
     assert_eq!(before.mode.width, 3840);
+    // The countdown starts again once the new picture is up.
+    if let Some(Popup::Trial { until, .. }) = &mut page.popup {
+        *until = Instant::now();
+    }
+    picture_settles(&mut page);
+    assert!(matches!(&page.popup, Some(Popup::Trial { until, .. }) if *until > Instant::now() + Duration::from_secs(10)));
     // Nobody answers: it goes back by itself.
     if let Some(Popup::Trial { until, .. }) = &mut page.popup {
         *until = Instant::now();
     }
     assert!(page.tick());
     assert!(page.popup.is_none());
+    // Until the going back has finished and the picture has been read, no
+    // new change starts: it would not know what to go back to.
+    press(&mut page, &[Nav::Select]);
+    assert!(page.popup.is_none());
+    assert!(page.note.as_ref().is_some_and(|(text, ..)| text.contains("still changing")));
+    picture_settles(&mut page);
     // B on the trial goes back too; A on "Keep it" keeps it.
     press(&mut page, &[Nav::Select, Nav::Down, Nav::Select, Nav::Back]);
     assert!(page.popup.is_none());
+    picture_settles(&mut page);
     press(&mut page, &[Nav::Select, Nav::Down, Nav::Select, Nav::Select]);
     assert!(page.popup.is_none());
     assert!(page.note.as_ref().is_some_and(|(text, ..)| text.starts_with("Kept")));
+}
+
+#[test]
+fn the_name_box_has_no_show_button_to_land_on() {
+    let mut page = page();
+    press(&mut page, &[Nav::Right]);
+    for _ in 0..10 {
+        page.nav(Nav::Down, false);
+    }
+    press(&mut page, &[Nav::Select, Nav::Down, Nav::Right]);
+    assert!(matches!(&page.popup, Some(Popup::Text { focus: TextFocus::Button(2), .. })));
+    press(&mut page, &[Nav::Left]);
+    assert!(matches!(&page.popup, Some(Popup::Text { focus: TextFocus::Button(0), .. })));
 }
 
 #[test]

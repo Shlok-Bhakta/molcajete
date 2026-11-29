@@ -204,7 +204,7 @@ enum Event {
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
     /// News for the Settings page from its background threads.
-    Settings(crate::settings::Update),
+    Settings(u64, crate::settings::Update),
 }
 
 impl Home {
@@ -353,6 +353,9 @@ impl Home {
                     this.sync_pads();
                     every = this.tick();
                     this.restart_pending
+                        // Not with Settings open: a picture being tried
+                        // would lose its way back.
+                        && this.settings.is_none()
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
                         && this.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3))
@@ -744,7 +747,7 @@ impl Home {
                 }
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
-            Event::Settings(update) => self.on_settings_update(update),
+            Event::Settings(page, update) => self.on_settings_update(page, update),
             Event::Failed(error) => {
                 self.connect_code = None;
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {

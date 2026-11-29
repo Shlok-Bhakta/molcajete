@@ -87,7 +87,25 @@ pub struct Profile {
     pub name: String,
     pub uuid: String,
     pub kind: String,
+    /// The device it is up on; empty when it is not.
     pub device: String,
+    /// For Wi-Fi, the network it is for, when read (the name is usually the
+    /// same, but can be anything).
+    pub ssid: Option<String>,
+}
+
+impl Profile {
+    /// Whether this is a saved Wi-Fi profile for network `ssid`.
+    pub fn is_for(&self, ssid: &str) -> bool {
+        self.kind == "802-11-wireless" && self.ssid.as_deref().unwrap_or(&self.name) == ssid
+    }
+}
+
+/// The profile for network `ssid`, the one that is up first.
+pub fn profile_for<'a>(profiles: &'a [Profile], ssid: &str) -> Option<&'a Profile> {
+    let mut matching = profiles.iter().filter(|profile| profile.is_for(ssid));
+    let first = matching.next()?;
+    Some(std::iter::once(first).chain(matching).find(|profile| !profile.device.is_empty()).unwrap_or(first))
 }
 
 /// Everything the Network section shows.
@@ -107,7 +125,7 @@ pub struct Network {
 impl Network {
     /// The profile saved for Wi-Fi network `ssid`.
     pub fn profile_for(&self, ssid: &str) -> Option<&Profile> {
-        self.profiles.iter().find(|profile| profile.kind == "802-11-wireless" && profile.name == ssid)
+        profile_for(&self.profiles, ssid)
     }
 
     /// Whether the only way online is the Wi-Fi: turning it off, or leaving
@@ -153,7 +171,7 @@ pub fn parse_wifi_list(text: &str, profiles: &[Profile]) -> Vec<Wifi> {
             in_use: fields[0].trim() == "*",
             signal: fields[2].trim().parse().unwrap_or(0),
             security: fields[3].trim().to_string(),
-            saved: profiles.iter().find(|profile| profile.kind == "802-11-wireless" && profile.name == ssid).map(|p| p.uuid.clone()),
+            saved: profile_for(profiles, &ssid).map(|profile| profile.uuid.clone()),
             ssid: ssid.clone(),
         };
         match by_name.get_mut(&ssid) {
@@ -194,7 +212,7 @@ pub fn parse_profiles(text: &str) -> Vec<Profile> {
     text.lines()
         .map(split_terse)
         .filter(|fields| fields.len() >= 4)
-        .map(|fields| Profile { name: fields[0].clone(), uuid: fields[1].clone(), kind: fields[2].clone(), device: fields[3].clone() })
+        .map(|fields| Profile { name: fields[0].clone(), uuid: fields[1].clone(), kind: fields[2].clone(), device: fields[3].clone(), ssid: None })
         .collect()
 }
 
@@ -247,7 +265,8 @@ pub fn speed_words(speed: &str) -> String {
 /// again first if its list is old (nmcli's "auto").
 pub fn read(rescan: bool) -> Result<Network, String> {
     let devices = parse_devices(&run::read("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"])?);
-    let profiles = parse_profiles(&run::read("nmcli", &["-t", "-f", "NAME,UUID,TYPE,DEVICE", "con", "show"]).unwrap_or_default());
+    let mut profiles = parse_profiles(&run::read("nmcli", &["-t", "-f", "NAME,UUID,TYPE,DEVICE", "con", "show"]).unwrap_or_default());
+    fill_ssids(&mut profiles);
     let (wifi_hardware, wifi_on) = parse_radio(&run::read("nmcli", &["-t", "radio"]).unwrap_or_default());
     let ethernet = devices.iter().find(|device| device.kind == "ethernet").cloned();
     let wifi_device = devices.iter().find(|device| device.kind == "wifi").cloned();
@@ -285,6 +304,23 @@ pub fn read(rescan: bool) -> Result<Network, String> {
     })
 }
 
+/// Each Wi-Fi profile's network name, asked once per profile and kept: a
+/// profile's network does not change under it.
+fn fill_ssids(profiles: &mut [Profile]) {
+    static KNOWN: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    for profile in profiles.iter_mut().filter(|profile| profile.kind == "802-11-wireless") {
+        if !known.contains_key(&profile.uuid)
+            && let Ok(out) = run::read("nmcli", &["-g", "802-11-wireless.ssid", "con", "show", "uuid", &profile.uuid])
+        {
+            // -g escapes like terse mode.
+            known.insert(profile.uuid.clone(), split_terse(out.trim_end_matches('\n')).join(":"));
+        }
+        profile.ssid = known.get(&profile.uuid).cloned().filter(|ssid| !ssid.is_empty());
+    }
+}
+
 pub fn set_wifi(on: bool) -> Result<String, String> {
     run::change("nmcli", &["radio", "wifi", if on { "on" } else { "off" }], None)
 }
@@ -319,9 +355,20 @@ pub fn device_down(device: &str) -> Result<String, String> {
     run::change("nmcli", &["dev", "disconnect", device], None)
 }
 
-/// What to give NetworkManager on standard input for a password.
+/// What to give NetworkManager on standard input for a password. Its
+/// reader undoes backslash escapes and drops spaces at either end, so
+/// backslashes and spaces are escaped to arrive as typed.
 pub fn password_file(password: &str) -> String {
-    format!("802-11-wireless-security.psk:{password}\n")
+    let mut escaped = String::with_capacity(password.len() + 8);
+    for c in password.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            ' ' => escaped.push_str("\\ "),
+            '\t' => escaped.push_str("\\t"),
+            c => escaped.push(c),
+        }
+    }
+    format!("802-11-wireless-security.psk:{escaped}\n")
 }
 
 /// Joins a network that has not been joined before. An open network joins
@@ -400,6 +447,29 @@ mod tests {
              tailscale0:e804671e-41ed-410b-989f-bee30ac720aa:tun:tailscale0\n\
              SpectrumSetup-4A:31eb5917-6931-4013-b90d-628645029e11:802-11-wireless:\n",
         )
+    }
+
+    #[test]
+    fn saved_networks_by_their_network_not_their_name() {
+        let profile = |name: &str, uuid: &str, device: &str, ssid: Option<&str>| Profile {
+            name: name.into(),
+            uuid: uuid.into(),
+            kind: "802-11-wireless".into(),
+            device: device.into(),
+            ssid: ssid.map(String::from),
+        };
+        let profiles = vec![
+            profile("Home", "u-old", "", Some("Home")),
+            profile("Home (new)", "u-new", "wlan0", Some("Home")),
+            profile("Upstairs", "u-up", "", None),
+        ];
+        // The one that is up wins over an older one for the same network.
+        assert_eq!(profile_for(&profiles, "Home").unwrap().uuid, "u-new");
+        // Without the network read, the name stands in for it.
+        assert_eq!(profile_for(&profiles, "Upstairs").unwrap().uuid, "u-up");
+        assert!(profile_for(&profiles, "Home (new)").is_none());
+        let list = parse_wifi_list(" :Home:70:WPA2\n", &profiles);
+        assert_eq!(list[0].saved.as_deref(), Some("u-new"));
     }
 
     #[test]
@@ -500,7 +570,9 @@ mod tests {
 
     #[test]
     fn password_goes_in_a_secrets_line() {
-        assert_eq!(password_file("hunter2: yes"), "802-11-wireless-security.psk:hunter2: yes\n");
+        assert_eq!(password_file("hunter2:yes"), "802-11-wireless-security.psk:hunter2:yes\n");
+        // Spaces (kept at either end) and backslashes arrive as typed.
+        assert_eq!(password_file(" a\\b c "), "802-11-wireless-security.psk:\\ a\\\\b\\ c\\ \n");
     }
 
     #[test]
