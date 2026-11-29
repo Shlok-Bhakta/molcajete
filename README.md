@@ -31,7 +31,9 @@ from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
 followed by one shelf per library (Shows, Movies...) with every series and
 movie in it, sorted by name. The **Search** tile opens a search page with the
 on-screen keyboard up: type a name and the matching series, movies and
-episodes appear as you type. B puts the keyboard away, then leaves the page.
+episodes appear as you type, shows and movies first, then episodes. B puts the
+keyboard away, then goes from the results back to the text field, then leaves
+the page; the last search is still there when the page is opened again.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
@@ -41,7 +43,8 @@ up and down a minute, B stops.
 Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or
 Play, and for a show its seasons and episodes, with what has been watched
-ticked off. B goes back.
+ticked off. B from the seasons or episodes goes back up to the buttons, and
+from the buttons closes the page.
 
 ## Run it
 

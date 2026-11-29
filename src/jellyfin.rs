@@ -361,9 +361,20 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     Ok(shelves)
 }
 
+/// Whether Jellyfin can be asked about `term`. It matches everything for
+/// text with no letters or digits (punctuation alone), so that is not asked.
+pub fn searchable(term: &str) -> bool {
+    term.chars().any(char::is_alphanumeric)
+}
+
 /// Series, movies and episodes whose name matches `term`. Series and movies
-/// come first. Pictures not in the cache are left for `fetch_tile`.
+/// come first, then episodes, each with its own picture and its place in the
+/// show ("S1:E3  ·  Name"). Pictures not in the cache are left for
+/// `fetch_tile`.
 pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
+    if !searchable(term) {
+        return Ok(Vec::new());
+    }
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let reply = get(
@@ -374,7 +385,27 @@ pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
         ),
         token,
     )?;
-    let mut found: Vec<Media> = list(&reply["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
+    let mut found: Vec<Media> = list(&reply["Items"])
+        .iter()
+        .filter_map(|item| {
+            let mut found = media(item, token, false)?;
+            if found.kind == "Episode" {
+                // Its own still rather than the show's picture, so a page of
+                // episodes is not one picture over and over.
+                if item["ImageTags"]["Primary"].is_string() {
+                    found.art.tile = Some((found.id.clone(), "Primary"));
+                    found.tile = tile(&found.id, "Primary", token, false);
+                }
+                let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
+                    (Some(season), Some(number)) => format!("S{season}:E{number}  ·  "),
+                    (None, Some(number)) => format!("E{number}  ·  "),
+                    _ => String::new(),
+                };
+                found.line = format!("{code}{}", item["Name"].as_str().unwrap_or(""));
+            }
+            Some(found)
+        })
+        .collect();
     found.sort_by_key(|media| media.kind == "Episode");
     Ok(found)
 }

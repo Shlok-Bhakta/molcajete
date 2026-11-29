@@ -376,12 +376,16 @@ impl Home {
             ..Default::default()
         };
         let already_grabbed = self.keyboard_open.load(Ordering::Relaxed);
-        let searching = self.search.is_some();
+        let searching = self.search_in_front();
+        if searching {
+            self.search_to_field();
+        }
         let view = |cx: &mut gpui::App| {
             cx.new(|cx| {
                 let mut view = KeyboardView::new(typist, cx);
                 view.at_top = at_top;
                 view.b_closes = searching;
+                view.opaque = searching;
                 view
             })
         };
@@ -852,6 +856,27 @@ impl Home {
         }));
     }
 
+    /// Whether the search page is what is on screen (no details page over it).
+    fn search_in_front(&self) -> bool {
+        self.search.is_some() && self.detail.is_none()
+    }
+
+    /// A press from a keyboard: a real one, or the on-screen keyboard, which
+    /// types into whichever window has focus, this one while the home screen
+    /// is in front. What it types is text, not commands: only the search page
+    /// takes it. Escape exists only on a real keyboard; it puts the on-screen
+    /// one away.
+    fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        if self.keyboard.is_some() && !self.search_in_front() {
+            if nav == Nav::Back {
+                self.close_keyboard(cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.nav(nav, cx);
+    }
+
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         // A details page takes every press until B closes it, also when it
         // was opened from search (B then returns to the results), and goes
@@ -862,7 +887,7 @@ impl Home {
         if self.detail.as_ref().is_some_and(|page| !page.is_open()) {
             return;
         }
-        if self.search.is_some() && self.detail.is_none() {
+        if self.search_in_front() {
             return self.search_nav(nav, cx);
         }
         self.last_input = Instant::now();
@@ -1243,27 +1268,27 @@ impl Home {
         div()
             .id("home")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Left, _, cx| this.nav(Nav::Left, cx)))
-            .on_action(cx.listener(|this, _: &Right, _, cx| this.nav(Nav::Right, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.nav(Nav::Up, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.nav(Nav::Down, cx)))
-            .on_action(cx.listener(|this, _: &Select, _, cx| this.nav(Nav::Select, cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.nav(Nav::Back, cx)))
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.key_nav(Nav::Left, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.key_nav(Nav::Right, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.key_nav(Nav::Up, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.key_nav(Nav::Down, cx)))
+            .on_action(cx.listener(|this, _: &Select, _, cx| this.key_nav(Nav::Select, cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.key_nav(Nav::Back, cx)))
             .on_action(cx.listener(|this, _: &Details, _, cx| {
                 // Y is bound to Details; on the search page it is a letter.
-                if this.search.is_some() && !this.detail.as_ref().is_some_and(|page| page.is_open()) {
+                if this.search_in_front() {
                     cx.propagate();
                 } else {
-                    this.nav(Nav::Details, cx);
+                    this.key_nav(Nav::Details, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Secondary, _, cx| {
                 // X is bound to Secondary; on the search page it is a letter,
                 // so let the key press go on to `search_key`.
-                if this.search.is_some() && !this.detail.as_ref().is_some_and(|page| page.is_open()) {
+                if this.search_in_front() {
                     cx.propagate();
                 } else {
-                    this.nav(Nav::Secondary, cx);
+                    this.key_nav(Nav::Secondary, cx);
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.search_key(event, cx)))
