@@ -64,9 +64,18 @@
         pname = "molcajete";
         version = "0.1.0";
         src = self;
-        # One hash covers every dependency, including GPUI, which comes from
-        # Zed's git repository. Only the pinned commit is fetched.
-        cargoHash = "sha256-83DGskirCx0/XJaujYNyF/2s71I5kQ/uYT1Bg0aTiz0=";
+        # Crates from crates.io are checked against Cargo.lock, so adding one
+        # needs no change here. Crates taken from git need a hash per repository;
+        # update these only when GPUI's pinned commit changes.
+        cargoLock = {
+          lockFile = ./Cargo.lock;
+          outputHashes = {
+            "collections-0.1.0" = "sha256-TzA5R3M/BPkcUOeT3abf2xH1qqIgzVgA+iK8ScDcnII="; # zed (GPUI)
+            "naga-30.0.0" = "sha256-OqPeK1cr3OSZgIl+F3GMuXWz31PxFoOO0u4INN9GmgM="; # wgpu
+            "oo7-0.6.0" = "sha256-QXblWsnq+graWOSW0iA8pUzpwizDLi/kOSWDdSQVZ/0=";
+            "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
+          };
+        };
         nativeBuildInputs = buildTools ++ [
           rustPlatform.bindgenHook
           pkgs.makeWrapper
