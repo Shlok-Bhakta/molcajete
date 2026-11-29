@@ -67,7 +67,7 @@ impl Home {
     /// zero while something else (a details page, the Quick Connect code)
     /// is up or the home screen is behind another window.
     pub(super) fn idle_for(&self) -> Duration {
-        if self.screen.home_in_front() && self.detail.is_none() && self.search.is_none() && self.connect_code.is_none() {
+        if self.screen.home_in_front() && self.detail.is_none() && self.search.is_none() && self.settings.is_none() && self.connect_code.is_none() {
             self.last_input.elapsed()
         } else {
             Duration::ZERO

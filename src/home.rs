@@ -7,6 +7,7 @@ mod games;
 mod idle;
 mod ribbon;
 mod search;
+mod settings;
 
 use std::{
     sync::{
@@ -177,6 +178,8 @@ pub struct Home {
     detail: Option<Detail>,
     /// How far the list of shelf names is scrolled, in 1080p units.
     names_scroll: Tween,
+    /// The Settings page, while it is open (src/settings, home/settings.rs).
+    settings: Option<crate::settings::Settings>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -200,6 +203,8 @@ enum Event {
     /// Fresh game shelves from Steam's files, and the games that just
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
+    /// News for the Settings page from its background threads.
+    Settings(crate::settings::Update),
 }
 
 impl Home {
@@ -409,6 +414,7 @@ impl Home {
             dim: Tween::new(0., MOVE_TIME),
             detail: None,
             names_scroll: Tween::new(0., MOVE_TIME),
+            settings: None,
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
@@ -450,6 +456,14 @@ impl Home {
                         home.keyboard_key(key, cx);
                     }
                 });
+            });
+        }
+        // For screenshots: the Settings page at a section, such as
+        // "network", "sound:2" or "network:password" (settings/mod.rs).
+        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_SETTINGS") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_settings(&what, cx));
             });
         }
         home
@@ -609,7 +623,7 @@ impl Home {
                     }
                 });
             }
-            None => self.shelves[0].items.push(library::connect_jellyfin()),
+            None => library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin()),
         }
     }
 
@@ -662,7 +676,7 @@ impl Home {
                 let fresh = self.connect_code.take().is_some();
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
                 if !self.shelves[0].items.iter().any(|item| item.opens_search) {
-                    self.shelves[0].items.push(library::search_tile());
+                    library::add_to_home(&mut self.shelves[0].items, library::search_tile());
                 }
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
                 if fresh {
@@ -730,10 +744,11 @@ impl Home {
                 }
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
+            Event::Settings(update) => self.on_settings_update(update),
             Event::Failed(error) => {
                 self.connect_code = None;
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
-                    self.shelves[0].items.push(library::connect_jellyfin());
+                    library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin());
                 }
                 self.notify("Jellyfin", error, RED);
             }
@@ -1304,6 +1319,10 @@ impl Home {
     /// What it types is text, not commands: only the search page takes it.
     /// Escape exists only on a real keyboard; it puts the on-screen one away.
     fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        // Enter (Start on the keyboard) finishes a Settings text box.
+        if self.keyboard.is_some() && self.settings_typing() && nav == Nav::Select {
+            return self.settings_nav(nav, cx);
+        }
         if self.keyboard.is_some() && !self.search_in_front() {
             if nav == Nav::Back {
                 self.close_keyboard(cx);
@@ -1322,6 +1341,10 @@ impl Home {
         // A details page takes every press until B closes it, also when it
         // was opened from search (B then returns to the results), and goes
         // on taking them while it fades away.
+        // Settings covers everything and takes every press while it is up.
+        if self.settings_in_front() {
+            return self.settings_nav(nav, cx);
+        }
         if self.detail.as_ref().is_some_and(Detail::is_gone) {
             self.detail = None;
         }
@@ -1362,6 +1385,7 @@ impl Home {
                     }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     _ if item.opens_search => self.open_search(cx),
+                    _ if item.opens_settings => self.open_settings(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     (_, Some(find), _) if self.running(&item) => {
                         self.hand_over();
@@ -1495,6 +1519,10 @@ impl Render for Home {
             self.detail = None;
         }
 
+        // Settings covers the whole screen, over everything else.
+        if let Some(page) = self.settings_view(window, k, dx, dy) {
+            return self.root(cx).child(page).children(notice);
+        }
         // The search page covers the whole screen once it is fully up; on
         // its way in or out it is drawn on black over the shelves.
         let search = match self.search_view(window, k, dx, dy) {
@@ -1739,7 +1767,7 @@ impl Home {
             .on_action(cx.listener(|this, _: &Back, _, cx| this.key_nav(Nav::Back, cx)))
             .on_action(cx.listener(|this, _: &Details, _, cx| {
                 // Y is bound to Details; on the search page it is a letter.
-                if this.search_in_front() {
+                if this.search_in_front() || this.settings_typing() {
                     cx.propagate();
                 } else {
                     this.key_nav(Nav::Details, cx);
@@ -1748,13 +1776,17 @@ impl Home {
             .on_action(cx.listener(|this, _: &Secondary, _, cx| {
                 // X is bound to Secondary; on the search page it is a letter,
                 // so let the key press go on to `search_key`.
-                if this.search_in_front() {
+                if this.search_in_front() || this.settings_typing() {
                     cx.propagate();
                 } else {
                     this.key_nav(Nav::Secondary, cx);
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.search_key(event, cx)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if !this.settings_key(event, cx) {
+                    this.search_key(event, cx);
+                }
+            }))
             .size_full()
             .relative()
             .overflow_hidden()

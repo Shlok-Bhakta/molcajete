@@ -11,6 +11,7 @@ mod keyboard;
 mod library;
 mod motion;
 mod player;
+mod settings;
 mod sound;
 mod steam;
 mod update;
@@ -42,6 +43,7 @@ fn main() {
     unsafe { std::env::remove_var("LD_LIBRARY_PATH") };
 
     let windowed = std::env::args().any(|arg| arg == "--windowed");
+    settings::prefs::apply();
 
     application().run(move |cx: &mut App| {
         cx.text_system()

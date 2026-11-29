@@ -15,6 +15,7 @@
 use std::{
     sync::{
         Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
@@ -94,7 +95,21 @@ fn due(last: &mut Vec<(Sound, Instant)>, sound: Sound, now: Instant) -> bool {
     }
 }
 
+/// Off when the owner turned the interface sounds off in Settings.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn set_enabled(on: bool) {
+    QUIET.store(!on, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    !QUIET.load(Ordering::Relaxed)
+}
+
 pub fn play(sound: Sound) {
+    if QUIET.load(Ordering::Relaxed) {
+        return;
+    }
     let now = Instant::now();
     if due(&mut LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), sound, now) {
         send(sound);
@@ -102,6 +117,10 @@ pub fn play(sound: Sound) {
 }
 
 fn send(sound: Sound) {
+    // Unit tests run on the TV's own machine.
+    if cfg!(test) {
+        return;
+    }
     let player = PLAYER.get_or_init(|| {
         if std::env::var_os("MOLCAJETE_MUTE").is_some() {
             return None;
