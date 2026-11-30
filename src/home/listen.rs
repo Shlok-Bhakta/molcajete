@@ -126,11 +126,27 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         let every = self.tick();
+        // A keyboard whose window went away (closed by the compositor) is
+        // put away properly: its pads let go, and an update need not wait
+        // for it.
+        if let Some(handle) = self.keyboard
+            && handle.update(cx, |_, _, _| ()).is_err()
+        {
+            self.keyboard = None;
+            self.close_keyboard(cx);
+        }
         let restart = self.restart_pending
             // Not with Settings open: a picture being tried
             // would lose its way back.
             && self.settings.is_none()
             && self.quick.is_none()
+            // Nor over a page someone is reading or typing into, nor while a
+            // Jellyfin code is up to be typed on a phone: the new copy would
+            // open on the shelves and lose it.
+            && self.detail.is_none()
+            && self.search.is_none()
+            && self.keyboard.is_none()
+            && self.connect_code.is_none()
             && self.screen.home_in_front()
             // Not while something just started is on its way:
             // the new copy would take the TV from it.
