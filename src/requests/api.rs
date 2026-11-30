@@ -368,7 +368,7 @@ pub fn counts(server: &Server) -> Result<Counts> {
 }
 
 pub fn requests(server: &Server, filter: &str) -> Result<Vec<Tracked>> {
-    call(server, "GET", &format!("/api/v1/request?take=30&skip=0&sort=added&filter={}", encode(filter)), None).map(|body| parse_requests(&body))
+    call(server, "GET", &format!("/api/v1/request?take=100&skip=0&sort=added&filter={}", encode(filter)), None).map(|body| parse_requests(&body))
 }
 
 /// The poster at `path`, downloaded once into the cache.

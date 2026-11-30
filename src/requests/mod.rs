@@ -867,6 +867,8 @@ fn poll_loop(
         }
         let mut found = Vec::new();
         let mut hidden = false;
+        // A few a round, so a slow server cannot hold up the downloads.
+        wanted.truncate(10);
         for (kind, id) in wanted {
             match api::details(&seerr, kind, id) {
                 Ok(details) if details.adult => hidden |= adult.insert((kind, id)),
@@ -883,6 +885,13 @@ fn poll_loop(
         if hidden {
             publish(&adult);
         }
+        // Downloads for adult requests stay out, whichever service lists them.
+        let excluded: HashSet<String> = processing
+            .iter()
+            .flatten()
+            .filter(|request| adult.contains(&(request.kind, request.tmdb_id)))
+            .flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from)))
+            .collect();
         let processing = processing.map(|list| without(list, &adult));
 
         // Downloads: Jellyseerr first, then each queue that has a key.
@@ -910,6 +919,7 @@ fn poll_loop(
             }
         }
         let mut items = downloads::merge(lists);
+        items.retain(|item| !excluded.contains(&item.id));
         speeds.fill(&mut items, Instant::now());
         send(Update::Downloads(items, errors));
 
@@ -946,8 +956,9 @@ fn sabnzbd(server: &servers::Server, mode: &str) -> Result<serde_json::Value, St
     let mut response = response.map_err(|_| format!("Could not reach {}", server.url))?;
     let status = response.status().as_u16();
     let body: serde_json::Value = response.body_mut().read_json().unwrap_or_default();
+    // Fixed messages: SABnzbd's own could quote the address.
     if let Some(error) = body["error"].as_str() {
-        return Err(servers::redact(error, &server.key));
+        return Err(if error.to_lowercase().contains("key") { "The API key was not accepted".into() } else { "SABnzbd answered with an error".into() });
     }
     if !(200..300).contains(&status) {
         return Err(if status == 401 || status == 403 { "The API key was not accepted".into() } else { format!("The server answered {status}") });
