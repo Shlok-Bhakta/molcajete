@@ -69,6 +69,9 @@ impl Home {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let mut libraries_at = Instant::now();
+            // After a failed read, the next comes sooner than in two minutes,
+            // but later each time while the server stays away.
+            let mut retry = Duration::from_secs(10);
             while !events.is_closed() {
                 let asked = ask_number();
                 let read = match jellyfin::shelves(&session) {
@@ -86,8 +89,11 @@ impl Home {
                     }
                     libraries_at = Instant::now() + Duration::from_secs(120);
                 }
-                // A failed read is tried again soon rather than in two minutes.
-                std::thread::sleep(Duration::from_secs(if read { 120 } else { 10 }));
+                // A failed read is tried again soon rather than in two minutes:
+                // after 10 seconds, then 20, 40 and 80 while it keeps failing.
+                let wait = if read { Duration::from_secs(120) } else { retry };
+                retry = if read { Duration::from_secs(10) } else { (retry * 2).min(Duration::from_secs(120)) };
+                std::thread::sleep(wait);
             }
         });
     }
