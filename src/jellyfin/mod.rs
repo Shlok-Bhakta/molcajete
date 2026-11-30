@@ -72,17 +72,26 @@ const PICTURE: Duration = Duration::from_secs(30);
 /// A whole library in one answer can be long.
 const LIBRARY: Duration = Duration::from_secs(30);
 
+/// What a request that got no answer says.
+const NOT_ANSWERING: &str = "Jellyfin is not answering";
+
 /// A failed request in words for the TV: a server that is stopped, still
 /// starting or out of reach is "not answering", not an OS error number.
 fn words(error: ureq::Error) -> String {
     match error {
-        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => {
-            "Jellyfin is not answering".into()
-        }
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => NOT_ANSWERING.into(),
         // A proxy in front of a server that is down or starting says so.
-        ureq::Error::StatusCode(502..=504) => "Jellyfin is not answering".into(),
+        ureq::Error::StatusCode(502..=504) => NOT_ANSWERING.into(),
+        // The connection lost while the answer was being read as JSON (not
+        // an answer too big, which reaches serde as an I/O error too).
+        ureq::Error::Json(error) if error.io_error_kind().is_some_and(connection_lost) => NOT_ANSWERING.into(),
         other => other.to_string(),
     }
+}
+
+fn connection_lost(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(kind, ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof | TimedOut | NotConnected)
 }
 
 fn get(path: &str, token: Option<&str>) -> Result<Value> {
@@ -99,7 +108,8 @@ fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value>
         .header("Authorization", authorization(token))
         .call()
         .map_err(words)
-        .and_then(|mut response| response.body_mut().read_json().map_err(|error| error.to_string()));
+        // A connection lost while the answer comes in is no answer either.
+        .and_then(|mut response| response.body_mut().read_json().map_err(words));
     crate::timing::note(|| format!("GET {:.0} ms {}{path}", crate::timing::ms(asked), if answer.is_ok() { "" } else { "FAILED " }));
     answer
 }
@@ -133,8 +143,15 @@ fn post_within(path: &str, token: Option<&str>, body: Value, limit: Duration) ->
         .header("Authorization", authorization(token))
         .send_json(body)
         .map_err(words)?;
-    // Reports answer with an empty body.
-    Ok(response.body_mut().read_json().unwrap_or(Value::Null))
+    // Reports answer with an empty body; a connection lost while the
+    // answer comes in is no answer.
+    match response.body_mut().read_json() {
+        Ok(reply) => Ok(reply),
+        Err(error) => match words(error) {
+            not_answering if not_answering == NOT_ANSWERING => Err(not_answering),
+            _ => Ok(Value::Null),
+        },
+    }
 }
 
 /// The address a phone should use for this server: the machine's Tailscale
@@ -240,11 +257,24 @@ pub fn quick_connect_start() -> Result<(String, String)> {
 /// Waits up to five minutes for the code to be approved, then signs in.
 pub fn quick_connect_finish(secret: &str) -> Result<Session> {
     let deadline = Instant::now() + Duration::from_secs(300);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_secs(2));
-        let state = get(&format!("/QuickConnect/Connect?secret={secret}"), None)?;
+    // A server out of reach for a moment (the network dropping, a proxy in
+    // front of it hiccuping) is asked again: it still has the code, which
+    // may be on its way to being approved on a phone. (A restarted server
+    // has forgotten it, and says so.)
+    let or_not_yet = |answer: Result<Value>| match answer {
+        Err(error) if error == NOT_ANSWERING => Ok(None),
+        answer => answer.map(Some),
+    };
+    // Every wait and request within what is left of the five minutes.
+    let left = || Some(deadline.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
+    while let Some(wait) = left() {
+        std::thread::sleep(wait.min(Duration::from_secs(2)));
+        let Some(limit) = left() else { break };
+        let Some(state) = or_not_yet(get_within(&format!("/QuickConnect/Connect?secret={secret}"), None, limit.min(ANSWER)))? else { continue };
         if state["Authenticated"].as_bool() == Some(true) {
-            let reply = post("/Users/AuthenticateWithQuickConnect", None, json!({ "Secret": secret }))?;
+            let Some(limit) = left() else { break };
+            let reply = post_within("/Users/AuthenticateWithQuickConnect", None, json!({ "Secret": secret }), limit.min(Duration::from_secs(5)));
+            let Some(reply) = or_not_yet(reply)? else { continue };
             let session = Session {
                 token: reply["AccessToken"].as_str().ok_or("no token in reply")?.to_string(),
                 user_id: reply["User"]["Id"].as_str().ok_or("no user in reply")?.to_string(),
@@ -258,7 +288,25 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 
 #[cfg(test)]
 mod sign_in_tests {
-    use super::{SignIn, sign_in, words};
+    use super::{SignIn, Value, sign_in, words};
+
+    /// An answer over the size limit, as ureq passes it to serde.
+    struct TooBig;
+
+    impl std::io::Read for TooBig {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("body exceeds limit"))
+        }
+    }
+
+    /// A connection that drops.
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::ConnectionReset.into())
+        }
+    }
 
     #[test]
     fn a_server_that_is_away_is_said_plainly() {
@@ -267,6 +315,13 @@ mod sign_in_tests {
         assert_eq!(words(ureq::Error::ConnectionFailed), "Jellyfin is not answering");
         assert_eq!(words(ureq::Error::StatusCode(503)), "Jellyfin is not answering");
         assert_ne!(words(ureq::Error::StatusCode(404)), "Jellyfin is not answering");
+        // Cut off while reading the answer, as against an answer that is not JSON.
+        let cut = serde_json::from_reader::<_, Value>(std::io::Read::chain(&b"{\"a\":"[..], FailingReader)).unwrap_err();
+        assert_eq!(words(ureq::Error::Json(cut)), "Jellyfin is not answering");
+        let bad = serde_json::from_str::<Value>("{oops").unwrap_err();
+        assert_ne!(words(ureq::Error::Json(bad)), "Jellyfin is not answering");
+        let big = serde_json::from_reader::<_, Value>(TooBig).unwrap_err();
+        assert_ne!(words(ureq::Error::Json(big)), "Jellyfin is not answering");
     }
 
     #[test]
