@@ -429,3 +429,26 @@ impl Home {
         }
     }
 }
+
+/// The controls window: a see-through layer above every other window, mpv
+/// included, that never takes the keyboard. It is as big as the screen in
+/// layout pixels, so it covers it at any resolution and scale: 3840x2160 for
+/// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
+/// box in the middle of a 4K screen at scale 1.)
+fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
+    WindowOptions {
+        titlebar: None,
+        focus: false,
+        app_id: Some("molcajete-player".into()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: screen })),
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "molcajete-player".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}

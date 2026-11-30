@@ -148,3 +148,24 @@ impl Home {
         }
     }
 }
+
+/// The keyboard overlay across a screen this big: the full width, and its
+/// 1080p height scaled by the same amount, so it keeps its shape.
+fn keyboard_size(screen: Size<Pixels>) -> Size<Pixels> {
+    let k = f32::from(screen.width) / 1920.;
+    size(screen.width, px(keyboard::HEIGHT * k))
+}
+
+#[cfg(test)]
+mod keyboard_size_tests {
+    use gpui::{px, size};
+
+    #[test]
+    fn fills_the_width_and_keeps_its_shape() {
+        let height = crate::keyboard::HEIGHT;
+        // 4K at scale 1: twice the 1080p size, so the keys are not half size.
+        assert_eq!(super::keyboard_size(size(px(3840.), px(2160.))), size(px(3840.), px(height * 2.)));
+        // 1080p, or 4K at scale 2: as laid out.
+        assert_eq!(super::keyboard_size(size(px(1920.), px(1080.))), size(px(1920.), px(height)));
+    }
+}
