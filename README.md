@@ -37,7 +37,9 @@ launches things. Everything under "Planned" is not written yet.
   into `~/.cache/molcajete/steam-logos`. A game with no logo, or one too dark
   to read on black, shows its name.
 - Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
-  opens the focused item.
+  opens the focused item. Up from the top row goes round to the bottom one,
+  and down from the bottom back to the top; a held controller direction stops at
+  the end.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
   which matters on an OLED TV.
 - Left alone on the home screen, the picture starts a very slow pan and zoom

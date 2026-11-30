@@ -125,6 +125,9 @@ pub struct Home {
     notice: Option<Notice>,
     notices_shown: usize,
     last_input: Instant,
+    /// The press being handled is a held direction repeating, not a fresh
+    /// press: the shelves wrap around only on a fresh one.
+    repeating: bool,
     /// Set when a newer version is installed; the home screen restarts into
     /// it once it is in front and idle.
     restart_pending: bool,
@@ -340,8 +343,9 @@ impl Home {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            while let Some(nav) = pads.next().await {
+            while let Some((nav, repeat)) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
+                    this.repeating = repeat;
                     // In the sleep timer's last minute, a press where it
                     // can be seen only keeps the machine up, the home
                     // button included.
@@ -453,6 +457,7 @@ impl Home {
             notice: None,
             notices_shown: 0,
             last_input: Instant::now(),
+            repeating: false,
             restart_pending: false,
             keyboard: None,
             home_active: window.is_window_active(),
@@ -1646,6 +1651,7 @@ impl Home {
     /// What it types is text, not commands: only the search page takes it.
     /// Escape exists only on a real keyboard; it puts the on-screen one away.
     fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.repeating = false;
         // Enter (Start on the keyboard) finishes a Settings text box.
         if self.keyboard.is_some() && self.settings_typing() && nav == Nav::Select {
             return self.settings_nav(nav, cx);
@@ -1709,8 +1715,10 @@ impl Home {
         match nav {
             Nav::Left => *item = item.saturating_sub(1),
             Nav::Right => *item = (*item + 1).min(count - 1),
-            Nav::Up => self.shelf = self.shelf.saturating_sub(1),
-            Nav::Down => self.shelf = (self.shelf + 1).min(self.shelves.len() - 1),
+            // Up from the top row goes round to the bottom one and down from
+            // the bottom back to the top, on a fresh press; a held direction
+            // stops at the end.
+            Nav::Up | Nav::Down => self.shelf = next_shelf(self.shelf, self.shelves.len(), nav == Nav::Up, !self.repeating),
             // A running item comes back to the front instead of starting again.
             Nav::Select => {
                 let item = self.focused().clone();
@@ -2262,6 +2270,20 @@ fn ask_number() -> u64 {
 }
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.
+/// The shelf a move up or down lands on, out of `count`, wrapping around the
+/// ends when `wrap` is set.
+fn next_shelf(shelf: usize, count: usize, up: bool, wrap: bool) -> usize {
+    let last = count.saturating_sub(1);
+    match (up, wrap) {
+        (true, _) if shelf > 0 => shelf - 1,
+        (true, true) => last,
+        (true, false) => 0,
+        (false, _) if shelf < last => shelf + 1,
+        (false, true) => 0,
+        (false, false) => last,
+    }
+}
+
 fn launch(command: &str) {
     // Window commands only reach the compositor this copy runs in, so a test
     // copy keeps them; anything else is only logged.
@@ -2280,6 +2302,18 @@ fn launch(command: &str) {
 
 #[cfg(test)]
 mod clock_tests {
+    #[test]
+    fn shelves_wrap_on_a_fresh_press_only() {
+        use super::next_shelf;
+        assert_eq!(next_shelf(0, 5, true, true), 4);
+        assert_eq!(next_shelf(0, 5, true, false), 0);
+        assert_eq!(next_shelf(4, 5, false, true), 0);
+        assert_eq!(next_shelf(4, 5, false, false), 4);
+        assert_eq!(next_shelf(2, 5, true, true), 1);
+        assert_eq!(next_shelf(2, 5, false, false), 3);
+        assert_eq!(next_shelf(0, 1, true, true), 0);
+    }
+
     #[test]
     fn follows_daylight_saving() {
         // US Pacific as a rule, so no zone files are needed. No other test
