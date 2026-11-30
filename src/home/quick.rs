@@ -451,7 +451,20 @@ impl Home {
                 let name = audio
                     .and_then(|audio| audio.outputs.iter().find(|output| output.default))
                     .map_or_else(|| "–".to_string(), |output| audio::friendly(&output.name));
-                ("Sound to", None, text(arrows(name)))
+                // A long name (a headset's own) is cut short between its
+                // arrows rather than pushed out of the panel.
+                let arrow = |mark: &'static str| focused.then(|| div().flex_none().child(mark));
+                let value = div()
+                    .flex()
+                    .items_center()
+                    .gap(u(14.))
+                    .min_w_0()
+                    .text_size(u(34.))
+                    .text_color(tone)
+                    .children(arrow("‹"))
+                    .child(div().min_w_0().truncate().child(name))
+                    .children(arrow("›"));
+                ("Sound to", None, value)
             }
             Row::Timer => {
                 let now = Instant::now();
@@ -490,12 +503,12 @@ impl Home {
                 div()
                     .flex()
                     .flex_col()
-                    .min_w_0()
+                    .flex_none()
                     .child(div().text_size(u(40.)).text_color(label_color).child(label))
                     .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).child(sub)))
                     .children(confirm),
             )
-            .child(div().flex_none().child(right))
+            .child(div().min_w_0().child(right))
     }
 }
 
