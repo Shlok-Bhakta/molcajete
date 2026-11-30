@@ -784,36 +784,6 @@ fn display_size(cx: &gpui::App) -> Size<Pixels> {
         .unwrap_or(size(px(1920.), px(1080.)))
 }
 
-/// The controls window: a see-through layer above every other window, mpv
-/// included, that never takes the keyboard. It is as big as the screen in
-/// layout pixels, so it covers it at any resolution and scale: 3840x2160 for
-/// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
-/// box in the middle of a 4K screen at scale 1.)
-fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        app_id: Some("molcajete-player".into()),
-        window_background: WindowBackgroundAppearance::Transparent,
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: screen })),
-        kind: WindowKind::LayerShell(LayerShellOptions {
-            namespace: "molcajete-player".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            keyboard_interactivity: KeyboardInteractivity::None,
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
-/// The keyboard overlay across a screen this big: the full width, and its
-/// 1080p height scaled by the same amount, so it keeps its shape.
-fn keyboard_size(screen: Size<Pixels>) -> Size<Pixels> {
-    let k = f32::from(screen.width) / 1920.;
-    size(screen.width, px(keyboard::HEIGHT * k))
-}
-
 /// Numbers each read of the short lists in the order they start.
 fn ask_number() -> u64 {
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -912,16 +882,3 @@ mod clock_tests {
     }
 }
 
-#[cfg(test)]
-mod keyboard_size_tests {
-    use gpui::{px, size};
-
-    #[test]
-    fn fills_the_width_and_keeps_its_shape() {
-        let height = crate::keyboard::HEIGHT;
-        // 4K at scale 1: twice the 1080p size, so the keys are not half size.
-        assert_eq!(super::keyboard_size(size(px(3840.), px(2160.))), size(px(3840.), px(height * 2.)));
-        // 1080p, or 4K at scale 2: as laid out.
-        assert_eq!(super::keyboard_size(size(px(1920.), px(1080.))), size(px(1920.), px(height)));
-    }
-}
