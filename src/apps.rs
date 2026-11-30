@@ -185,11 +185,12 @@ pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) ->
     let name = get("Name").filter(|name| !name.is_empty())?.to_string();
     let icon = get("Icon").filter(|icon| !icon.is_empty()).map(String::from);
     let about = get("Comment").or(get("GenericName")).unwrap_or("").to_string();
+    let command = command(exec, &name, icon.as_deref());
     Some(App {
         id: id.to_string(),
         name,
         about,
-        command: command(exec, &name, icon.as_deref()),
+        command,
         icon,
         app_id: get("StartupWMClass").filter(|class| !class.is_empty()).unwrap_or(id).to_string(),
         categories,
