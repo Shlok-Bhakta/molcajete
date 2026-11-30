@@ -137,7 +137,10 @@ pub struct Search {
 /// back as it was when that search is opened again. The results are `None`
 /// when no answer had come yet, and Jellyfin is asked again. Games and apps
 /// are matched again instead, against what is installed now.
-static LAST: Mutex<BTreeMap<String, (String, Option<Vec<Item>>)>> = Mutex::new(BTreeMap::new());
+static LAST: Mutex<BTreeMap<String, LastSearch>> = Mutex::new(BTreeMap::new());
+
+/// A scope's last search: what was typed and what it found.
+type LastSearch = (String, Option<Vec<Item>>);
 
 /// How many search pages have been opened, for their question numbers.
 static PAGES: AtomicU64 = AtomicU64::new(0);
@@ -726,7 +729,7 @@ impl Home {
 
         // The field: a thin ring around true black, never a filled box.
         let field_focus = focus_of(None);
-        let caret_on = search.focus.is_none() && self.started.elapsed().as_millis() / 530 % 2 == 0;
+        let caret_on = search.focus.is_none() && (self.started.elapsed().as_millis() / 530).is_multiple_of(2);
         let status = match &search.looking {
             Looking::Idle => String::new(),
             Looking::Waiting => "Looking…".into(),

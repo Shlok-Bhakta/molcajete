@@ -528,7 +528,7 @@ impl Home {
                     // The session starts the new version straight away.
                     Ok(true) => {
                         windows::quitting();
-                        let _ = cx.update(|cx| cx.quit());
+                        cx.update(|cx| cx.quit());
                         break;
                     }
                     Ok(false) => {}
