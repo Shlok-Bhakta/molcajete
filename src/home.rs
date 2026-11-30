@@ -342,7 +342,7 @@ impl Home {
             AtStart::StepBack => {
                 if let Some(other) = other {
                     window.minimize_window();
-                    launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+                    windows::bring_forward(windows::Match::titled(&other.app_id, &other.title));
                 }
             }
             AtStart::Stay => {}
@@ -681,7 +681,7 @@ impl Home {
         // was only just opening): the home screen takes it back.
         let video_back = self.screen.player_in_front() && self.leaving_video();
         if video_back || (away && (self.stay_home.is_some() || (self.leave_steam.is_some() && big_picture))) {
-            launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+            windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
         }
     }
 

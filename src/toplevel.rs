@@ -1,7 +1,8 @@
 //! The compositor's windows, straight through the wlr foreign-toplevel
 //! protocol on a Wayland connection of its own: following the list as it
-//! changes (`follow`), and taking a window out of full screen, which `wlrctl`
-//! cannot do. Like `wlrctl`, it only reaches the compositor this copy runs in.
+//! changes (`follow`), bringing a window to the front (`activate`), and
+//! taking a window out of full screen, which `wlrctl` cannot do. Like
+//! `wlrctl`, it only reaches the compositor this copy runs in.
 
 use std::{
     os::fd::AsRawFd,
@@ -11,17 +12,22 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::wl_registry,
+    protocol::{wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-/// The windows the compositor listed, with their app ids once known.
+/// The windows the compositor listed, with their app ids and titles once
+/// known.
 #[derive(Default)]
 struct Toplevels {
-    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>)>,
+    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>, Option<String>)>,
+}
+
+impl Dispatch<WlSeat, ()> for Toplevels {
+    fn event(_: &mut Self, _: &WlSeat, _: <WlSeat as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Toplevels {
@@ -38,7 +44,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Toplevels {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
-            state.found.push((toplevel, None));
+            state.found.push((toplevel, None, None));
         }
     }
 
@@ -56,10 +62,17 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } = event
-            && let Some(found) = state.found.iter_mut().find(|(known, _)| known.id() == handle.id())
-        {
-            found.1 = Some(app_id);
+        // A window that closed while the list was read is no match.
+        if let zwlr_foreign_toplevel_handle_v1::Event::Closed = event {
+            state.found.retain(|(known, ..)| known.id() != handle.id());
+            handle.destroy();
+            return;
+        }
+        let Some(found) = state.found.iter_mut().find(|(known, ..)| known.id() == handle.id()) else { return };
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => found.1 = Some(app_id),
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => found.2 = Some(title),
+            _ => {}
         }
     }
 }
@@ -87,7 +100,7 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     for _ in 0..2 {
         queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     }
-    for (window, _) in state.found.iter().filter(|(_, id)| id.as_deref() == Some(app_id)) {
+    for (window, ..) in state.found.iter().filter(|(_, id, _)| id.as_deref() == Some(app_id)) {
         if fullscreen {
             window.set_fullscreen(None);
         } else {
@@ -98,6 +111,101 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     manager.stop();
     queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Brings the first window of `app_id` (with `title`, when given) to the
+/// front, the request `wlrctl toplevel focus` makes. Waits for the
+/// compositor, so not on the interface thread, but never longer than
+/// `limit`: a compositor that stops answering has its connection shut.
+/// `Ok(false)` when no window matches or `go` says no just before the
+/// request; an error when the compositor does not list windows, did not
+/// answer in time, or cannot be reached by name.
+pub fn activate(app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+    // A connection handed down by the parent belongs to it; a fresh one by
+    // name could reach another compositor.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return Err("the Wayland connection was handed down".to_string());
+    }
+    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let socket = match std::path::Path::new(&display) {
+        path if path.is_absolute() => path.to_path_buf(),
+        name => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime folder")?).join(name),
+    };
+    activate_via(&socket, app_id, title, limit, go)
+}
+
+fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+    let stream = connect_now(socket)?;
+    // Kept to shut the connection from here if the compositor hangs: the
+    // waiting thread then wakes, fails and drops it.
+    let shut = stream.try_clone().map_err(|error| error.to_string())?;
+    let (app_id, title) = (app_id.to_string(), title.map(str::to_string));
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(activate_on(stream, &app_id, title.as_deref(), go));
+    });
+    receive.recv_timeout(limit).unwrap_or_else(|_| {
+        let _ = shut.shutdown(std::net::Shutdown::Both);
+        Err("the compositor did not answer".to_string())
+    })
+}
+
+/// Connects without waiting: a compositor too busy to take the connection
+/// (its queue full) is an error at once, not a wait with no end.
+fn connect_now(socket: &std::path::Path) -> Result<std::os::unix::net::UnixStream, String> {
+    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+    let path = socket.as_os_str().as_bytes();
+    // SAFETY: plain socket calls on a descriptor owned here; the address is
+    // zeroed and filled within its bounds.
+    unsafe {
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        if path.len() >= address.sun_path.len() {
+            return Err("socket path too long".to_string());
+        }
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in address.sun_path.iter_mut().zip(path) {
+            *to = *from as libc::c_char;
+        }
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // Owned from here, so every return below closes it.
+        let stream = std::os::unix::net::UnixStream::from_raw_fd(fd);
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        if libc::connect(fd, (&address as *const libc::sockaddr_un).cast(), size) != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        stream.set_nonblocking(false).map_err(|error| error.to_string())?;
+        Ok(stream)
+    }
+}
+
+fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Option<&str>, go: fn() -> bool) -> Result<bool, String> {
+    let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
+    let handle = queue.handle();
+    let manager: ZwlrForeignToplevelManagerV1 =
+        globals.bind(&handle, 1..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
+    let seat: WlSeat = globals.bind(&handle, 1..=1, ()).map_err(|_| "no seat".to_string())?;
+    let mut state = Toplevels::default();
+    // Once for the windows, once more for their names.
+    for _ in 0..2 {
+        queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
+    }
+    let found = state
+        .found
+        .iter()
+        .find(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)));
+    // Asked again just before the request, which may come seconds after the
+    // caller decided.
+    let activated = found.is_some() && go();
+    if let (Some((window, ..)), true) = (found, activated) {
+        window.activate(&seat);
+    }
+    manager.stop();
+    queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
+    Ok(activated)
 }
 
 /// One window as the compositor describes it.
@@ -242,5 +350,49 @@ pub fn follow(tick: Duration, mut each: impl FnMut(&[Toplevel], bool) -> bool) -
                 Err(error) => return Err(error.to_string()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod activate_tests {
+    use super::*;
+
+    #[test]
+    fn a_compositor_that_never_answers_is_given_up_on_in_time() {
+        let dir = std::env::temp_dir().join(format!("molcajete-activate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("wayland-hung");
+        let _ = std::fs::remove_file(&socket);
+        // Accepts and then says nothing, as a compositor that hangs would.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let held = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        let started = Instant::now();
+        let answer = activate_via(&socket, "mpv", None, Duration::from_millis(300), || true);
+        assert!(answer.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_compositor_too_busy_to_take_the_connection_is_an_error_at_once() {
+        let dir = std::env::temp_dir().join(format!("molcajete-busy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("wayland-busy");
+        let _ = std::fs::remove_file(&socket);
+        // Never accepts: its queue fills, as a hung compositor's would.
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let started = Instant::now();
+        let mut held = Vec::new();
+        let refused = (0..10_000).find_map(|_| match connect_now(&socket) {
+            Ok(stream) => {
+                held.push(stream);
+                None
+            }
+            Err(error) => Some(error),
+        });
+        assert!(refused.is_some(), "the queue never filled");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

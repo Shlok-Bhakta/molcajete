@@ -83,6 +83,29 @@ pub const BROWSER_APP_ID: &str = "google-chrome";
 /// browser): it is then left out of full screen, filling the screen instead.
 pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 
+/// Brings the window `target` finds to the front, on a thread of its own:
+/// straight through the compositor's window list (toplevel.rs), or with
+/// `wlrctl` where that cannot be used, so neither is needed for both.
+pub fn bring_forward(target: Match) {
+    std::thread::spawn(move || focus_now(&target, || true));
+}
+
+/// `bring_forward` on this thread, if `go` still says yes when the request
+/// is about to go: back within twice `WLRCTL_TIME` at most.
+fn focus_now(target: &Match, go: fn() -> bool) {
+    if let Err(error) = crate::toplevel::activate(&target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
+        && go()
+    {
+        eprintln!("molcajete: bringing {} forward with wlrctl: {error}", target.app_id);
+        let _ = crate::tools::sh_within(&target.wlrctl("focus"), WLRCTL_TIME);
+    }
+}
+
+/// Whether the TV is still nobody's: no game or app on its way, no video.
+fn nothing_coming() -> bool {
+    !handoff_pending() && !crate::jellyfin::player_wanted()
+}
+
 /// How a shelf item finds its window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
@@ -259,8 +282,10 @@ impl Watcher {
             self.bare = 0;
         } else if tick {
             self.bare += 1;
-            if self.bare == 2 {
-                let _ = crate::tools::sh_within(&Match::app(HOME_APP_ID).wlrctl("focus"), WLRCTL_TIME);
+            // On this thread, and only if nothing started meanwhile, so a
+            // game or video on its way is never covered.
+            if self.bare == 2 && nothing_coming() {
+                focus_now(&Match::app(HOME_APP_ID), nothing_coming);
             }
         }
     }
