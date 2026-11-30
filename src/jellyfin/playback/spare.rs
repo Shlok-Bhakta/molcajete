@@ -1,0 +1,168 @@
+//! The spare mpv, waiting with no window while the home screen is up, so
+//! a video starts without first starting a player.
+
+use super::*;
+
+/// A spare mpv, kept open while the home screen waits so a video chosen
+/// there skips starting a process (100 to 700 ms, more under load). It is
+/// idle with no window and no sound until a video is handed to it: mpv
+/// opens both, and the GPU, only for a file. At most one, and only while
+/// no video wants the player (it holds the player slot like any mpv).
+pub(super) enum Spare {
+    None,
+    /// On its way: a video chosen now waits for it rather than start a
+    /// second mpv that would wait for its slot.
+    Starting,
+    /// Open; the video handed to it goes down `hand`.
+    Ready { mpv: std::sync::Arc<Mpv>, hand: mpsc::Sender<(Video, String, String)> },
+}
+
+pub(super) static SPARE: (Mutex<Spare>, std::sync::Condvar) = (Mutex::new(Spare::None), std::sync::Condvar::new());
+/// Set once the home screen has a Jellyfin session: only then is a spare kept.
+pub(super) static SPARE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Numbers the spares' sockets.
+pub(super) static SPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Keeps a spare mpv open from now on, for the videos chosen on the home
+/// screen. Not in a test copy, which plays nothing.
+pub fn keep_spare_player() {
+    if crate::dry_launch() || SPARE_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    start_spare();
+}
+
+/// Starts a spare, unless one is open or on its way, or a video wants the
+/// player. Its thread then follows it until it exits, which a spare must
+/// (see `spawn_mpv`).
+pub(super) fn start_spare() {
+    if !SPARE_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    {
+        let mut spare = SPARE.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !matches!(*spare, Spare::None) || player_wanted() {
+            return;
+        }
+        *spare = Spare::Starting;
+    }
+    std::thread::spawn(run_spare);
+}
+
+pub(super) fn set_spare(to: Spare) {
+    let (spare, changed) = &SPARE;
+    *spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = to;
+    changed.notify_all();
+}
+
+/// Forgets `mpv` as the spare, if it is it, so nothing is handed to it.
+pub(super) fn drop_spare(mpv: &std::sync::Arc<Mpv>) {
+    let (spare, changed) = &SPARE;
+    let mut spare = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if matches!(&*spare, Spare::Ready { mpv: open, .. } if std::sync::Arc::ptr_eq(open, mpv)) {
+        *spare = Spare::None;
+        changed.notify_all();
+    }
+}
+
+/// The spare's thread: opens it, if the player slot is free (an mpv still
+/// closing frees it later, and its reaper starts a spare then), waits for
+/// a video, and plays it like any other.
+pub(super) fn run_spare() {
+    if !take_free_slot() {
+        return set_spare(Spare::None);
+    }
+    let socket = player_socket(&format!("spare-{}", SPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_file(&socket);
+    let child = match spawn_mpv(&socket, true) {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("molcajete: could not start a spare mpv: {error}");
+            free_player_slot();
+            return set_spare(Spare::None);
+        }
+    };
+    let mpv = Mpv::new(child.id());
+    let (gone, on_exit) = reap(child, &mpv, &socket);
+    let stream = connect(&mpv, &socket, &gone);
+    // Offered only once it answers: a video chosen meanwhile waits for it,
+    // and one chosen if it never does starts an mpv of its own.
+    let first = if stream.is_some() {
+        let (hand, handed) = mpsc::channel();
+        // Not if it has already exited: its reaper, which says so first,
+        // has looked for it as the spare and found nothing to drop.
+        let (spare, changed) = &SPARE;
+        let mut held = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *held = if gone.load(std::sync::atomic::Ordering::Relaxed) { Spare::None } else { Spare::Ready { mpv: mpv.clone(), hand } };
+        changed.notify_all();
+        drop(held);
+        // Waits here until a video is handed over, or the spare is dropped
+        // (it died).
+        handed.recv().ok()
+    } else {
+        set_spare(Spare::None);
+        None
+    };
+    let used = first.is_some();
+    if used && stream.is_some() {
+        // From now on it keeps its window between videos, as when the
+        // next episode is on its way.
+        mpv.send(&json!(["set_property", "force-window", "yes"]));
+    }
+    run(&mpv, stream, first, &gone, on_exit);
+    // A spare that was used, even if stopped before its video loaded, gets
+    // a successor (the reaper only sees videos that loaded).
+    if used {
+        start_spare();
+    }
+}
+
+/// Hands `video` to the spare mpv, waiting for one on its way. Gives it
+/// back when there is no spare, to start an mpv for it.
+pub(super) fn hand_to_spare(video: Video, source: String, options: String) -> Option<(Video, String, String)> {
+    let (spare, changed) = &SPARE;
+    let playback = video.playback;
+    let (mpv, hand) = {
+        let held = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut held, _) = changed
+            // A spare on its way settles once it answers or its socket wait
+            // runs out, as a new mpv's would.
+            .wait_timeout_while(held, SOCKET_WAIT, |spare| matches!(spare, Spare::Starting))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Spare::Ready { mpv, .. } = &*held else { return Some((video, source, options)) };
+        // Claimed while the spare is held, so a newer video never finds it
+        // missing for a moment.
+        let ours = CURRENT_PLAYER.lock().is_ok_and(|mut current| match current.as_mut() {
+            Some((owner, slot)) if *owner == playback && slot.is_none() => {
+                *slot = Some(mpv.clone());
+                true
+            }
+            _ => false,
+        });
+        if !ours {
+            // Stopped, or another video chosen, meanwhile: the spare stays one.
+            drop(held);
+            video.give_up();
+            return None;
+        }
+        match std::mem::replace(&mut *held, Spare::None) {
+            Spare::Ready { mpv, hand } => (mpv, hand),
+            _ => unreachable!("checked above"),
+        }
+    };
+    crate::timing::note(|| format!("play {playback}: handed to the spare mpv"));
+    match hand.send((video, source, options)) {
+        Ok(()) => None,
+        // Its thread has finished (the spare died): start a new one.
+        Err(mpsc::SendError((video, source, options))) => {
+            if let Ok(mut current) = CURRENT_PLAYER.lock()
+                && let Some((owner, slot)) = current.as_mut()
+                && *owner == playback
+                && slot.as_ref().is_some_and(|open| std::sync::Arc::ptr_eq(open, &mpv))
+            {
+                *slot = None;
+            }
+            Some((video, source, options))
+        }
+    }
+}
