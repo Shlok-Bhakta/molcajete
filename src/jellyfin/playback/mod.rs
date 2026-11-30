@@ -557,10 +557,14 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         if spare { "--force-window=no" } else { "--force-window=immediate" },
         "--profile=high-quality",
         "--hwdec=auto-safe",
-        // A queue of its own for compute makes the NVIDIA driver take
-        // about 150 ms longer (400 ms under load) to open the GPU, and
-        // playback here gains nothing from it.
-        "--vulkan-async-compute=no",
+        // OpenGL, not Vulkan: a spare mpv opens the GPU only when it is
+        // handed a video, and creating a Vulkan device takes the NVIDIA
+        // driver about 400 ms; an EGL context about 80. On guac's TV a video
+        // played 351-362 ms after A instead of 656-800, decoded by NVDEC
+        // either way. guac's labwc composites in 8 bits and has no colour
+        // management, so Vulkan's 10-bit surface and HDR paths gave nothing
+        // on screen there.
+        "--gpu-api=opengl",
         // molcajete draws its own controls over the picture.
         "--osd-level=0",
         "--osd-on-seek=no",
@@ -1020,7 +1024,7 @@ mod tests {
         for args in [&spare, &fresh] {
             // Idle between videos, so the next episode goes into the same window.
             assert!(args.contains(&"--idle=yes".into()));
-            assert!(args.contains(&"--vulkan-async-compute=no".into()));
+            assert!(args.contains(&"--gpu-api=opengl".into()));
             assert_eq!(args.last().unwrap(), "--input-ipc-server=/run/test/molcajete-mpv-spare-0.sock");
         }
     }
