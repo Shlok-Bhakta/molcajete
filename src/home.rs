@@ -93,6 +93,9 @@ const STAY_HOME: Duration = Duration::from_secs(2);
 const LEAVE_STEAM: Duration = Duration::from_secs(10);
 /// Long enough for the home screen's window to come up after a restart.
 const STAY_HOME_AT_START: Duration = Duration::from_secs(5);
+/// How long an app just started is shown as opening (and a second A on it
+/// ignored) while its window is on its way. Steam can take this long.
+const OPENING_WAIT: Duration = Duration::from_secs(30);
 /// After B stops a video the home screen is in front at once, and counts as
 /// in front this long even while the window watcher still sees mpv, which
 /// is being ended behind it.
@@ -137,6 +140,10 @@ pub struct Home {
     notice: Option<Notice>,
     notices_shown: usize,
     last_input: Instant,
+    /// Apps just started and not yet seen, by the window they will open and
+    /// the command that starts them, and when: their tiles say "Opening"
+    /// until that window appears (or `OPENING_WAIT` passes).
+    opening: Vec<(windows::Match, String, Instant)>,
     /// The press being handled is a held direction repeating, not a fresh
     /// press: the shelves wrap around only on a fresh one.
     repeating: bool,
@@ -320,6 +327,7 @@ impl Home {
                     }
                     let player_was_in_front = this.screen.player_in_front();
                     this.screen = snapshot;
+                    this.settle_opening();
                     crate::dial::RUNNING.store(this.screen.youtube_open(), Ordering::Relaxed);
                     let player_in_front = this.screen.player_in_front();
                     // Only a change in what the watcher sees moves the
@@ -537,6 +545,7 @@ impl Home {
             notice: None,
             notices_shown: 0,
             last_input: Instant::now(),
+            opening: Vec::new(),
             repeating: false,
             full_screen: None,
             restart_pending: false,
@@ -1490,6 +1499,11 @@ impl Home {
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        self.show_notice(title, detail, color);
+    }
+
+    /// A notice without its sound, for news the press already made one for.
+    fn show_notice(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         // A notice that is still on screen changes in place instead of
         // sliding in again; one on its way out comes back from where it is.
         let now = Instant::now();
@@ -1825,7 +1839,15 @@ impl Home {
                 self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
                 launch(&find.focus(&self.screen.windows))
             }
+            // Already on its way: a second press would start it twice.
+            _ if self.opening_now(item) => {}
             _ if !item.command.is_empty() => {
+                // Only an app with a window to wait for (not, say, Steam's
+                // downloads page) is shown as opening.
+                if let Some(find) = &item.window {
+                    self.opening.retain(|(_, _, at)| at.elapsed() < OPENING_WAIT);
+                    self.opening.push((find.clone(), item.command.clone(), Instant::now()));
+                }
                 self.hand_over(item.window.as_ref());
                 self.game_from_home =
                     item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
@@ -1833,6 +1855,31 @@ impl Home {
             }
             _ => {}
         }
+    }
+
+    /// Whether `item`'s app was started a moment ago and its window has not
+    /// appeared yet.
+    pub(super) fn opening_now(&self, item: &Item) -> bool {
+        item.window.as_ref().is_some_and(|find| {
+            self.opening
+                .iter()
+                .any(|(opening, command, at)| opening == find && *command == item.command && at.elapsed() < OPENING_WAIT)
+        })
+    }
+
+    /// Gives up on `item`'s app opening (it may never open), so A can start
+    /// it again. Whether it was opening.
+    pub(super) fn give_up_opening(&mut self, item: &Item) -> bool {
+        let opening = self.opening_now(item);
+        self.opening.retain(|(find, command, _)| Some(find) != item.window.as_ref() || *command != item.command);
+        opening
+    }
+
+    /// Forgets the apps whose window has appeared, or that took too long.
+    fn settle_opening(&mut self) {
+        let windows = &self.screen.windows;
+        self.opening
+            .retain(|(find, _, at)| at.elapsed() < OPENING_WAIT && !windows.iter().any(|window| find.finds(window)));
     }
 
     /// Whether the item's app or game has a window open.
@@ -1955,6 +2002,12 @@ impl Home {
                 }
             }
             Nav::Secondary => {
+                // X on a tile still opening gives up on it (it may never
+                // open), so A can try again.
+                let focused = self.focused().clone();
+                if self.give_up_opening(&focused) {
+                    sound::play(Sound::Back);
+                }
                 if let Some(find) = &self.focused().window
                     && self.running(self.focused())
                 {
@@ -2180,6 +2233,7 @@ impl Render for Home {
 
         let focused = self.focused();
         let focused_running = self.running(focused);
+        let focused_opening = !focused_running && self.opening_now(focused);
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
 
@@ -2287,7 +2341,9 @@ impl Render for Home {
                                     .top(u((1. - moved) * 16.))
                                     .opacity(if self.previous.is_some() { 0.25 + 0.75 * moved } else { 1. })
                                     .child(title)
-                                    .child(if focused_running {
+                                    .child(if focused_opening {
+                                        div().text_size(u(32.)).text_color(rgb(LAVENDER)).child("Opening…")
+                                    } else if focused_running {
                                         icons::line(
                                             ["Running  · ".into(), Button::A.into(), "to go back  · ".into(), Button::X.into(), "to close".into()],
                                             u(32.),

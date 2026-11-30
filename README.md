@@ -39,7 +39,8 @@ launches things. Everything under "Planned" is not written yet.
 - Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
   opens the focused item. Up from the top row goes round to the bottom one,
   and down from the bottom back to the top; a held controller direction stops at
-  the end.
+  the end. While an app or game is starting, its line says
+  "Opening…" until its window appears, and A again does not start it twice.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
   which matters on an OLED TV.
 - Left alone on the home screen, the picture starts a very slow pan and zoom

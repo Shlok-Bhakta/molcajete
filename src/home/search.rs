@@ -505,6 +505,14 @@ impl Home {
                     search.move_to(to);
                 }
             }
+            // X on a result still opening gives up on it, so A can retry.
+            (Some(index), Nav::Secondary) => {
+                if let Some(item) = search.results.get(index).cloned()
+                    && self.give_up_opening(&item)
+                {
+                    sound::play(Sound::Back);
+                }
+            }
             (Some(index), Nav::Select) => {
                 let Some(item) = search.results.get(index).cloned() else { return };
                 sound::play(Sound::Select);
@@ -512,9 +520,15 @@ impl Home {
                     Some(media) => self.open_details(media, cx),
                     // A game or an app starts, and the page goes: coming
                     // back finds the home screen, with the search kept.
+                    // Already on its way (a second press): nothing to do.
+                    None if self.opening_now(&item) => {}
+                    // The page goes, so a notice says it is on its way.
                     None => {
                         self.close_search(cx);
                         self.open_item(&item);
+                        if self.opening_now(&item) {
+                            self.show_notice(format!("Opening {}", item.title), "One moment", LAVENDER);
+                        }
                     }
                 }
             }
