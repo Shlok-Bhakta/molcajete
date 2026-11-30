@@ -30,6 +30,8 @@ use crate::{
 const CONFIRM_TIME: Duration = Duration::from_secs(4);
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
+/// How often the sound is read again while the panel is up.
+const AUDIO_EVERY: Duration = Duration::from_secs(3);
 /// One press of left or right on the volume.
 const VOLUME_STEP: f32 = 0.05;
 pub(super) const WIDTH: f32 = 680.;
@@ -129,6 +131,7 @@ impl Home {
             let (wanted, alive) = (volume_wanted.clone(), alive.clone());
             std::thread::spawn(move || volume_loop(wanted, alive));
         }
+        self.read_quick_audio(alive.clone());
         self.quick = Some(Quick {
             row,
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
@@ -140,7 +143,6 @@ impl Home {
             volume_wanted,
             alive,
         });
-        self.read_quick_audio();
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
     }
@@ -159,15 +161,23 @@ impl Home {
         self.open_quick(Row::named(what).unwrap_or(Row::Volume), cx);
     }
 
-    fn read_quick_audio(&self) {
+    /// Reads the sound now, then every few seconds until the panel closes:
+    /// a headset that connects while it is up gets its row, and a volume
+    /// changed elsewhere shows.
+    fn read_quick_audio(&self, alive: Arc<AtomicBool>) {
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let _ = events.unbounded_send(Event::QuickAudio(audio::read()));
+            while alive.load(Ordering::Relaxed) {
+                if events.unbounded_send(Event::QuickAudio(alive.clone(), audio::read())).is_err() {
+                    return;
+                }
+                std::thread::sleep(AUDIO_EVERY);
+            }
         });
     }
 
-    pub(super) fn on_quick_audio(&mut self, audio: Result<audio::Audio, String>) {
-        let Some(quick) = self.quick.as_mut() else { return };
+    pub(super) fn on_quick_audio(&mut self, panel: &Arc<AtomicBool>, audio: Result<audio::Audio, String>) {
+        let Some(quick) = self.quick.as_mut().filter(|quick| Arc::ptr_eq(&quick.alive, panel) && quick.is_up()) else { return };
         let mut audio = match audio {
             Ok(audio) => audio,
             Err(error) => {
@@ -249,11 +259,11 @@ impl Home {
                             let id = switch_output(&mut audio.outputs, step);
                             // The new output's own volume comes back with the read.
                             quick.volume_changed = None;
-                            let events = self.events.clone();
+                            let (events, panel) = (self.events.clone(), quick.alive.clone());
                             std::thread::spawn(move || {
                                 let _ = audio::set_default(id);
                                 // The volume is the new output's own.
-                                let _ = events.unbounded_send(Event::QuickAudio(audio::read()));
+                                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read()));
                             });
                             sound::play(Sound::Select);
                         }
