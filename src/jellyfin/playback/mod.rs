@@ -6,11 +6,13 @@ use super::*;
 
 mod reader;
 mod reports;
+mod slot;
 mod spare;
 
 pub use reader::Track;
 use reader::*;
 use reports::*;
+use slot::*;
 pub use spare::*;
 
 /// The mpv window's app id, so the home screen can tell when it is in front.
@@ -23,30 +25,10 @@ pub const PLAYER_APP_ID: &str = "mpv";
 pub(super) static CURRENT_PLAYER: std::sync::Mutex<Option<(u64, Option<std::sync::Arc<Mpv>>)>> = std::sync::Mutex::new(None);
 pub(super) static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The player slot: busy from the moment an mpv is about to be spawned until
-/// it has been reaped, with its process once there is one. A new player waits
-/// for it to be free, so two mpv processes never overlap (they would fight
-/// over the screen and the sound). Reaping does not wait on Jellyfin.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Slot {
-    busy: bool,
-    pid: Option<u32>,
-}
-
-pub(super) static PLAYER_BUSY: (std::sync::Mutex<Slot>, std::sync::Condvar) =
-    (std::sync::Mutex::new(Slot { busy: false, pid: None }), std::sync::Condvar::new());
-
 /// How long an old player gets to quit when asked before it is killed.
 pub(super) const QUIT_GRACE: Duration = Duration::from_millis(500);
 /// How often a player being ended is looked for in `/proc`.
 pub(super) const EXIT_POLL: Duration = Duration::from_millis(50);
-/// How long a new video waits for the old player to be gone. It is killed
-/// after `QUIT_GRACE` and reaped at once, so this is only reached when it is
-/// stuck (in the kernel, under heavy disk load): it is killed once more and
-/// given `SLOT_LAST_WAIT`, then the new video gives up rather than wait for
-/// ever with nothing on screen.
-pub(super) const SLOT_WAIT: Duration = Duration::from_secs(3);
-pub(super) const SLOT_LAST_WAIT: Duration = Duration::from_secs(1);
 /// How long a new mpv gets to open its control socket. Under heavy disk load
 /// it can take several seconds. The video is loaded through the socket, so
 /// an mpv that never opens one is given up on.
@@ -57,62 +39,6 @@ pub(super) const WRITE_WAIT: Duration = Duration::from_millis(500);
 /// next episode sent) before it closes by itself. The home screen normally
 /// closes it at once; this is only for when nobody does.
 pub(super) const IDLE_QUIT: Duration = Duration::from_secs(5);
-
-/// Waits for the player slot and takes it. False when it stayed busy (the old
-/// player would not die), or the video stopped being `wanted` meanwhile: the
-/// caller must not start mpv then.
-pub(super) fn take_player_slot(wanted: impl Fn() -> bool) -> bool {
-    take_slot_within(SLOT_WAIT, SLOT_LAST_WAIT, wanted)
-}
-
-pub(super) fn take_slot_within(first: Duration, last: Duration, wanted: impl Fn() -> bool) -> bool {
-    let (slot, changed) = &PLAYER_BUSY;
-    let wait = |slot: std::sync::MutexGuard<'static, Slot>, length: Duration| {
-        let (slot, _) = changed
-            .wait_timeout_while(slot, length, |slot| slot.busy)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot
-    };
-    let mut held = wait(slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), first);
-    if held.busy {
-        // What holds it may be a newer video's player: only a video still
-        // wanted kills a stuck one.
-        if !wanted() {
-            return false;
-        }
-        if let Some(pid) = held.pid {
-            kill_mpv(pid);
-        }
-        held = wait(held, last);
-    }
-    if held.busy {
-        return false;
-    }
-    *held = Slot { busy: true, pid: None };
-    true
-}
-
-/// Notes the mpv now holding the slot, so a stuck one can be found.
-pub(super) fn slot_holder(pid: u32) {
-    PLAYER_BUSY.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pid = Some(pid);
-}
-
-/// Takes the player slot if it is free now, without waiting or killing:
-/// for a spare, which must never get in a video's way.
-pub(super) fn take_free_slot() -> bool {
-    let mut slot = PLAYER_BUSY.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if slot.busy {
-        return false;
-    }
-    *slot = Slot { busy: true, pid: None };
-    true
-}
-
-pub(super) fn free_player_slot() {
-    let (slot, changed) = &PLAYER_BUSY;
-    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Slot::default();
-    changed.notify_all();
-}
 
 /// mpv's exit code when it quits because it was asked to, so a stopped
 /// player can be told apart from one that reached the end of its file (0).
