@@ -662,18 +662,27 @@ pub fn tile_picture(path: &Path) -> Option<PathBuf> {
     tile_picture_in(&PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles"), path)
 }
 
+/// Removes the 16:9 copy `tile_picture` made of `path`, if it made one.
+pub fn forget_tile_picture(path: &Path) {
+    if let Some(home) = std::env::var_os("HOME") {
+        let name = path.to_string_lossy().replace('/', "_");
+        let _ = fs::remove_file(PathBuf::from(home).join(".cache/molcajete/tiles").join(format!("{name}.jpg")));
+    }
+}
+
 /// `tile_picture`, keeping the cut copies in `dir`.
 fn tile_picture_in(dir: &Path, path: &Path) -> Option<PathBuf> {
     use std::{
-        collections::HashSet,
+        collections::HashMap,
         sync::{Mutex, OnceLock},
         time::SystemTime,
     };
     // Pictures already 16:9 are used as they are, so there is no copy to
     // find next time. They are remembered instead (by when they were
     // written, in case one is replaced), since this is asked for every tile
-    // of every list each time it is shown.
-    static WIDE: OnceLock<Mutex<HashSet<(PathBuf, SystemTime)>>> = OnceLock::new();
+    // of every list each time it is shown. One entry per picture: a newer
+    // time (written again, or marked used) replaces the older.
+    static WIDE: OnceLock<Mutex<HashMap<PathBuf, SystemTime>>> = OnceLock::new();
     let wide = || WIDE.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let name = path.to_string_lossy().replace('/', "_");
@@ -682,7 +691,7 @@ fn tile_picture_in(dir: &Path, path: &Path) -> Option<PathBuf> {
         return Some(out);
     }
     let seen = fs::metadata(path).and_then(|meta| meta.modified()).ok().map(|modified| (path.to_path_buf(), modified));
-    if seen.as_ref().is_some_and(|seen| wide().contains(seen)) {
+    if seen.as_ref().is_some_and(|(path, modified)| wide().get(path) == Some(modified)) {
         return Some(path.to_path_buf());
     }
     // Pictures are all saved as .jpg, whatever they are: the format is read
@@ -692,8 +701,8 @@ fn tile_picture_in(dir: &Path, path: &Path) -> Option<PathBuf> {
     let (width, height) = open()?.into_dimensions().ok()?;
     let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
     if (crop_w, crop_h) == (width, height) {
-        if let Some(seen) = seen {
-            wide().insert(seen);
+        if let Some((path, modified)) = seen {
+            wide().insert(path, modified);
         }
         return Some(path.to_path_buf());
     }
