@@ -332,6 +332,20 @@ fn pairing_a_controller_goes_to_bluetooth_and_looks() {
 }
 
 #[test]
+fn pairing_a_controller_with_bluetooth_off_turns_it_on() {
+    let mut page = page();
+    if let Some(Ok(bluetooth)) = &mut page.state.bluetooth {
+        bluetooth.powered = false;
+    }
+    go_to(&mut page, Section::Controllers);
+    press(&mut page, &[Nav::Right, Nav::Select]);
+    assert_eq!(page.section(), Section::Bluetooth);
+    // Only the switch is there, saying it is turning on.
+    assert_eq!(focused(&page), Some(Key::BtSwitch));
+    assert_eq!(page.rows()[page.row].busy.as_deref(), Some("Turning on…"));
+}
+
+#[test]
 fn volume_moves_in_steps_and_stops_at_the_ends() {
     let mut page = page();
     go_to(&mut page, Section::Sound);

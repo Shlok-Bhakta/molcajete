@@ -173,7 +173,16 @@ impl Settings {
                 self.section_at = Instant::now();
                 self.shown.store(self.section, Ordering::Relaxed);
                 self.keys[self.section] = Some(Key::BtScan);
-                self.scan_bluetooth();
+                let off = matches!(&self.state.bluetooth, Some(Ok(bluetooth)) if bluetooth.present && !bluetooth.powered);
+                if off {
+                    // A scan needs Bluetooth on: off, it would fail without a word.
+                    self.spawn(Key::BtSwitch, "Turning on…".into(), String::new(), part::BLUETOOTH, Failed::Say, || {
+                        bluetooth::set_power(true)?;
+                        bluetooth::scan(30).map(|()| String::new())
+                    });
+                } else {
+                    self.scan_bluetooth();
+                }
                 self.settle_focus();
             }
             (Key::Resolution | Key::Rate | Key::Scale, _) => self.open_pick(&row.key),
