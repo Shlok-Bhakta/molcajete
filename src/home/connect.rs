@@ -1,0 +1,181 @@
+//! Jellyfin from the home screen: signing in at start, Quick Connect with
+//! its code on screen, and reading the shelves now and then.
+
+use super::*;
+
+impl Home {
+    /// Signs in with a saved session, or offers the Connect tile.
+    pub(super) fn start_jellyfin(&mut self) {
+        let events = self.events.clone();
+        match Session::load() {
+            // A server that is not answering yet (still starting after a
+            // boot, or paged out to disk) is asked again, more slowly each
+            // time, rather than taken for a sign-in that expired.
+            Some(session) => {
+                std::thread::spawn(move || {
+                    // The shelves as they were last time, at once: after an
+                    // update the server may take seconds to answer. They
+                    // go before anything read now, which replaces them.
+                    if let Some(lists) = jellyfin::kept_shelves(&session, KEPT_LISTS) {
+                        let _ = events.unbounded_send(Event::Shelves(0, lists));
+                    }
+                    if let Some(libraries) = jellyfin::kept_shelves(&session, KEPT_LIBRARIES) {
+                        let _ = events.unbounded_send(Event::Library(libraries));
+                    }
+                    let mut wait = Duration::from_secs(2);
+                    let mut told = false;
+                    while !events.is_closed() {
+                        let event = match session.check() {
+                            jellyfin::SignIn::Valid => Event::SignedIn(session),
+                            jellyfin::SignIn::Expired => Event::Failed("Jellyfin sign-in expired".into()),
+                            jellyfin::SignIn::Unreachable => {
+                                if !std::mem::replace(&mut told, true)
+                                    && events.unbounded_send(Event::Waiting("Jellyfin is not answering yet".into())).is_err()
+                                {
+                                    return;
+                                }
+                                std::thread::sleep(wait);
+                                wait = (wait * 2).min(Duration::from_secs(30));
+                                continue;
+                            }
+                        };
+                        let _ = events.unbounded_send(event);
+                        return;
+                    }
+                });
+            }
+            None => library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin()),
+        }
+    }
+
+    pub(super) fn connect_jellyfin(&mut self) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = jellyfin::quick_connect_start().and_then(|(code, secret)| {
+                let link = format!("{}/web/#/quickconnect", jellyfin::phone_address());
+                let _ = events.unbounded_send(Event::Code(code, link));
+                jellyfin::quick_connect_finish(&secret)
+            });
+            let _ = events.unbounded_send(match result {
+                Ok(session) => Event::SignedIn(session),
+                Err(error) => Event::Failed(error),
+            });
+        });
+    }
+
+    /// Reads the media shelves in the background, now and every two minutes:
+    /// the short lists first, then every library (browse.rs).
+    pub(super) fn load_library(&self, session: Session) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let mut libraries_at = Instant::now();
+            while !events.is_closed() {
+                let asked = ask_number();
+                let read = match jellyfin::shelves(&session) {
+                    Ok(shelves) => events.unbounded_send(Event::Shelves(asked, shelves)).is_ok(),
+                    Err(error) => {
+                        eprintln!("molcajete: could not read Jellyfin: {error}");
+                        false
+                    }
+                };
+                // The libraries keep their own two minutes, whatever the
+                // short lists did.
+                if Instant::now() >= libraries_at {
+                    if !browse::load(&session, &events) {
+                        return;
+                    }
+                    libraries_at = Instant::now() + Duration::from_secs(120);
+                }
+                // A failed read is tried again soon rather than in two minutes.
+                std::thread::sleep(Duration::from_secs(if read { 120 } else { 10 }));
+            }
+        });
+    }
+
+    pub(super) fn connect_view(&mut self, window: &mut Window, k: f32) -> Option<gpui::AnyElement> {
+        // The code comes up over the shelves, and fades away once approved
+        // or put away.
+        let now = Instant::now();
+        match (&self.connect_code, &mut self.connect_shown) {
+            (Some(code), Some(drawn)) => {
+                drawn.code = code.clone();
+                drawn.link = self.connect_link.clone();
+                drawn.shown.show_at(now);
+            }
+            (Some(code), None) => {
+                let shown = Presence::entering_at(motion::ENTER, motion::LEAVE, now);
+                self.connect_shown = Some(ConnectShown { code: code.clone(), link: self.connect_link.clone(), shown });
+            }
+            (None, Some(drawn)) => {
+                drawn.shown.hide_at(now);
+                if drawn.shown.gone_at(now) {
+                    self.connect_shown = None;
+                }
+            }
+            (None, None) => {}
+        }
+        let drawn = self.connect_shown.as_ref()?;
+        let shown = drawn.shown.value_at(now);
+        if drawn.shown.moving_at(now) {
+            window.request_animation_frame();
+        }
+        let code = &drawn.code;
+        let link = &drawn.link;
+        let u = |x: f32| px(x * k);
+        let spaced: String = code.chars().flat_map(|c| [c, ' ']).collect();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.75))
+                .opacity(shown)
+                .child(
+                    div()
+                        .relative()
+                        .top(u(24. * (1. - shown)))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(u(18.))
+                        .p(u(48.))
+                        .rounded(u(28.))
+                        .bg(hsla(0., 0., 0., 0.95))
+                        .border_2()
+                        .border_color(rgb(LAVENDER))
+                        .child(div().text_size(u(40.)).text_color(rgb(TEXT)).child("Connect Jellyfin"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(56.))
+                                .children(link.as_deref().and_then(|link| qr_view(link, 300., k)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(14.))
+                                        .max_w(u(620.))
+                                        .child(div().text_size(u(24.)).text_color(rgb(SUBTEXT)).child("Scan with your phone, sign in, and enter"))
+                                        .child(div().text_size(u(110.)).text_color(rgb(TEXT)).child(spaced.trim().to_string()))
+                                        .child(
+                                            div()
+                                                .text_size(u(22.))
+                                                .text_color(rgb(SUBTEXT))
+                                                .child("Or in any Jellyfin app: your profile, then Quick Connect."),
+                                        )
+                                        .children(link.clone().map(|link| {
+                                            div().text_size(u(20.)).text_color(rgb(OVERLAY)).child(link)
+                                        })),
+                                ),
+                        )
+                        .child(icons::line([Button::B.into(), "to put this away".into()], u(22.), rgb(OVERLAY))),
+                )
+                .into_any_element(),
+        )
+    }
+}

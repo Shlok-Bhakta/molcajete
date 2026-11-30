@@ -1,0 +1,145 @@
+//! The on-screen keyboard from the home screen: opening it over whatever is
+//! in front, its keys typed into the app or the search field, and closing it.
+
+use super::*;
+
+impl Home {
+    pub(super) fn open_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.open_keyboard_at(false, None, cx);
+    }
+
+    /// The overlay's edge is fixed when it is created, so moving it means
+    /// closing it and opening it again at the other end, with the same
+    /// `board` (focus and layer).
+    pub(super) fn open_keyboard_at(&mut self, at_top: bool, board: Option<Board>, cx: &mut Context<Self>) {
+        if self.keyboard.is_some() {
+            return;
+        }
+        // On the search page the keyboard edits the home screen's own
+        // field; anywhere else it types through a virtual keyboard.
+        let searching = self.search_in_front() && self.screen.home_in_front();
+        if !searching && self.typist.is_none() {
+            match Typist::new() {
+                Ok(typist) => self.typist = Some(typist),
+                Err(error) => {
+                    self.notify("Keyboard unavailable", error.to_string(), RED);
+                    return;
+                }
+            }
+        }
+        let options = WindowOptions {
+            titlebar: None,
+            focus: false,
+            app_id: Some("molcajete-keyboard".into()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            // Laid out for 1920 wide and scaled to the screen, like the
+            // controls: a fixed 1920 left it half size on a 4K TV at scale 1.
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: keyboard_size(self.screen(cx)),
+            })),
+            // An overlay along the bottom that never takes keyboard focus, so
+            // what it types goes to the app underneath.
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "molcajete-keyboard".into(),
+                layer: Layer::Overlay,
+                anchor: Anchor::LEFT | Anchor::RIGHT | if at_top { Anchor::TOP } else { Anchor::BOTTOM },
+                keyboard_interactivity: KeyboardInteractivity::None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let already_grabbed = self.keyboard_open.load(Ordering::Relaxed);
+        if searching {
+            self.search_to_field();
+        }
+        let board = board.unwrap_or_else(|| Board::new(searching));
+        let view = |cx: &mut gpui::App| {
+            cx.new(|cx| {
+                let mut view = KeyboardView::new(board, cx);
+                view.at_top = at_top;
+                view
+            })
+        };
+        match cx.open_window(options, |_, cx| view(cx)) {
+            Ok(handle) => {
+                if !already_grabbed {
+                    sound::play(Sound::Open);
+                }
+                self.keyboard = Some(handle);
+                if !already_grabbed && std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_none() {
+                    self.keyboard_open.store(true, Ordering::Relaxed);
+                    grab::grab(self.keyboard_open.clone(), self.keys.clone());
+                }
+            }
+            Err(error) => self.notify("Keyboard unavailable", error.to_string(), RED),
+        }
+    }
+
+    pub(super) fn close_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.keyboard.is_some() {
+            sound::play(Sound::Close);
+        }
+        self.keyboard_open.store(false, Ordering::Relaxed);
+        if let Some(handle) = self.keyboard.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    pub(super) fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(handle) = self.keyboard else {
+            // The pads must never stay grabbed with no keyboard to show for it.
+            self.close_keyboard(cx);
+            return;
+        };
+        let Ok((action, at_top, board)) =
+            handle.update(cx, |view, _, cx| (view.key(key, cx), view.at_top, view.board.clone()))
+        else {
+            // The window went away underneath us.
+            self.keyboard = None;
+            self.close_keyboard(cx);
+            return;
+        };
+        // On the search page the keyboard stays at the bottom: at the top it
+        // would cover the field.
+        if key == Key::Flip && !board.direct {
+            // Keep the grab and the board; only the window moves.
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            self.keyboard = None;
+            self.open_keyboard_at(!at_top, Some(board), cx);
+            if self.keyboard.is_none() {
+                self.close_keyboard(cx);
+            }
+            return;
+        }
+        if board.direct {
+            // Another app came to the front: the field being edited is no
+            // longer the one on screen.
+            if !self.home_active && !self.screen.home_in_front() {
+                self.close_keyboard(cx);
+                return;
+            }
+            self.search_keyboard(action, cx);
+            return;
+        }
+        match action {
+            Action::Close => self.close_keyboard(cx),
+            // OK: Enter, and done with the keyboard. Not over the home screen
+            // itself, which would take that Enter, arriving after the
+            // keyboard is gone, as a press on the focused tile.
+            Action::Accept => {
+                if !self.home_active && !self.screen.home_in_front() {
+                    self.type_out(action);
+                }
+                self.close_keyboard(cx);
+            }
+            _ => self.type_out(action),
+        }
+    }
+
+    pub(super) fn type_out(&mut self, action: Action) {
+        if let Some(typist) = self.typist.as_mut() {
+            typist.act(action);
+        }
+    }
+}
