@@ -8,12 +8,13 @@
 
 use std::{
     path::Path,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     time::{Duration, Instant, SystemTime},
 };
 
 use futures::channel::mpsc::UnboundedSender;
 
-use super::{Event, GREEN, Home};
+use super::{Event, GREEN, Home, logo};
 use crate::{
     library::{self, Kind, Shelf},
     steam::{self, Game},
@@ -29,31 +30,89 @@ const READ_EVERY: Duration = Duration::from_secs(30);
 pub(super) fn watch(events: UnboundedSender<Event>) {
     std::thread::spawn(move || {
         let log = steam::content_log();
+        let (want_logos, logo_arrived) = fetch_logos();
         let mut seen: Option<(Vec<Game>, i64)> = None;
         let mut log_seen = None;
         let mut read_at = Instant::now();
+        let mut new_logo = false;
         loop {
             let log_now = log.as_deref().and_then(modified);
             let moving = seen.as_ref().is_some_and(|(games, _)| games.iter().any(|game| game.download.running()));
-            if seen.is_none() || moving || log_now != log_seen || read_at.elapsed() >= READ_EVERY {
+            if seen.is_none() || moving || new_logo || log_now != log_seen || read_at.elapsed() >= READ_EVERY {
                 log_seen = log_now;
                 read_at = Instant::now();
                 let now = steam::now();
                 // The day is part of it, so "Played today" turns into
                 // "Played yesterday" overnight.
                 let fresh = (steam::games(), steam::local_day(now));
-                if seen.as_ref() != Some(&fresh) {
+                if seen.as_ref() != Some(&fresh) || new_logo {
+                    new_logo = false;
                     let finished = seen.as_ref().map(|(old, _)| finished(old, &fresh.0)).unwrap_or_default();
+                    // The logos are ready before the shelves arrive, so the
+                    // first look at a game already has its logo.
+                    for game in &fresh.0 {
+                        logo::prepare(&game.id);
+                    }
                     let shelves = library::game_shelves(&fresh.0, now);
                     if events.unbounded_send(Event::Games(shelves, finished)).is_err() {
                         return;
                     }
+                    let missing: Vec<String> =
+                        fresh.0.iter().filter(|game| game.installed && steam::logo(&game.id).is_none()).map(|game| game.id.clone()).collect();
+                    if !missing.is_empty() {
+                        let _ = want_logos.send(missing);
+                    }
                     seen = Some(fresh);
                 }
             }
-            std::thread::sleep(LOOK_EVERY);
+            // A logo from the store makes the shelves again, for its tile.
+            match logo_arrived.recv_timeout(LOOK_EVERY) {
+                Ok(()) => new_logo = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(LOOK_EVERY),
+            }
         }
     });
+}
+
+/// How long to wait before asking Steam's store again after it could not
+/// be reached (the network is often not up yet when the machine starts).
+const STORE_RETRY: Duration = Duration::from_secs(60);
+
+/// Starts the thread that fetches logos from Steam's store for games Steam
+/// has none for, so a slow network never holds up the shelves. It takes
+/// lists of game ids, and says when it saved a logo.
+fn fetch_logos() -> (Sender<Vec<String>>, Receiver<()>) {
+    let (want, wanted) = mpsc::channel::<Vec<String>>();
+    let (arrived, logo_arrived) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ids: Vec<String> = Vec::new();
+        loop {
+            let next = if ids.is_empty() { wanted.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { wanted.recv_timeout(STORE_RETRY) };
+            match next {
+                Ok(new) => ids = new,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // Only the newest list matters.
+            while let Ok(new) = wanted.try_recv() {
+                ids = new;
+            }
+            let mut saved = false;
+            // Kept only the ones the store could not be reached for.
+            ids.retain(|id| match steam::fetch_logo(id) {
+                Some(got) => {
+                    saved |= got;
+                    false
+                }
+                None => true,
+            });
+            if saved && arrived.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    (want, logo_arrived)
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

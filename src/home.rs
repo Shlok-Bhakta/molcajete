@@ -6,6 +6,7 @@ mod browse;
 mod corner;
 mod games;
 mod idle;
+mod logo;
 mod quick;
 mod ribbon;
 mod search;
@@ -1985,15 +1986,20 @@ impl Render for Home {
                 .child(other.name.clone())
         }));
 
-        // Long titles wrap onto two smaller lines rather than running
-        // across the picture.
+        // A game shows its own logo, when it has one that reads. Long
+        // titles wrap onto two smaller lines rather than running across
+        // the picture.
         let long_title = focused.title.chars().count() > 22;
-        let title = div()
-            .max_w(u(1000.))
-            .line_height(gpui::relative(1.05))
-            .text_size(u(if long_title { 66. } else { 92. }))
-            .text_color(rgb(TEXT))
-            .child(focused.title.clone());
+        let title = match focused.game.as_ref().and_then(|game| logo::shown(&game.id)) {
+            Some(logo) => logo.view(k),
+            None => div()
+                .max_w(u(1000.))
+                .line_height(gpui::relative(1.05))
+                .text_size(u(if long_title { 66. } else { 92. }))
+                .text_color(rgb(TEXT))
+                .child(focused.title.clone())
+                .into_any_element(),
+        };
 
         self.root(cx)
             .child(art)

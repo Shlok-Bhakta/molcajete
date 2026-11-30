@@ -460,7 +460,7 @@ pub fn save_jpeg(picture: &image::RgbImage, path: &Path) -> std::io::Result<()> 
 /// a new tile.
 fn game_tile(id: &str) -> Option<PathBuf> {
     let hero_path = steam::art(id, "library_hero.jpg")?;
-    let logo_path = steam::art(id, "logo.png")?;
+    let logo_path = steam::logo(id)?;
     let age = |path: &Path| {
         fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|age| age.as_secs())
     };
