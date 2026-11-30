@@ -55,6 +55,13 @@ impl Settings {
         }
     }
 
+    pub(in crate::settings) fn connected_bluetooth_controllers(&self) -> usize {
+        match &self.state.bluetooth {
+            Some(Ok(bluetooth)) => bluetooth.devices.iter().filter(|device| device.connected && device.kind() == "Controller").count(),
+            _ => 0,
+        }
+    }
+
     pub(in crate::settings) fn select_bluetooth(&mut self, address: String) {
         let Some(Ok(bluetooth)) = &self.state.bluetooth else { return };
         let Some(device) = bluetooth.devices.iter().find(|device| device.address == address).cloned() else { return };
@@ -76,8 +83,7 @@ impl Settings {
         }
         // Forgetting the one controller there is leaves nothing to pair it
         // again with: the page needs a controller (or a keyboard) to use.
-        let controllers = bluetooth.devices.iter().filter(|other| other.connected && other.kind() == "Controller").count();
-        if device.connected && device.kind() == "Controller" && controllers == 1 {
+        if device.connected && device.kind() == "Controller" && self.connected_bluetooth_controllers() == 1 {
             body.push("It is the only Bluetooth controller connected: once forgotten, pairing it again takes another controller or a keyboard.".into());
         } else {
             body.push("Forgetting it means pairing it again to use it.".into());

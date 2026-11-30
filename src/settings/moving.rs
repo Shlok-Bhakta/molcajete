@@ -229,11 +229,12 @@ impl Settings {
                 let pads = self.connected_bluetooth();
                 if on && pads > 0 {
                     let them = if pads == 1 { "One device is" } else { "Some devices are" };
-                    self.ask(
-                        "Turn off Bluetooth?",
-                        vec![format!("{them} connected through Bluetooth and will disconnect.")],
-                        vec![("Turn off Bluetooth".into(), Act::BtOff)],
-                    );
+                    let mut body = vec![format!("{them} connected through Bluetooth and will disconnect.")];
+                    // A Bluetooth controller cannot turn it back on.
+                    if self.connected_bluetooth_controllers() > 0 {
+                        body.push("Bluetooth controllers stop working until it is on again, which takes another controller or a keyboard.".into());
+                    }
+                    self.ask("Turn off Bluetooth?", body, vec![("Turn off Bluetooth".into(), Act::BtOff)]);
                 } else {
                     let words = if on { "Bluetooth is off" } else { "Bluetooth is on" }.to_string();
                     self.spawn(key.clone(), String::new(), words, part::BLUETOOTH, Failed::Say, move || bluetooth::set_power(!on));
