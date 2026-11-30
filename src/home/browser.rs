@@ -1,0 +1,138 @@
+//! The browser and YouTube from the home screen: the pointer and the
+//! remote's keys while they are in front, and casting to them.
+
+use super::*;
+
+impl Home {
+    /// The controller's pointer is on while the web browser is in front, and
+    /// its cursor is drawn over the browser; both go when anything else
+    /// comes forward, so the pointer never fights Steam or the home screen.
+    pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
+        let front = self.screen.browser_in_front();
+        self.browser.store(front, Ordering::Relaxed);
+        if front && self.cursor.is_none() {
+            let hint = cursor::take_hint();
+            let (x, y) = (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.);
+            match cx.open_window(cursor::window_options(), |window, cx| {
+                cursor::click_through(window);
+                cx.new(|_| CursorView::new(x, y, hint))
+            }) {
+                Ok(handle) => self.cursor = Some(handle),
+                Err(error) => eprintln!("molcajete: no pointer window: {error}"),
+            }
+            // The keys the browser buttons press are typed as by the
+            // on-screen keyboard; the device is made now so the compositor
+            // has it before the first press.
+            self.typist();
+        } else if !front {
+            // YouTube's remote keys too.
+            if self.screen.youtube_in_front() && self.typist.is_none() {
+                self.typist();
+            }
+            if let Some(handle) = self.cursor.take() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            // Full screen again when it next comes forward (windows.rs).
+            windows::BROWSER_BARS.store(false, Ordering::Relaxed);
+        } else if let Some(handle) = self.cursor {
+            // Lets the pointer fade once it rests.
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// A controller press while YouTube is in front: the key its remote
+    /// would press (youtube.rs).
+    pub(super) fn remote(&mut self, nav: Nav) {
+        if let Some(key) = youtube::remote_key(nav)
+            && let Some(typist) = self.typist()
+        {
+            typist.chord(&[], key);
+        }
+    }
+
+    /// A phone cast to YouTube (dial.rs): YouTube's TV interface opens with
+    /// the phone's pairing code, in front of whatever was showing. One that
+    /// is already open is started again, since the code is only read when
+    /// the page loads.
+    pub(super) fn cast(&mut self, cast: crate::dial::Cast) {
+        let command = match cast {
+            crate::dial::Cast::Launch(query) => match youtube::cast_url(&query) {
+                Some(url) => Some(youtube::command(&url)),
+                None => return eprintln!("molcajete: casting: refused {query:?}"),
+            },
+            crate::dial::Cast::Stop => None,
+        };
+        if command.is_some() {
+            self.notify("Casting", "YouTube is opening for your phone", GREEN);
+            // Coming home a moment ago must not pull the home screen back
+            // over the cast.
+            self.stay_home = None;
+            self.leave_steam = None;
+        }
+        if crate::dry_launch() {
+            return eprintln!("molcajete: would restart YouTube for a cast: {command:?}");
+        }
+        // Waiting for the old one to close takes a moment: not on this thread.
+        std::thread::spawn(move || {
+            youtube::stop_and_wait();
+            if let Some(command) = command {
+                launch(&command);
+            }
+        });
+    }
+
+    /// The virtual keyboard, made the first time it is needed.
+    pub(super) fn typist(&mut self) -> Option<&mut Typist> {
+        if self.typist.is_none() {
+            match Typist::new() {
+                Ok(typist) => self.typist = Some(typist),
+                Err(error) => eprintln!("molcajete: no virtual keyboard: {error}"),
+            }
+        }
+        self.typist.as_mut()
+    }
+
+    /// The pointer moved, or a browser button was pressed (input.rs).
+    pub(super) fn on_browse(&mut self, news: Browse, cx: &mut Context<Self>) {
+        use evdev::KeyCode as K;
+        // News from just before something else came forward.
+        if !self.screen.browser_in_front() {
+            return;
+        }
+        if let Some(handle) = self.cursor {
+            let _ = handle.update(cx, |view, _, cx| {
+                match news {
+                    Browse::Cursor { x, y, pressed } => {
+                        view.moved(x, y, pressed);
+                        if pressed {
+                            view.dismiss_hint();
+                        }
+                    }
+                    _ => view.dismiss_hint(),
+                }
+                cx.notify();
+            });
+        }
+        match news {
+            Browse::Cursor { .. } => {}
+            Browse::Back => {
+                if let Some(typist) = self.typist() {
+                    typist.chord(&[K::KEY_LEFTALT], K::KEY_LEFT);
+                }
+            }
+            Browse::Tab { next } => {
+                let held: &[K] = if next { &[K::KEY_LEFTCTRL] } else { &[K::KEY_LEFTCTRL, K::KEY_LEFTSHIFT] };
+                if let Some(typist) = self.typist() {
+                    typist.chord(held, K::KEY_TAB);
+                }
+            }
+            Browse::Bars => {
+                // Out of full screen and filling the screen, which shows the
+                // browser's own tabs and address bar; again to go back.
+                let bars = !windows::BROWSER_BARS.load(Ordering::Relaxed);
+                windows::BROWSER_BARS.store(bars, Ordering::Relaxed);
+                crate::toplevel::set_fullscreen(windows::BROWSER_APP_ID, !bars);
+            }
+        }
+    }
+}
