@@ -535,7 +535,7 @@ impl Home {
         .detach();
 
         let mut home = Home {
-            pictures: Pictures::new(cx),
+            pictures: Pictures::new(cx, crate::pictures::HOME_BUDGET),
             item: vec![0; shelves.len()],
             shelves,
             shelf: 0,

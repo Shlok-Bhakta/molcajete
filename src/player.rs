@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, ObjectFit, PathBuilder, Window, canvas, div, hsla, img, linear_color_stop, linear_gradient, point,
+    AnyElement, Context, Entity, ObjectFit, PathBuilder, Window, canvas, div, hsla, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb,
 };
 
@@ -26,6 +26,7 @@ use crate::{
     input::Nav,
     jellyfin::{Episode, Media, Track},
     motion::{self, Highlight, Presence, Tween, mix},
+    pictures::Pictures,
 };
 
 const TEXT: u32 = 0xcdd6f4;
@@ -244,6 +245,9 @@ impl Demo {
 }
 
 pub struct PlayerView {
+    /// The pictures the controls draw (seek previews, the next episode),
+    /// kept within a budget rather than for ever (pictures.rs).
+    pictures: Entity<Pictures>,
     pub media: Media,
     pub position: f64,
     pub duration: f64,
@@ -315,6 +319,7 @@ impl PlayerView {
         let quick = || Presence::hidden(motion::QUICK, motion::QUICK);
         let panel = || Presence::hidden(motion::ENTER, motion::LEAVE);
         PlayerView {
+            pictures: Pictures::new(cx, crate::pictures::PLAYER_BUDGET),
             media,
             position,
             duration: 0.,
@@ -1394,11 +1399,12 @@ impl PlayerView {
 }
 
 impl Render for PlayerView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pictures.update(cx, |pictures, cx| pictures.trim(window, cx));
         self.tick();
         let now = Instant::now();
         let k = f32::from(window.viewport_size().width) / 1920.;
-        let mut root = div().size_full().relative().font_family("Patrick Hand");
+        let mut root = div().image_cache(self.pictures.clone()).size_full().relative().font_family("Patrick Hand");
         if let Some(frame) = self.demo.as_ref().and_then(|demo| demo.frame.clone()) {
             root = root.child(img(frame).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
         }
