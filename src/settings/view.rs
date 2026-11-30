@@ -203,7 +203,9 @@ impl Settings {
         let temp_peak = peak(&|s| s.cpu_temp).max(peak(&|s| s.gpu_temp));
         // Over each graph, its peak over the two minutes shown (the
         // graph's own scale is rounded up from that, so it is not named).
-        let peak_words = |value: f32, words: String| if value > 0. { format!("peak {words}") } else { String::new() };
+        // Nothing until there is a reading; a measured 0 is still a peak.
+        let measured = |pick: &dyn Fn(&stats::Sample) -> Option<f32>| history.samples.iter().any(|sample| pick(sample).is_some());
+        let peak_words = |shown: bool, words: String| if shown { format!("peak {words}") } else { String::new() };
         let memory_words = latest
             .memory_bytes
             .map(|(used, total)| format!("{:.1} of {:.0} GB", used as f64 / 1e9, total as f64 / 1e9))
@@ -218,7 +220,7 @@ impl Settings {
                 format!("CPU {}   GPU {}", degrees(latest.cpu_temp), degrees(latest.gpu_temp)),
                 vec![line("CPU", 0xfab387, |s| s.cpu_temp), line("GPU", 0xa6e3a1, |s| s.gpu_temp)],
                 100.,
-                peak_words(temp_peak, format!("{temp_peak:.0}°")),
+                peak_words(measured(&|s| s.cpu_temp.or(s.gpu_temp)), format!("{temp_peak:.0}°")),
                 slide,
                 w,
                 h,
@@ -229,7 +231,7 @@ impl Settings {
                 format!("↓ {}", latest.down.map_or("–".into(), stats::bytes_rate)),
                 vec![line("Down", 0x89dceb, |s| s.down), line("Up", 0xf5c2e7, |s| s.up)],
                 net_top,
-                peak_words(net_peak, stats::bytes_rate(net_peak)),
+                peak_words(measured(&|s| s.down.or(s.up)), stats::bytes_rate(net_peak)),
                 slide,
                 w,
                 h,
@@ -240,7 +242,7 @@ impl Settings {
                 watts_words,
                 vec![line("Graphics", 0xa6e3a1, |s| s.gpu_watts), line("Battery", 0xf9e2af, |s| s.battery_watts)],
                 watts_top,
-                peak_words(watts_peak, format!("{watts_peak:.0} W")),
+                peak_words(measured(&|s| s.gpu_watts.or(s.battery_watts)), format!("{watts_peak:.0} W")),
                 slide,
                 w,
                 h,

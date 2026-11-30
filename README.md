@@ -97,7 +97,8 @@ a device's battery stand quieter on the right.
   the home screen's picture cache.
 - **Activity:** live graphs of the last two minutes: processor, graphics,
   memory, temperatures, network and power, sampled once a second only while
-  the page is open. Over each graph is its peak in those two minutes. Power
+  the page is open. Temperature, Network and Power also show their peak in
+  those two minutes. Power
   is what the graphics card draws (from `nvidia-smi`), or without one, the
   battery's charge or drain rate: not the whole machine.
 - **About:** the machine, its system and hardware, its address on the

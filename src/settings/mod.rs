@@ -989,6 +989,8 @@ impl Settings {
     fn power_rows(&self) -> Vec<Row> {
         let Some(power) = &self.state.power else { return Self::reading("the power") };
         let mut rows = Vec::new();
+        // The charge limit sits in under the battery, when there is one to show.
+        let under_battery = |row: Row| if power.battery.is_some() { row.inner() } else { row };
         if let Some(battery) = &power.battery {
             let percent = (battery.charge * 100.).round() as u32;
             let icon = Icon::battery(percent, battery.status == "Charging");
@@ -996,22 +998,20 @@ impl Settings {
         }
         // Without permission to change them, the limit and the mode are just shown.
         if let (Some(limit), None) = (power.charge_limit, &power.charge_limit_file) {
-            rows.push(
+            rows.push(under_battery(
                 Row::new(Key::ChargeLimit, "Stops charging at", Kind::Info(format!("{limit}%")))
                     .sub("Set in the system's configuration")
-                    .icon(Icon::Plug)
-                    .inner(),
-            );
+                    .icon(Icon::Plug),
+            ));
         }
         if let (Some(limit), Some(_)) = (power.charge_limit, &power.charge_limit_file) {
             let options: Vec<String> = power::CHARGE_LIMITS.iter().map(|limit| format!("{limit}%")).collect();
             let at = power::CHARGE_LIMITS.iter().position(|option| *option == limit).unwrap_or(1);
-            rows.push(
+            rows.push(under_battery(
                 Row::new(Key::ChargeLimit, "Stop charging at", Kind::Choose { options, at })
                     .sub("Lower is kinder to a battery that never leaves")
-                    .icon(Icon::Plug)
-                    .inner(),
-            );
+                    .icon(Icon::Plug),
+            ));
         }
         if let Some(mode) = &power.performance
             && power.performance_modes.is_empty()

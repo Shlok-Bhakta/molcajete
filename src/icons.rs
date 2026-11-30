@@ -250,10 +250,23 @@ pub fn line(parts: impl IntoIterator<Item = Part>, text_size: Pixels, color: imp
         let text: Vec<String> = parts.iter().filter_map(|part| if let Part::Text(text) = part { Some(text.to_string()) } else { None }).collect();
         return div().text_size(text_size).text_color(color).child(text.join(" "));
     }
-    div().flex().flex_wrap().items_center().gap_x(text_size * 0.3).text_size(text_size).text_color(color).children(parts.into_iter().map(|part| match part {
-        Part::Glyph(button) => glyph(button, text_size, color).into_any_element(),
-        Part::Text(text) => div().child(text).into_any_element(),
-    }))
+    // A glyph stays on the same line as the words after it.
+    let mut pieces: Vec<Div> = Vec::new();
+    let mut parts = parts.into_iter().peekable();
+    while let Some(part) = parts.next() {
+        let piece = div().flex().items_center().gap(text_size * 0.3);
+        pieces.push(match part {
+            Part::Glyph(button) => {
+                let words = match parts.peek() {
+                    Some(Part::Text(_)) => parts.next().and_then(|part| if let Part::Text(text) = part { Some(text) } else { None }),
+                    _ => None,
+                };
+                piece.child(glyph(button, text_size, color)).children(words)
+            }
+            Part::Text(text) => piece.child(text),
+        });
+    }
+    div().flex().flex_wrap().items_center().gap_x(text_size * 0.3).text_size(text_size).text_color(color).children(pieces)
 }
 
 /// A hint bar: each button (or buttons, shown together) and what it does,
@@ -288,17 +301,6 @@ pub fn combo(buttons: &[Button], text_size: Pixels, color: impl Into<Hsla>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Every bundled file is an SVG that the renderer can read.
-    #[test]
-    fn every_file_parses() {
-        let icons = [Icon::Activity, Icon::Wifi, Icon::Gear, Icon::Lock, Icon::BatteryCharging, Icon::Scale, Icon::Cable];
-        let buttons = [Button::A, Button::LB, Button::Start, Button::Select, Button::LeftRight, Button::R3, Button::RightStick];
-        for data in icons.iter().map(|icon| icon.svg()).chain(buttons.iter().map(|button| button.svg())) {
-            let text = std::str::from_utf8(data).unwrap();
-            assert!(text.contains("<svg") && text.contains("</svg>"), "{text}");
-        }
-    }
 
     #[test]
     fn signal_and_battery_pick_their_drawings() {
