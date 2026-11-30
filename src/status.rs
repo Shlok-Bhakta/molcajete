@@ -270,8 +270,10 @@ impl LowWatch {
         LowWatch { warned: parse_warned(&text), file, unsaved: false }
     }
 
-    /// The controllers to warn about now.
-    pub fn check(&mut self, pads: &[PadBattery]) -> Vec<(PadBattery, Band)> {
+    /// The controllers to warn about now. A charge counts on every read; a
+    /// warning only when `can_show` (one nobody sees is not said, and comes
+    /// again once it can be).
+    pub fn check(&mut self, pads: &[PadBattery], can_show: bool) -> Vec<(PadBattery, Band)> {
         let before = self.warned.clone();
         let mut warn = Vec::new();
         for pad in pads {
@@ -279,7 +281,7 @@ impl LowWatch {
             let warned = self.warned.entry(pad.id.clone()).or_insert(Band::Fine);
             if pad.charging || pad.percent >= RECHARGED {
                 *warned = Band::Fine;
-            } else if now > *warned {
+            } else if now > *warned && can_show {
                 *warned = now;
                 warn.push((pad.clone(), now));
             }
@@ -428,25 +430,37 @@ H: Handlers=event40 js3 \n";
     #[test]
     fn low_is_said_once_then_nearly_empty_once() {
         let mut watch = LowWatch::default();
-        assert!(watch.check(&[pad(60, false)]).is_empty());
-        assert_eq!(watch.check(&[pad(15, false)]), vec![(pad(15, false), Band::Low)]);
-        assert!(watch.check(&[pad(14, false)]).is_empty());
-        assert!(watch.check(&[pad(9, false)]).is_empty());
-        assert_eq!(watch.check(&[pad(5, false)]), vec![(pad(5, false), Band::Critical)]);
-        assert!(watch.check(&[pad(3, false)]).is_empty());
+        assert!(watch.check(&[pad(60, false)], true).is_empty());
+        assert_eq!(watch.check(&[pad(15, false)], true), vec![(pad(15, false), Band::Low)]);
+        assert!(watch.check(&[pad(14, false)], true).is_empty());
+        assert!(watch.check(&[pad(9, false)], true).is_empty());
+        assert_eq!(watch.check(&[pad(5, false)], true), vec![(pad(5, false), Band::Critical)]);
+        assert!(watch.check(&[pad(3, false)], true).is_empty());
     }
 
     #[test]
     fn charging_resets_the_warning() {
         let mut watch = LowWatch::default();
-        assert_eq!(watch.check(&[pad(10, false)]).len(), 1);
+        assert_eq!(watch.check(&[pad(10, false)], true).len(), 1);
         // Plugged in: fine, and no warning while it charges.
-        assert!(watch.check(&[pad(10, true)]).is_empty());
+        assert!(watch.check(&[pad(10, true)], true).is_empty());
         // Unplugged again before it got far: low again, said again.
-        assert_eq!(watch.check(&[pad(12, false)]).len(), 1);
+        assert_eq!(watch.check(&[pad(12, false)], true).len(), 1);
         // A reading that bobs back over the line does not say it twice.
-        assert!(watch.check(&[pad(16, false)]).is_empty());
-        assert!(watch.check(&[pad(15, false)]).is_empty());
+        assert!(watch.check(&[pad(16, false)], true).is_empty());
+        assert!(watch.check(&[pad(15, false)], true).is_empty());
+    }
+
+    #[test]
+    fn what_cannot_be_seen_waits() {
+        let mut watch = LowWatch::default();
+        // Low behind a game: not said, so said once it can be.
+        assert!(watch.check(&[pad(10, false)], false).is_empty());
+        assert_eq!(watch.check(&[pad(10, false)], true).len(), 1);
+        // Charged and run down again behind the game: said again after.
+        assert!(watch.check(&[pad(10, true)], false).is_empty());
+        assert!(watch.check(&[pad(11, false)], false).is_empty());
+        assert_eq!(watch.check(&[pad(11, false)], true).len(), 1);
     }
 
     #[test]
@@ -454,9 +468,9 @@ H: Handlers=event40 js3 \n";
         let mut watch = LowWatch::default();
         let other = |percent| PadBattery { id: "two".into(), ..pad(percent, false) };
         // The full one does not clear the low one's warning each read.
-        assert_eq!(watch.check(&[pad(10, false), other(90)]).len(), 1);
-        assert!(watch.check(&[pad(10, false), other(90)]).is_empty());
-        assert_eq!(watch.check(&[pad(10, false), other(12)]), vec![(other(12), Band::Low)]);
+        assert_eq!(watch.check(&[pad(10, false), other(90)], true).len(), 1);
+        assert!(watch.check(&[pad(10, false), other(90)], true).is_empty());
+        assert_eq!(watch.check(&[pad(10, false), other(12)], true), vec![(other(12), Band::Low)]);
     }
 
     #[test]
@@ -466,13 +480,13 @@ H: Handlers=event40 js3 \n";
         let file = dir.join("molcajete-low-batteries-test");
         let _ = std::fs::remove_file(&file);
         let mut watch = LowWatch { file: Some(file.clone()), ..LowWatch::default() };
-        assert_eq!(watch.check(&[pad(12, false)]).len(), 1);
+        assert_eq!(watch.check(&[pad(12, false)], true).len(), 1);
         assert!(!dir.join("molcajete-low-batteries.part-test").exists());
         // The next copy reads what was said and stays quiet.
         let mut next = LowWatch { warned: parse_warned(&std::fs::read_to_string(&file).unwrap()), file: Some(file.clone()), ..LowWatch::default() };
-        assert!(next.check(&[pad(12, false)]).is_empty());
+        assert!(next.check(&[pad(12, false)], true).is_empty());
         // Nearly empty is still said once.
-        assert_eq!(next.check(&[pad(4, false)]).len(), 1);
+        assert_eq!(next.check(&[pad(4, false)], true).len(), 1);
         // Any id comes back as it was.
         let odd = HashMap::from([("a b\nlow c".to_string(), Band::Critical)]);
         assert_eq!(parse_warned(&warned_text(&odd)), odd);
@@ -483,6 +497,6 @@ H: Handlers=event40 js3 \n";
     #[test]
     fn a_pad_seen_low_at_first_is_warned() {
         let mut watch = LowWatch::default();
-        assert_eq!(watch.check(&[pad(4, false)]), vec![(pad(4, false), Band::Critical)]);
+        assert_eq!(watch.check(&[pad(4, false)], true), vec![(pad(4, false), Band::Critical)]);
     }
 }

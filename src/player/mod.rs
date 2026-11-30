@@ -404,6 +404,19 @@ impl PlayerView {
         self.note = Some(Note { text: text.into(), since: now, shown });
     }
 
+    /// Whether something said now (`say`, with `show`) would be seen: the
+    /// tracks panel keeps the controls, and so the message, hidden, and the
+    /// card shown while the video starts covers them.
+    pub fn sayings_seen(&self) -> bool {
+        self.panel.is_none() && !self.card_up()
+    }
+
+    /// Whether the "Starting" card is on screen, over everything (the home
+    /// screen too).
+    pub fn card_up(&self) -> bool {
+        self.start.as_ref().is_some_and(|start| !start.card.gone_at(Instant::now()))
+    }
+
     pub fn hide(&mut self) {
         self.last_input = Instant::now() - PAUSED_SHOW_FOR * 2;
         self.scrub = None;
