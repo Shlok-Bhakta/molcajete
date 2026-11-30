@@ -22,12 +22,14 @@ mod sleep;
 mod video;
 mod view;
 
+use corner::{clock, clock_at};
+
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use futures::{
@@ -810,65 +812,6 @@ fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
 fn keyboard_size(screen: Size<Pixels>) -> Size<Pixels> {
     let k = f32::from(screen.width) / 1920.;
     size(screen.width, px(keyboard::HEIGHT * k))
-}
-
-/// Local wall-clock time as `7:42`.
-fn clock() -> String {
-    clock_at(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
-}
-
-/// The time of day at `seconds` after 1970 in the local zone, 12-hour. The C
-/// library applies the zone's rules to each moment, so a change to or from
-/// daylight saving time shows at once; `tzset` once a minute also picks up
-/// a new zone.
-fn clock_at(seconds: i64) -> String {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static ZONE_READ: AtomicI64 = AtomicI64::new(i64::MIN);
-    let minute = seconds.div_euclid(60);
-    if ZONE_READ.swap(minute, Ordering::Relaxed) != minute {
-        unsafe extern "C" {
-            fn tzset();
-        }
-        // Safe: glibc's tzset takes its own lock.
-        unsafe { tzset() };
-    }
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    let time = seconds as libc::time_t;
-    // Safe: localtime_r only writes the `tm` it is given.
-    let (hour, minute) = if unsafe { libc::localtime_r(&time, &mut local) }.is_null() {
-        (seconds.div_euclid(3600).rem_euclid(24), minute.rem_euclid(60))
-    } else {
-        (local.tm_hour as i64, local.tm_min as i64)
-    };
-    format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
-}
-
-/// A QR code drawn from squares: dark modules on a light card, since some
-/// phone cameras will not read light-on-dark codes. It is only up while
-/// signing in, so the light square is no burn-in risk.
-fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
-    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
-    let width = code.width();
-    let colors = code.to_colors();
-    let quiet = 2;
-    let cells = width + quiet * 2;
-    let cell = size / cells as f32;
-    let u = |x: f32| px(x * k);
-    let rows = (0..width).map(|y| {
-        div().flex().children((0..width).map(|x| {
-            let dark = colors[y * width + x] == qrcode::Color::Dark;
-            div().w(u(cell)).h(u(cell)).bg(rgb(if dark { 0x11111b } else { TEXT }))
-        }))
-    });
-    Some(
-        div()
-            .flex_none()
-            .p(u(cell * quiet as f32))
-            .rounded(u(12.))
-            .bg(rgb(TEXT))
-            .child(div().flex().flex_col().children(rows))
-            .into_any_element(),
-    )
 }
 
 /// Numbers each read of the short lists in the order they start.
