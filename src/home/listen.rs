@@ -89,7 +89,7 @@ impl Home {
             // before the watcher has seen it.
             let video = self.video_takes_presses(cx);
             if !self.screen.home_in_front() || video {
-                launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+                windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
                 // Take the pads back now rather than at the next
                 // look at the screen.
                 self.handed_over = None;

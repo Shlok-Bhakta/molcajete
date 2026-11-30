@@ -10,7 +10,7 @@ impl Home {
         // The mpv already open plays it, and may be behind the home screen
         // (the home button was pressed during the last video): forward.
         if jellyfin::player_open() && !self.screen.player_in_front() {
-            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+            windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
         }
         // mpv first: it starts on its own thread while the controls window
         // opens here, rather than after it.
@@ -102,7 +102,7 @@ impl Home {
     pub(super) fn leave_video(&mut self, cx: &mut Context<Self>) {
         jellyfin::stop_player();
         self.close_player(cx);
-        launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+        windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
         self.handed_over = None;
         self.own_pads.store(true, Ordering::Relaxed);
         self.left_video = Some(Instant::now());

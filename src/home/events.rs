@@ -116,7 +116,7 @@ impl Home {
                     {
                         self.hidden = None;
                         if reveal {
-                            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+                            windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
                         }
                     }
                 }

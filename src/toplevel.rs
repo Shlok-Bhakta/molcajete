@@ -1,7 +1,8 @@
 //! The compositor's windows, straight through the wlr foreign-toplevel
 //! protocol on a Wayland connection of its own: following the list as it
-//! changes (`follow`), and taking a window out of full screen, which `wlrctl`
-//! cannot do. Like `wlrctl`, it only reaches the compositor this copy runs in.
+//! changes (`follow`), bringing a window to the front (`activate`), and
+//! taking a window out of full screen, which `wlrctl` cannot do. Like
+//! `wlrctl`, it only reaches the compositor this copy runs in.
 
 use std::{
     os::fd::AsRawFd,
@@ -11,17 +12,22 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::wl_registry,
+    protocol::{wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-/// The windows the compositor listed, with their app ids once known.
+/// The windows the compositor listed, with their app ids and titles once
+/// known.
 #[derive(Default)]
 struct Toplevels {
-    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>)>,
+    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>, Option<String>)>,
+}
+
+impl Dispatch<WlSeat, ()> for Toplevels {
+    fn event(_: &mut Self, _: &WlSeat, _: <WlSeat as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Toplevels {
@@ -38,7 +44,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Toplevels {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
-            state.found.push((toplevel, None));
+            state.found.push((toplevel, None, None));
         }
     }
 
@@ -56,10 +62,11 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } = event
-            && let Some(found) = state.found.iter_mut().find(|(known, _)| known.id() == handle.id())
-        {
-            found.1 = Some(app_id);
+        let Some(found) = state.found.iter_mut().find(|(known, ..)| known.id() == handle.id()) else { return };
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => found.1 = Some(app_id),
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => found.2 = Some(title),
+            _ => {}
         }
     }
 }
@@ -87,7 +94,7 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     for _ in 0..2 {
         queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     }
-    for (window, _) in state.found.iter().filter(|(_, id)| id.as_deref() == Some(app_id)) {
+    for (window, ..) in state.found.iter().filter(|(_, id, _)| id.as_deref() == Some(app_id)) {
         if fullscreen {
             window.set_fullscreen(None);
         } else {
@@ -98,6 +105,35 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     manager.stop();
     queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Brings the first window of `app_id` (with `title`, when given) to the
+/// front, the request `wlrctl toplevel focus` makes. Waits for the
+/// compositor, so not on the interface thread. `Ok(false)` when no window
+/// matches; an error when the compositor does not list windows.
+pub fn activate(app_id: &str, title: Option<&str>) -> Result<bool, String> {
+    let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
+    let handle = queue.handle();
+    let manager: ZwlrForeignToplevelManagerV1 =
+        globals.bind(&handle, 1..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
+    let seat: WlSeat = globals.bind(&handle, 1..=1, ()).map_err(|_| "no seat".to_string())?;
+    let mut state = Toplevels::default();
+    // Once for the windows, once more for their names.
+    for _ in 0..2 {
+        queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
+    }
+    let found = state
+        .found
+        .iter()
+        .find(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)));
+    if let Some((window, ..)) = found {
+        window.activate(&seat);
+    }
+    let activated = found.is_some();
+    manager.stop();
+    queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
+    Ok(activated)
 }
 
 /// One window as the compositor describes it.

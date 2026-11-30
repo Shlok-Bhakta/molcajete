@@ -83,6 +83,18 @@ pub const BROWSER_APP_ID: &str = "google-chrome";
 /// browser): it is then left out of full screen, filling the screen instead.
 pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 
+/// Brings the window `target` finds to the front, on a thread of its own:
+/// straight through the compositor's window list (toplevel.rs), or with
+/// `wlrctl` where that cannot be used, so neither is needed for both.
+pub fn bring_forward(target: Match) {
+    std::thread::spawn(move || {
+        if let Err(error) = crate::toplevel::activate(&target.app_id, target.title.as_deref()) {
+            eprintln!("molcajete: bringing {} forward with wlrctl: {error}", target.app_id);
+            let _ = crate::tools::sh_within(&target.wlrctl("focus"), WLRCTL_TIME);
+        }
+    });
+}
+
 /// How a shelf item finds its window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
@@ -260,7 +272,7 @@ impl Watcher {
         } else if tick {
             self.bare += 1;
             if self.bare == 2 {
-                let _ = crate::tools::sh_within(&Match::app(HOME_APP_ID).wlrctl("focus"), WLRCTL_TIME);
+                bring_forward(Match::app(HOME_APP_ID));
             }
         }
     }
