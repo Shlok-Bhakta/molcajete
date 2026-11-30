@@ -378,11 +378,23 @@ impl Settings {
                     .border_color(if field_focus { color(hue, 0.9) } else { color(TEXT, 0.14) })
                     .flex()
                     .items_center()
+                    // Text longer than the box shows its end, where the
+                    // caret is and the typing happens: packed to the end, it
+                    // overflows at the start. Shorter text stays at the start,
+                    // the space after it taken by the growing filler.
+                    .justify_end()
                     .overflow_hidden()
                     .text_size(u(46.))
                     .text_color(rgb(TEXT))
-                    .child(div().whitespace_nowrap().child(shown_text))
-                    .child(div().flex_none().ml(u(4.)).w(u(3.)).h(u(50.)).when(field_focus && caret_on, |caret| caret.bg(rgb(hue))));
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(div().whitespace_nowrap().child(shown_text))
+                            .child(div().flex_none().ml(u(4.)).w(u(3.)).h(u(50.)).when(field_focus && caret_on, |caret| caret.bg(rgb(hue)))),
+                    )
+                    .child(div().flex_1());
                 let names = Popup::text_buttons(purpose);
                 let names = [names[0], if *show { "Hide password" } else { names[1] }, names[2]];
                 let show_button = matches!(purpose, TextFor::Password { .. });
