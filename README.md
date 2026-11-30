@@ -216,7 +216,8 @@ home screen builds.
 
 ## Run it
 
-It needs Linux with Wayland and a Vulkan driver.
+It needs Linux with Wayland and a Vulkan driver, and mpv with OpenGL (EGL)
+for Jellyfin videos.
 
 ```sh
 nix run github:Shlok-Bhakta/molcajete              # full screen
