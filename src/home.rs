@@ -764,7 +764,7 @@ impl Home {
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
-        let options = player_window_options();
+        let options = player_window_options(cx);
         let view_media = media.clone();
         // An mpv already in front (one video replacing another) keeps the
         // controls; otherwise they appear when mpv takes the focus.
@@ -1062,7 +1062,8 @@ impl Home {
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
-        let opened = cx.open_window(player_window_options(), move |_, cx| {
+        let options = player_window_options(cx);
+        let opened = cx.open_window(options, move |_, cx| {
             cx.new(|cx| {
                 let mut view = PlayerView::new(media, cx);
                 view.position = position;
@@ -1799,14 +1800,24 @@ impl Home {
 }
 
 /// The controls window: a see-through layer above every other window, mpv
-/// included, that never takes the keyboard.
-fn player_window_options() -> WindowOptions {
+/// included, that never takes the keyboard. It is as big as the screen in
+/// layout pixels, so it covers it at any resolution and scale: 3840x2160 for
+/// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
+/// box in the middle of a 4K screen at scale 1.)
+fn player_window_options(cx: &gpui::App) -> WindowOptions {
+    let screen = cx
+        .displays()
+        .iter()
+        .map(|display| display.bounds().size)
+        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
+        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
+        .unwrap_or(size(px(1920.), px(1080.)));
     WindowOptions {
         titlebar: None,
         focus: false,
         app_id: Some("molcajete-player".into()),
         window_background: WindowBackgroundAppearance::Transparent,
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(1080.)) })),
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: screen })),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "molcajete-player".into(),
             layer: Layer::Overlay,
