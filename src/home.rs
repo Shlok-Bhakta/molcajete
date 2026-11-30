@@ -856,11 +856,17 @@ impl Home {
             Event::Player(playback, _) if self.playback != Some(playback) => {}
             Event::Player(_, PlayerEvent::Exited { finished }) => {
                 // A file played to its end goes on to the next episode,
-                // unless its card was dismissed.
+                // unless its card was dismissed, in the same mpv window.
                 let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
                 match (next, self.jellyfin.clone()) {
                     (Some(media), Some(session)) => self.play(session, media, cx),
-                    _ => self.close_player(cx),
+                    // mpv waits for a next file: close it, and come back
+                    // here at once if it was in front.
+                    _ if self.screen.player_in_front() => self.leave_video(cx),
+                    _ => {
+                        jellyfin::stop_player();
+                        self.close_player(cx);
+                    }
                 }
             }
             Event::Player(_, PlayerEvent::Tracks(tracks)) => {
@@ -954,6 +960,11 @@ impl Home {
                 })
                 .detach();
             }
+        }
+        // The mpv already open plays it, and may be behind the home screen
+        // (the home button was pressed during the last video): forward.
+        if jellyfin::player_open() && !self.screen.player_in_front() {
+            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
         }
         let events = self.events.clone();
         let playback = jellyfin::play(session, media, move |playback, event| {
