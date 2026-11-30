@@ -72,13 +72,20 @@ impl Home {
         if crate::dry_launch() {
             return eprintln!("molcajete: would restart YouTube for a cast: {command:?}");
         }
-        // Waiting for the old one to close takes a moment: not on this thread.
-        std::thread::spawn(move || {
-            youtube::stop_and_wait();
-            if let Some(command) = command {
-                launch(&command);
-            }
+        // Waiting for the old one to close takes a moment: not on this
+        // thread, and one cast at a time. Casts that come together (a phone
+        // that sent twice, two phones) come down to the newest, rather than
+        // each closing the YouTube the other just opened.
+        static CASTS: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Option<String>>>> = std::sync::OnceLock::new();
+        let casts = CASTS.get_or_init(|| {
+            std::sync::Mutex::new(crate::tools::serial("casts", true, |command: Option<String>| {
+                youtube::stop_and_wait();
+                if let Some(command) = command {
+                    launch(&command);
+                }
+            }))
         });
+        let _ = casts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(command);
     }
 
     /// The virtual keyboard, made the first time it is needed.
