@@ -146,6 +146,7 @@ pub(super) fn hand_to_spare(video: Video, source: String, options: String) -> Op
         }
     };
     crate::timing::note(|| format!("play {playback}: handed to the spare mpv"));
+    (video.on_event)(playback, PlayerEvent::Minimized);
     match hand.send((video, source, options)) {
         Ok(()) => None,
         // Its thread has finished (the spare died): start a new one.

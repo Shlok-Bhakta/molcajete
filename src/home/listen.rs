@@ -97,7 +97,9 @@ impl Home {
                 self.stay_home = Some(Instant::now() + STAY_HOME);
             }
             if video {
-                self.reveal = None;
+                if let Some((_, reveal)) = self.hidden.as_mut() {
+                    *reveal = false;
+                }
                 self.player_behind(cx);
             }
         } else {

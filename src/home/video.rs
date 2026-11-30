@@ -18,11 +18,6 @@ impl Home {
         let playback = jellyfin::play(session.clone(), media.clone(), move |playback, event| {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
-        // A spare mpv waits minimized and is brought forward when it first
-        // reports; an mpv already in front (the next episode) needs nothing,
-        // unless it is the one B just stopped, still on its way out.
-        let already_up = self.screen.player_in_front() && !self.leaving_video();
-        self.reveal = (!already_up).then_some(playback);
         self.playback = Some(playback);
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());

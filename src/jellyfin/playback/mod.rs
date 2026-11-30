@@ -371,6 +371,9 @@ pub enum PlayerEvent {
     Stopped,
     /// mpv could not be started.
     Failed(String),
+    /// Handed to the spare mpv, whose window waits minimized: it has to be
+    /// brought forward. Sent before the video's first position.
+    Minimized,
 }
 
 /// The preview frame for a moment in a video, cut from Jellyfin's preview

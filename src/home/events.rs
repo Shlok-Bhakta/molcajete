@@ -89,28 +89,30 @@ impl Home {
                     });
                 }
             }
+            Event::Player(playback, PlayerEvent::Minimized) => self.hidden = Some((playback, true)),
             Event::Player(playback, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
-                    let reveal = self.reveal == Some(playback);
-                    let behind = !reveal && !self.screen.player_in_front();
+                    // A spare's first video plays in its minimized window
+                    // (spare.rs) until it is brought forward here.
+                    let hidden = self.hidden.filter(|(hidden, _)| *hidden == playback);
                     let first = handle.update(cx, |view, _, cx| {
                         let first = view.starting();
                         view.report(position, duration, paused);
-                        // The home screen was chosen while it started, and
-                        // mpv stayed behind it.
-                        if first && behind {
+                        // The home screen was chosen while it started: it
+                        // stays behind.
+                        if first && hidden.is_some_and(|(_, reveal)| !reveal) {
                             view.in_front = false;
                         }
                         cx.notify();
                         first
                     });
-                    // A spare mpv plays its first video in the window it
-                    // opened minimized (spare.rs): it comes forward now,
-                    // when its window surely exists. Asked even if mpv
-                    // looks in front already, which may be the last one.
-                    if first.unwrap_or(false) && reveal {
-                        self.reveal = None;
-                        launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+                    if first.unwrap_or(false)
+                        && let Some((_, reveal)) = hidden
+                    {
+                        self.hidden = None;
+                        if reveal {
+                            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+                        }
                     }
                 }
             }
