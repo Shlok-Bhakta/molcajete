@@ -596,6 +596,13 @@ impl Settings {
                     sound::play(Sound::Error);
                     return Outcome::Stay;
                 }
+                // Wi-Fi names are at most 32 bytes: a longer one would only
+                // fail later, after the password.
+                if name.len() > 32 {
+                    *error = Some("Network names are at most 32 letters".into());
+                    sound::play(Sound::Error);
+                    return Outcome::Stay;
+                }
                 sound::play(Sound::Select);
                 self.popup = Some(Popup::Text {
                     purpose: TextFor::Password { ssid: name, hidden: true },
