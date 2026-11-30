@@ -449,7 +449,20 @@ fn read_pads(
         }
         grabbed = now_grabbed;
         if grabbed {
-            std::thread::sleep(Duration::from_millis(30));
+            // The keyboard has the pads, and their presses are its own. gilrs
+            // is still read, for pads plugged in or out meanwhile: it takes
+            // in one such change each time it wakes for them, and changes
+            // that pile up while it is not read are lost. A pad unplugged and
+            // plugged in again with the keyboard open then never reached the
+            // home screen again.
+            if let Some((PadId::Real(id), event @ (Ev::Connected | Ev::Disconnected))) =
+                next_event(gilrs.as_mut(), preview.as_ref(), Duration::from_millis(30))
+            {
+                held.remove(&id);
+                if debug {
+                    eprintln!("molcajete: pad {id:?} {event:?}, keyboard open");
+                }
+            }
             continue;
         }
         // Wake for the next repeat that is due, or every 30 ms to notice the
@@ -477,6 +490,9 @@ fn read_pads(
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                     };
+                    if debug {
+                        eprintln!("molcajete: pad {id:?} {event:?}");
+                    }
                 }
                 Ev::Axis(Axis::RightStickX, value) => pad.rx = value,
                 Ev::Axis(Axis::RightStickY, value) => pad.ry = value,
