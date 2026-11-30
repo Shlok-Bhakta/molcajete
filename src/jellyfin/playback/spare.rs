@@ -74,12 +74,14 @@ pub(super) fn run_spare() {
     }
     let socket = player_socket(&format!("spare-{}", SPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_file(&socket);
+    let born = Instant::now();
     let child = match spawn_mpv(&socket, true) {
         Ok(child) => child,
         Err(error) => {
             eprintln!("molcajete: could not start a spare mpv: {error}");
             free_player_slot();
-            return set_spare(Spare::None);
+            set_spare(Spare::None);
+            return retry_spare(Duration::ZERO);
         }
     };
     let mpv = Mpv::new(child.id());
@@ -106,10 +108,41 @@ pub(super) fn run_spare() {
     let used = first.is_some();
     run(&mpv, stream, first, &gone, on_exit);
     // A spare that was used, even if stopped before its video loaded, gets
-    // a successor (the reaper only sees videos that loaded).
+    // a successor (the reaper only sees videos that loaded). One that died
+    // unused (mpv crashed or was killed) is tried again after a pause.
     if used {
+        SPARE_DEATHS.store(0, std::sync::atomic::Ordering::Relaxed);
         start_spare();
+    } else {
+        retry_spare(born.elapsed());
     }
+}
+
+/// Spares that died within a minute of starting, in a row.
+static SPARE_DEATHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Starts another spare after one died unused, or could not be started:
+/// after 5 seconds, twice as long for each one in a row that died within a
+/// minute of starting, and never more than 10 minutes, so an mpv that
+/// cannot start is not started over and over.
+fn retry_spare(lived: Duration) {
+    let deaths = if lived >= Duration::from_secs(60) {
+        SPARE_DEATHS.store(0, std::sync::atomic::Ordering::Relaxed);
+        0
+    } else {
+        SPARE_DEATHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    };
+    let wait = spare_wait(deaths);
+    eprintln!("molcajete: the spare mpv is gone; another in {} s", wait.as_secs());
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        start_spare();
+    });
+}
+
+/// How long to wait before the next spare after `deaths` quick deaths in a row.
+pub(super) fn spare_wait(deaths: u32) -> Duration {
+    Duration::from_secs(5).saturating_mul(1 << deaths.min(8)).min(Duration::from_secs(600))
 }
 
 /// Hands `video` to the spare mpv, waiting for one on its way. Gives it
