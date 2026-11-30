@@ -1,0 +1,380 @@
+//! Drawing the home screen: the backdrop, the shelves and their names, the
+//! clock corner, and the pages, panels and notices over them.
+
+use super::*;
+
+impl Home {
+    pub(super) fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
+        let now = Instant::now();
+        // With quick settings open, notices sit beside it rather than over it.
+        let beside = if self.quick_in_front() { quick::WIDTH + 24. } else { 0. };
+        let notice = self.notice.as_mut()?;
+        if notice.since.elapsed() >= NOTICE_TIME {
+            notice.shown.hide_at(now);
+        }
+        if notice.shown.gone_at(now) {
+            self.notice = None;
+            return None;
+        }
+        // 0 while hidden, 1 while fully shown: eases out on the way in, in
+        // on the way out.
+        let shown = notice.shown.value_at(now);
+        if notice.shown.moving_at(now) {
+            window.request_animation_frame();
+        }
+        let u = |x: f32| px(x * k);
+        // Always top right, under the clock; slides in from the right edge.
+        let right = 72. + beside + notice.nudge.0 - dx - (1. - shown) * 140.;
+        let top = 150. + notice.nudge.1 + dy;
+
+        let card = div()
+            .absolute()
+            .w(u(560.))
+            .flex()
+            .gap(u(18.))
+            .items_center()
+            .px(u(26.))
+            .py(u(18.))
+            .rounded(u(22.))
+            // True black inside, a thin coloured line around: nothing bright
+            // and solid for the panel to remember.
+            .bg(hsla(0., 0., 0., 0.92))
+            .border_2()
+            .border_color(rgb(notice.color))
+            .opacity(shown)
+            .child(div().size(u(14.)).flex_none().rounded_full().bg(rgb(notice.color)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
+                    .children((!notice.detail.is_empty()).then(|| {
+                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).truncate().child(notice.detail.clone())
+                    })),
+            );
+        Some(card.top(u(top)).right(u(right)).into_any_element())
+    }
+}
+
+impl Render for Home {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timing::frame();
+        if let Some(back) = self.back_at.take()
+            && std::env::var_os("MOLCAJETE_DEBUG").is_some()
+        {
+            eprintln!("molcajete: back in front, first frame after {:.0} ms", back.elapsed().as_secs_f64() * 1000.);
+        }
+        self.pictures.update(cx, |pictures, cx| pictures.trim(window, cx));
+        // Everything is laid out for 1920x1080 and scaled to the real screen.
+        let view = window.viewport_size();
+        self.full_screen = window.is_fullscreen().then_some(view);
+        let k = f32::from(view.width) / 1920.0;
+        let u = |x: f32| px(x * k);
+
+        // Slow loop that shifts the whole interface, so no bright pixel stays put.
+        let phase = self.started.elapsed().as_secs_f32() / DRIFT_PERIOD * std::f32::consts::TAU;
+        let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
+        let notice = self.notice_view(window, k, dx, dy);
+        let quick = self.quick_view(window, k, dx, dy);
+        let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
+        if detail.is_none() {
+            self.detail = None;
+        }
+
+        // Settings covers the whole screen, over everything else.
+        if let Some(page) = self.settings_view(window, k, dx, dy) {
+            return self.root(cx).child(page).children(quick).children(notice);
+        }
+        // The search page covers the whole screen once it is fully up; on
+        // its way in or out it is drawn on black over the shelves.
+        let search = match self.search_view(window, k, dx, dy) {
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(quick).children(notice),
+            Some((page, shown)) => {
+                Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
+            }
+            None => None,
+        };
+        let connect = self.connect_view(window, k);
+
+        let moved = ease(self.moved_at, MOVE_TIME);
+
+        // Idle care (idle.rs): a slow pan after a while, then dimming and
+        // other pictures. The first frame after input puts it all back.
+        let waits = idle::waits();
+        let idle_for = self.idle_for();
+        let panning = idle_for >= waits.pan;
+        let dimmed_for = idle_for.checked_sub(waits.dim);
+        if self.was_idle && !panning {
+            self.woke_at = Instant::now();
+            if self.idle_picture.take().is_some() {
+                let hero = self.focused().hero.clone();
+                self.backdrop.show(hero, backdrop::FADE);
+            }
+            self.idle_turn = 0;
+        }
+        self.was_idle = panning;
+        let pan = if panning {
+            self.woke_pan = idle::pan(idle_for - waits.pan);
+            self.woke_pan
+        } else {
+            self.woke_pan.scaled(1. - ease(self.woke_at, FADE_TIME))
+        };
+        if let Some(dimmed_for) = dimmed_for {
+            let turn = (dimmed_for.as_secs_f32() / waits.turn.as_secs_f32()) as usize;
+            if turn == 0 && self.idle_turn == 0 {
+                // Something to turn to: pictures that were not fetched yet.
+                self.idle_turn = usize::MAX;
+                self.fetch_heroes(12);
+            } else if turn > 0 && turn != self.idle_turn {
+                self.idle_turn = turn;
+                let showing = self.idle_picture.clone().or_else(|| self.focused().hero.clone());
+                if let Some(picture) = self.turn_picture(turn, showing.as_ref()) {
+                    self.idle_picture = Some(picture);
+                }
+            }
+        }
+
+        // The picture changes once focus has rested on a tile (backdrop.rs).
+        let wanted = self.idle_picture.clone().or_else(|| self.focused().hero.clone());
+        self.backdrop.want(wanted.as_ref());
+        let fade = if self.idle_picture.is_some() { idle::TURN_FADE } else { backdrop::FADE };
+        let waiting = self.backdrop.settle(backdrop::SETTLE, fade);
+
+        let now = Instant::now();
+        self.ribbon.follow(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len(), now);
+        // A new shelf comes in from the side it was moved to, and the one
+        // left goes out the other way (ribbon.rs).
+        let place = self.ribbon.place(now);
+        let leaving = self.ribbon.leaving(now);
+        // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
+        // focused one in the middle.
+        let shown = NAMES_SHOWN.min(self.shelves.len());
+        let first = self.shelf.saturating_sub(NAMES_SHOWN / 2).min(self.shelves.len() - shown);
+        self.names_scroll.set(first as f32 * NAME_ROW);
+        match dimmed_for {
+            Some(dimmed_for) => self.dim.jump(idle::dimmed(dimmed_for)),
+            None => self.dim.set(0.),
+        }
+        let dim = self.dim.now();
+        if moved < 1.
+            || self.dim.moving()
+            || waiting
+            || self.backdrop.moving()
+            || self.ribbon.moving(now)
+            || self.names_scroll.moving()
+            || dimmed_for.is_some_and(idle::dimming)
+            || (!panning && self.woke_at.elapsed() < FADE_TIME)
+        {
+            window.request_animation_frame();
+        }
+
+        let focused = self.focused();
+        let focused_running = self.running(focused);
+        let focused_opening = !focused_running && self.opening_now(focused);
+        let black = hsla(0., 0., 0., 1.);
+        let clear = hsla(0., 0., 0., 0.);
+
+        let art = div()
+            .absolute()
+            .top(u(dy * 0.5))
+            .right(u(-dx * 0.5))
+            .w(u(1400.))
+            .h(u(1080.))
+            .child(self.backdrop.view(k, 1400., 1080., pan))
+            // Grade the picture into black on the left and along the bottom.
+            .child(div().absolute().top_0().left_0().w(u(760.)).h_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(black, 0.),
+                linear_color_stop(clear, 1.),
+            )))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(560.)).bg(linear_gradient(
+                0.,
+                linear_color_stop(black, 0.12),
+                linear_color_stop(clear, 1.),
+            )));
+        // Soft shade behind the clock and behind the title, so they read over
+        // bright pictures: a blurred shadow of an empty box has no edges.
+        // Wider when the clock has the network and controllers beside it.
+        let corner_w = 560. + 150. * self.status.pads.len() as f32 + if self.sleep.left(Instant::now()).is_some() { 240. } else { 0. };
+        let shade = |alpha: f32, blur: f32| vec![gpui::BoxShadow::new(px(0.), px(0.), black.opacity(alpha)).blur_radius(u(blur))];
+        let readable = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            // The shadow only reaches full strength where its box is wider
+            // than the blur, so the clock's box is well past the clock.
+            .child(div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(corner_w)).h(u(240.)).shadow(shade(0.85, 80.)))
+            .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(shade(0.55, 130.)));
+
+        // The shelf names grow and shrink into place rather than jumping.
+        // Names sliding out at either end of the list fade as they go.
+        let scroll = self.names_scroll.now();
+        let names_h = shown as f32 * NAME_ROW;
+        let shelf_names = div().relative().w(u(900.)).h(u(names_h)).overflow_hidden().children(self.shelves.iter().enumerate().map(|(index, other)| {
+            let on = if index == self.shelf {
+                place.opacity
+            } else {
+                leaving.iter().find(|(left, _, _)| *left == index).map_or(0., |(_, _, place)| place.opacity)
+            };
+            let top = index as f32 * NAME_ROW - scroll;
+            let outside = (-top).max(top - (names_h - NAME_ROW)).max(0.);
+            div()
+                .absolute()
+                .left_0()
+                .top(u(top))
+                .h(u(NAME_ROW))
+                .flex()
+                .items_center()
+                .opacity((1. - outside / NAME_ROW).clamp(0., 1.))
+                .text_size(u(34. + 12. * on))
+                .text_color(mix(OVERLAY, TEXT, on))
+                .child(other.name.clone())
+        }));
+
+        // A game shows its own logo, when it has one that reads. Long
+        // titles wrap onto two smaller lines rather than running across
+        // the picture.
+        let long_title = focused.title.chars().count() > 22;
+        let title = match focused.game.as_ref().and_then(|game| logo::shown(&game.id)) {
+            Some(logo) => logo.view(k),
+            None => div()
+                .max_w(u(1000.))
+                .line_height(gpui::relative(1.05))
+                .text_size(u(if long_title { 66. } else { 92. }))
+                .text_color(rgb(TEXT))
+                .child(focused.title.clone())
+                .into_any_element(),
+        };
+
+        self.root(cx)
+            .child(art)
+            .child(readable)
+            .children(connect)
+            .child(
+                div()
+                    .absolute()
+                    .left(u(96. + dx))
+                    .top(u(64. + dy))
+                    .w(u(1728.))
+                    .h(u(952.))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(self.corner_view(k))
+                    // One shelf needs no list of shelves.
+                    .children((self.shelves.len() > 1).then_some(shelf_names))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(u(22.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    // The title and its line rise into place.
+                                    .relative()
+                                    .top(u((1. - moved) * 16.))
+                                    .opacity(if self.previous.is_some() { 0.25 + 0.75 * moved } else { 1. })
+                                    .child(title)
+                                    .child(if focused_opening {
+                                        div().text_size(u(32.)).text_color(rgb(LAVENDER)).child("Opening…")
+                                    } else if focused_running {
+                                        icons::line(
+                                            ["Running  · ".into(), Button::A.into(), "to go back  · ".into(), Button::X.into(), "to close".into()],
+                                            u(32.),
+                                            rgb(GREEN),
+                                        )
+                                    } else {
+                                        div().text_size(u(32.)).text_color(rgb(SUBTEXT)).child(focused.line.clone())
+                                    }
+                                    ),
+                            )
+                            // A new shelf's tiles slide into place as the
+                            // old one's slide away.
+                            .child(
+                                div()
+                                    .relative()
+                                    // Under the new row, so it never covers it.
+                                    .children(leaving.iter().map(|(shelf, row, place)| {
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top(u(place.top))
+                                            .opacity(place.opacity)
+                                            .child(self.row_view(*shelf, row, k))
+                                    }))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .top(u(place.top))
+                                            .opacity(place.opacity)
+                                            .child(self.ribbon_view(k)),
+                                    ),
+                            ),
+                    ),
+            )
+            // Dimmed for being idle: black over everything but the notices.
+            .children((dim > 0.).then(|| div().absolute().top_0().left_0().size_full().bg(black.opacity((1. - idle::DIM_TO) * dim))))
+            .children(search)
+            // The details page covers the shelves; notices stay on top of both.
+            .children(detail)
+            .children(quick)
+            .children(notice)
+    }
+}
+
+impl Home {
+    /// The outermost element, which has the keyboard focus: arrow keys and
+    /// the rest arrive here as actions, and typed text for the search page.
+    pub(super) fn root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .image_cache(self.pictures.clone())
+            .id("home")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.key_nav(Nav::Left, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.key_nav(Nav::Right, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.key_nav(Nav::Up, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.key_nav(Nav::Down, cx)))
+            .on_action(cx.listener(|this, _: &Select, _, cx| this.key_nav(Nav::Select, cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.key_nav(Nav::Back, cx)))
+            .on_action(cx.listener(|this, _: &Find, _, cx| {
+                // "/" is bound to Find, the keyboard's Start; on the search
+                // page it is a character.
+                if this.search_in_front() || this.settings_typing() {
+                    cx.propagate();
+                } else {
+                    this.key_nav(Nav::Search, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Details, _, cx| {
+                // Y is bound to Details; on the search page it is a letter.
+                if this.search_in_front() || this.settings_typing() {
+                    cx.propagate();
+                } else {
+                    this.key_nav(Nav::Details, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Secondary, _, cx| {
+                // X is bound to Secondary; on the search page it is a letter,
+                // so let the key press go on to `search_key`.
+                if this.search_in_front() || this.settings_typing() {
+                    cx.propagate();
+                } else {
+                    this.key_nav(Nav::Secondary, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if !this.settings_key(event, cx) {
+                    this.search_key(event, cx);
+                }
+            }))
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(hsla(0., 0., 0., 1.))
+            .font_family("Patrick Hand")
+    }
+}
