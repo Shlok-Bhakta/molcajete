@@ -76,6 +76,10 @@ pub(crate) const FADE_TIME: Duration = motion::ENTER;
 const NAMES_SHOWN: usize = 7;
 const NAME_ROW: f32 = 64.;
 
+/// Names for the shelves remembered between starts (`jellyfin::kept_shelves`).
+const KEPT_LISTS: &str = "lists";
+const KEPT_LIBRARIES: &str = "libraries";
+
 /// How long a notice stays up before it slides away.
 const NOTICE_TIME: Duration = Duration::from_secs(7);
 /// A ready update restarts the home screen only after this long without input.
@@ -820,6 +824,15 @@ impl Home {
         match Session::load() {
             Some(session) => {
                 std::thread::spawn(move || {
+                    // The shelves as they were last time, at once: after an
+                    // update the server may take seconds to answer. They
+                    // go before anything read now, which replaces them.
+                    if let Some(lists) = jellyfin::kept_shelves(&session, KEPT_LISTS) {
+                        let _ = events.unbounded_send(Event::Shelves(0, lists));
+                    }
+                    if let Some(libraries) = jellyfin::kept_shelves(&session, KEPT_LIBRARIES) {
+                        let _ = events.unbounded_send(Event::Library(libraries));
+                    }
                     if session.valid() {
                         let _ = events.unbounded_send(Event::SignedIn(session));
                     } else {
@@ -889,16 +902,28 @@ impl Home {
                 self.jellyfin = Some(session);
             }
             // A read that started earlier but finished later is stale.
+            // Reads are numbered from 1; 0 is the shelves remembered from
+            // last time, taken only before any read.
             Event::Shelves(asked, media) => {
                 crate::timing::note(|| "media shelves in".into());
-                if asked > self.shelves_asked {
+                if asked >= self.shelves_asked {
                     self.shelves_asked = asked;
+                    // Remembered in the order they are shown, so an older
+                    // read can never replace a newer one.
+                    if asked > 0
+                        && let Some(session) = &self.jellyfin
+                    {
+                        jellyfin::keep_shelves(session, KEPT_LISTS, media.clone());
+                    }
                     self.set_media_shelves(media, false);
+                    // A remembered tile had no way to fetch its background.
+                    self.want_hero();
                 }
             }
             Event::Library(media) => {
                 crate::timing::note(|| "libraries in".into());
                 self.set_media_shelves(media, true);
+                self.want_hero();
                 self.on_libraries(cx);
             }
             Event::Pictures(pictures) => self.apply_pictures(pictures),
@@ -971,6 +996,10 @@ impl Home {
             Event::QuickAudio(audio) => self.on_quick_audio(audio),
             Event::Failed(error) => {
                 self.connect_code = None;
+                // Shelves remembered from last time are no use signed out.
+                if self.jellyfin.is_none() {
+                    self.replace_shelves(|kind| matches!(kind, library::Kind::Lists | library::Kind::Library), Vec::new());
+                }
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
                     library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin());
                 }

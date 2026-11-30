@@ -4,7 +4,7 @@
 use super::*;
 
 /// Something to watch.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Media {
     pub id: String,
     /// Jellyfin's item type: Movie, Episode, Series, Season...
@@ -26,6 +26,9 @@ pub struct Media {
     pub trickplay: Option<Trickplay>,
     /// Where the tile and background pictures come from, for items read
     /// without their pictures (see `fetch_tile` and `fetch_hero`).
+    /// Not kept with remembered shelves (`kept_shelves`): the next read
+    /// has it again.
+    #[serde(skip)]
     pub art: Art,
 }
 
@@ -38,7 +41,7 @@ pub struct Art {
 
 /// Jellyfin's seek preview pictures: sheets of small frames, one every
 /// `interval` seconds, `columns` by `rows` to a sheet.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trickplay {
     pub width: u32,
     pub tile_width: u32,
@@ -49,11 +52,65 @@ pub struct Trickplay {
     pub interval: f64,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MediaShelf {
     pub name: String,
     pub items: Vec<Media>,
     /// The library it shows in full, for a search of that library alone.
     pub library: Option<String>,
+}
+
+/// The home screen's media shelves for `session`'s user, remembered
+/// between starts, so it can show them at once after an update restarts
+/// it, before the server has answered (`kept` names the set: the short
+/// lists or the libraries).
+pub fn kept_shelves(session: &Session, kept: &str) -> Option<Vec<MediaShelf>> {
+    serde_json::from_slice(&std::fs::read(kept_shelves_file(session, kept)?).ok()?).ok()
+}
+
+/// Remembers `shelves` for `kept_shelves`, when they changed. Saves are
+/// written by one thread of their own, in the order they were handed over,
+/// so the caller (the interface thread) never waits on the disk and an
+/// older set never lands after a newer one.
+pub fn keep_shelves(session: &Session, kept: &'static str, shelves: Vec<MediaShelf>) {
+    type Save = (Session, &'static str, Vec<MediaShelf>);
+    static WRITER: OnceLock<mpsc::Sender<Save>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (send, saves) = mpsc::channel::<Save>();
+        std::thread::spawn(move || {
+            while let Ok(save) = saves.recv() {
+                // Only the newest of a burst for each set is worth writing.
+                let mut newest = vec![save];
+                while let Ok(save) = saves.try_recv() {
+                    newest.retain(|(session, kept, _)| (&session.user_id, *kept) != (&save.0.user_id, save.1));
+                    newest.push(save);
+                }
+                for (session, kept, shelves) in newest {
+                    write_kept(&session, kept, &shelves);
+                }
+            }
+        });
+        send
+    });
+    let _ = writer.send((session.clone(), kept, shelves));
+}
+
+fn write_kept(session: &Session, kept: &str, shelves: &[MediaShelf]) {
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+    let (Some(path), Ok(json)) = (kept_shelves_file(session, kept), serde_json::to_vec(shelves)) else { return };
+    if std::fs::read(&path).ok().as_ref() == Some(&json) {
+        return;
+    }
+    // What has been watched is nobody else's business.
+    let _ = crate::library::write_atomic(&path, |temp| {
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(temp)?.write_all(&json)
+    });
+}
+
+fn kept_shelves_file(session: &Session, kept: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("shelves-{kept}-{}.json", encode(&session.user_id))))
 }
 
 /// Reads the home screen's media shelves. Downloads their pictures into

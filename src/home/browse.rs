@@ -80,6 +80,7 @@ pub(super) fn load(session: &Session, events: &UnboundedSender<Event>) -> bool {
             return true;
         }
     };
+    jellyfin::keep_shelves(session, super::KEPT_LIBRARIES, shelves.clone());
     let missing: Vec<Media> = shelves
         .iter()
         .flat_map(|shelf| &shelf.items)
