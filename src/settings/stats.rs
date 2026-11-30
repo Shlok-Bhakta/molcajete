@@ -141,11 +141,12 @@ pub fn parse_battery(uevent: &str) -> Option<Battery> {
         return None;
     }
     let charge = number("CAPACITY")? as f32 / 100.;
-    // Microwatts, or microamps times microvolts.
+    // Microwatts, or microamps times microvolts. Some drivers give the
+    // current a sign while discharging; the graph and its peak want the size.
     let watts = number("POWER_NOW")
         .map(|uw| uw / 1e6)
         .or_else(|| Some(number("CURRENT_NOW")? * number("VOLTAGE_NOW")? / 1e12))
-        .map(|watts| watts as f32);
+        .map(|watts| watts.abs() as f32);
     Some(Battery { charge: charge.clamp(0., 1.), status: field("STATUS").unwrap_or_default(), watts })
 }
 
@@ -471,6 +472,8 @@ mod tests {
         assert_eq!(parse_battery("POWER_SUPPLY_NAME=ADP1\nPOWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=1\n"), None);
         let with_power = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_CAPACITY=50\nPOWER_SUPPLY_POWER_NOW=7500000\n";
         assert_eq!(parse_battery(with_power).unwrap().watts, Some(7.5));
+        let signed = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_CAPACITY=50\nPOWER_SUPPLY_VOLTAGE_NOW=10000000\nPOWER_SUPPLY_CURRENT_NOW=-800000\n";
+        assert_eq!(parse_battery(signed).unwrap().watts, Some(8.));
     }
 
     #[test]

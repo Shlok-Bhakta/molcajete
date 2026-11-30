@@ -13,7 +13,10 @@ use super::{
     graph::{self, Line, color},
     nav, stats,
 };
-use crate::motion::{Curve, ease};
+use crate::{
+    icons::{self, Button, Icon, icon},
+    motion::{Curve, ease},
+};
 
 const TEXT: u32 = 0xcdd6f4;
 const SUBTEXT: u32 = 0xa6adc8;
@@ -30,6 +33,11 @@ const PANEL_LEFT: f32 = 600.;
 const PANEL_RIGHT: f32 = 1824.;
 const TITLE_TOP: f32 = 92.;
 const ROWS_TOP: f32 = 236.;
+/// How far a row sits in under the one it belongs to.
+const INDENT: f32 = 64.;
+/// A row's icon, and the room from it to the words.
+const ICON: f32 = 40.;
+const ICON_GAP: f32 = 24.;
 
 impl Settings {
     pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<AnyElement> {
@@ -102,6 +110,7 @@ impl Settings {
                     .gap(u(16.))
                     .opacity(fade)
                     .child(div().w(u(24. * focus)).h(u(10.)).rounded(u(5.)).bg(color(section.color(), 0.9 - 0.3 * entered)))
+                    .child(icon(section.icon(), u(30. + 6. * focus), color(section.color(), 0.5 + 0.4 * focus)))
                     .child(div().text_size(u(size)).text_color(words).child(section.name())),
             );
         }
@@ -118,10 +127,14 @@ impl Settings {
             .absolute()
             .left(u(PANEL_LEFT + dx))
             .top(u(TITLE_TOP + dy))
+            .flex()
+            .items_center()
+            .gap(u(28.))
             .text_size(u(96.))
             .line_height(relative(1.))
             .text_color(rgb(TEXT))
             .opacity(0.4 + 0.6 * changed)
+            .child(icon(section.icon(), u(72.), color(hue, 0.85)))
             .child(section.name());
 
         let body = if section == Section::Activity {
@@ -147,7 +160,8 @@ impl Settings {
                 }
                 let focused = focus == Some(index);
                 let grow = if focused { moved } else { 0. };
-                list = list.child(row_view(row, focused, grow, hue, k, self.started_since()).absolute().left(u(60.)).top(u(top)).w(u(width)).h(u(height)));
+                let row = row_view(row, index == 0, focused, grow, hue, k, self.started_since());
+                list = list.child(row.absolute().left(u(60.)).top(u(top)).w(u(width)).h(u(height)));
             }
             list.into_any_element()
         };
@@ -175,8 +189,23 @@ impl Settings {
         let degrees = |value: Option<f32>| value.map_or("–".to_string(), |value| format!("{value:.0}°"));
         let (w, h, gap) = (596., 212., 28.);
         let peak = |pick: &dyn Fn(&stats::Sample) -> Option<f32>| history.samples.iter().filter_map(pick).fold(0., f32::max);
-        let net_top = stats::nice_ceiling(peak(&|s| s.down).max(peak(&|s| s.up)), 125_000.);
-        let watts_top = stats::nice_ceiling(peak(&|s| s.gpu_watts).max(peak(&|s| s.battery_watts)), 20.);
+        let net_peak = peak(&|s| s.down).max(peak(&|s| s.up));
+        let net_top = stats::nice_ceiling(net_peak, 125_000.);
+        let watts_peak = peak(&|s| s.gpu_watts).max(peak(&|s| s.battery_watts));
+        let watts_top = stats::nice_ceiling(watts_peak, 20.);
+        // The graphics card's draw, as nvidia-smi reports it, else the
+        // battery's charge or discharge rate. Not the whole machine's.
+        let watts_words = match (latest.gpu_watts, latest.battery_watts) {
+            (Some(watts), _) => format!("Graphics card {watts:.0} W"),
+            (None, Some(watts)) => format!("Battery {watts:.0} W"),
+            (None, None) => "–".into(),
+        };
+        let temp_peak = peak(&|s| s.cpu_temp).max(peak(&|s| s.gpu_temp));
+        // Over each graph, its peak over the two minutes shown (the
+        // graph's own scale is rounded up from that, so it is not named).
+        // Nothing until there is a reading; a measured 0 is still a peak.
+        let measured = |pick: &dyn Fn(&stats::Sample) -> Option<f32>| history.samples.iter().any(|sample| pick(sample).is_some());
+        let peak_words = |shown: bool, words: String| if shown { format!("peak {words}") } else { String::new() };
         let memory_words = latest
             .memory_bytes
             .map(|(used, total)| format!("{:.1} of {:.0} GB", used as f64 / 1e9, total as f64 / 1e9))
@@ -191,7 +220,7 @@ impl Settings {
                 format!("CPU {}   GPU {}", degrees(latest.cpu_temp), degrees(latest.gpu_temp)),
                 vec![line("CPU", 0xfab387, |s| s.cpu_temp), line("GPU", 0xa6e3a1, |s| s.gpu_temp)],
                 100.,
-                "100°".into(),
+                peak_words(measured(&|s| s.cpu_temp.or(s.gpu_temp)), format!("{temp_peak:.0}°")),
                 slide,
                 w,
                 h,
@@ -202,7 +231,7 @@ impl Settings {
                 format!("↓ {}", latest.down.map_or("–".into(), stats::bytes_rate)),
                 vec![line("Down", 0x89dceb, |s| s.down), line("Up", 0xf5c2e7, |s| s.up)],
                 net_top,
-                stats::bytes_rate(net_top),
+                peak_words(measured(&|s| s.down.or(s.up)), stats::bytes_rate(net_peak)),
                 slide,
                 w,
                 h,
@@ -210,10 +239,10 @@ impl Settings {
             ),
             graph::card(
                 "Power",
-                latest.gpu_watts.or(latest.battery_watts).map_or("–".into(), |watts| format!("{watts:.0} W")),
+                watts_words,
                 vec![line("Graphics", 0xa6e3a1, |s| s.gpu_watts), line("Battery", 0xf9e2af, |s| s.battery_watts)],
                 watts_top,
-                format!("{watts_top:.0} W"),
+                peak_words(measured(&|s| s.gpu_watts.or(s.battery_watts)), format!("{watts_peak:.0} W")),
                 slide,
                 w,
                 h,
@@ -236,21 +265,22 @@ impl Settings {
 
     fn foot_view(&self, k: f32, dx: f32, dy: f32) -> Div {
         let u = |x: f32| px(x * k);
-        let hint = if self.popup.is_some() {
-            ""
+        const BACK: (&[Button], &str) = (&[Button::B], "back");
+        let hint: Vec<(&[Button], &str)> = if self.popup.is_some() {
+            Vec::new()
         } else if self.in_rows {
             let rows = self.rows();
             match rows.get(self.row).map(|row| &row.kind) {
-                Some(Kind::Choose { .. } | Kind::Slider(_)) => "Left and right change it    B back",
+                Some(Kind::Choose { .. } | Kind::Slider(_)) => vec![(&[Button::LeftRight][..], "change"), BACK],
                 // The cable's details open with A.
-                Some(Kind::Info(_)) if rows[self.row].key == super::Key::Cable => "A details    B back",
-                Some(Kind::Info(_) | Kind::Bar { .. }) => "B back",
-                _ => "A choose    B back",
+                Some(Kind::Info(_)) if rows[self.row].key == super::Key::Cable => vec![(&[Button::A][..], "details"), BACK],
+                Some(Kind::Info(_) | Kind::Bar { .. }) => vec![BACK],
+                _ => vec![(&[Button::A][..], "choose"), BACK],
             }
         } else if self.section() == Section::Activity {
-            "B close"
+            vec![(&[Button::B][..], "close")]
         } else {
-            "A open    B close"
+            vec![(&[Button::A][..], "open"), (&[Button::B], "close")]
         };
         let note = self.note.as_ref().map(|(text, error, at)| {
             let age = at.elapsed();
@@ -271,7 +301,7 @@ impl Settings {
             .justify_between()
             .items_center()
             .child(note.unwrap_or_else(div))
-            .child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child(hint))
+            .child(icons::hints(hint, u(26.), rgb(SUBTEXT)))
     }
 
     fn popup_view(&mut self, k: f32, dx: f32, dy: f32, hue: u32) -> Option<AnyElement> {
@@ -368,13 +398,19 @@ impl Settings {
                                 .map(|(index, name)| button(name, *focus == TextFocus::Button(index), hue, k).px(u(28.))),
                         ),
                     )
-                    .child(line(
-                        match purpose {
-                            TextFor::Password { .. } => "A on the box brings up the keyboard. Start on the keyboard joins.",
-                            TextFor::HiddenName => "A on the box brings up the keyboard. Start on the keyboard goes on to the password.",
-                        }
-                        .into(),
-                        OVERLAY,
+                    .child(icons::line(
+                        [
+                            Button::A.into(),
+                            "on the box brings up the keyboard.".into(),
+                            Button::Start.into(),
+                            match purpose {
+                                TextFor::Password { .. } => "on the keyboard joins.",
+                                TextFor::HiddenName => "on the keyboard goes on to the password.",
+                            }
+                            .into(),
+                        ],
+                        u(30.),
+                        rgb(OVERLAY),
                     ))
             }
             Popup::Trial { until, at, applied, .. } => {
@@ -412,13 +448,45 @@ fn button(label: &str, focused: bool, hue: u32, k: f32) -> Div {
         .child(label.to_string())
 }
 
-/// One row: the mark and the words on the left, the control on the right.
-fn row_view(row: &Row, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32) -> Div {
+/// One row: the mark, its icon and the words on the left, the control and
+/// quieter facts on the right. Rows that belong to the one above sit in
+/// under it, joined to it by a thin line.
+fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32) -> Div {
     let u = |x: f32| px(x * k);
     let words = if focused { rgb(TEXT).into() } else { color(TEXT, 0.66) };
+    let indent = INDENT * row.depth as f32;
+    let height = nav::Place::height(row);
+    // Down the middle of the parent's icon, through the gap above as well,
+    // so the line runs unbroken past every row in the group.
+    let tree = (row.depth > 0).then(|| {
+        div().absolute().left(u(ICON / 2. - 1.)).top(u(-ROW_GAP)).w(u(2.)).h(u(height + ROW_GAP)).bg(color(TEXT, 0.14))
+    });
     match &row.kind {
+        Kind::Heading if row.depth == 0 => {
+            // A group: a thin line across, unless it is the first thing on
+            // the page, and its name in the section's colour.
+            let rule = (!first).then(|| div().absolute().left_0().right_0().top(u(if row.label.is_empty() { height / 2. } else { 10. })).h(u(1.)).bg(color(TEXT, 0.14)));
+            return div()
+                .relative()
+                .flex()
+                .items_end()
+                .pb(u(8.))
+                .text_size(u(28.))
+                .text_color(color(hue, 0.75))
+                .children(rule)
+                .child(row.label.clone());
+        }
         Kind::Heading => {
-            return div().flex().items_end().pb(u(10.)).text_size(u(28.)).text_color(rgb(OVERLAY)).child(row.label.clone());
+            return div()
+                .relative()
+                .flex()
+                .items_end()
+                .pb(u(8.))
+                .pl(u(indent))
+                .text_size(u(26.))
+                .text_color(rgb(OVERLAY))
+                .children(tree)
+                .child(row.label.clone());
         }
         Kind::Pads(pads) => return pads_view(pads, k),
         Kind::Graphs => return div(),
@@ -455,21 +523,33 @@ fn row_view(row: &Row, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32)
                 .child(if *on { "In use" } else { "" })
                 .into_any_element(),
             Kind::Action => div().text_size(u(34.)).text_color(right_tone).child(if focused { "›" } else { "" }).into_any_element(),
-            Kind::Wifi { bars, lock, tag } => div()
+            // The signal is the row's icon; here, whether it is in use or
+            // saved, and a lock when it needs a password.
+            Kind::Wifi { lock, tag, .. } => div()
                 .flex()
                 .items_center()
-                .gap(u(22.))
+                .gap(u(18.))
                 .children(tag.map(|tag| {
-                    let tone = if tag == "Connected" { rgb(hue).into() } else { color(TEXT, 0.5) };
+                    let tone = if tag == "Connected" { rgb(hue).into() } else { color(TEXT, 0.45) };
                     div().text_size(u(30.)).text_color(tone).child(tag)
                 }))
-                .children(lock.then(|| padlock(k)))
-                .child(signal(*bars, hue, k))
+                .child(div().w(u(28.)).flex().justify_center().children(lock.then(|| icon(Icon::Lock, u(26.), color(TEXT, 0.4)))))
                 .into_any_element(),
-            Kind::Device { tag, on } => div()
-                .text_size(u(30.))
-                .text_color(if *on { rgb(hue).into() } else { color(TEXT, 0.5) })
-                .child(*tag)
+            Kind::Device { tag, on, battery } => div()
+                .flex()
+                .items_center()
+                .gap(u(26.))
+                .children(battery.map(|battery| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .text_size(u(28.))
+                        .text_color(color(TEXT, 0.45))
+                        .child(icon(Icon::battery(battery.into(), false), u(30.), color(TEXT, 0.45)))
+                        .child(format!("{battery}%"))
+                }))
+                .child(div().text_size(u(30.)).text_color(if *on { rgb(hue).into() } else { color(TEXT, 0.45) }).child(*tag))
                 .into_any_element(),
             Kind::Bar { value, used } => div()
                 .flex()
@@ -488,14 +568,27 @@ fn row_view(row: &Row, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32)
         .flex_1()
         .child(div().text_size(u(40.)).text_color(words).truncate().child(row.label.clone()))
         .children(row.sub.clone().map(|sub| div().text_size(u(26.)).text_color(color(TEXT, 0.45)).truncate().child(sub)));
+    let tone = if focused { rgb(hue).into() } else { color(hue, 0.6) };
+    // Buttons ("Select + Start") stand where the icon would, in a column
+    // wide enough for two, so the words after them line up.
+    let lead = if !row.buttons.is_empty() {
+        Some(div().flex_none().w(u(130.)).child(icons::combo(&row.buttons, u(30.), color(TEXT, if focused { 0.9 } else { 0.6 }))))
+    } else {
+        match (&row.kind, row.icon) {
+            (Kind::Wifi { bars, .. }, _) => Some(div().flex_none().child(signal(*bars, tone, k))),
+            (_, Some(drawing)) => Some(div().flex_none().child(icon(drawing, u(ICON), tone))),
+            _ => None,
+        }
+    };
     div()
         .relative()
         .flex()
         .items_center()
         .justify_between()
         .gap(u(30.))
-        .child(div().absolute().left(u(-46.)).top(u(nav::Place::height(row) / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
-        .child(label)
+        .child(div().absolute().left(u(-46.)).top(u(height / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
+        .children(tree)
+        .child(div().flex().items_center().gap(u(ICON_GAP)).pl(u(indent)).min_w_0().flex_1().children(lead).child(label))
         .child(div().flex_none().child(right))
 }
 
@@ -524,23 +617,15 @@ fn meter(value: f32, hue: u32, focused: bool, k: f32) -> Div {
         .child(div().h_full().w(u(300. * value.clamp(0., 1.))).rounded(u(6.)).bg(color(hue, if focused { 0.95 } else { 0.6 })))
 }
 
-/// Four rising bars, as many lit as the signal is strong.
-fn signal(bars: u8, hue: u32, k: f32) -> Div {
-    let u = |x: f32| px(x * k);
-    div().h(u(30.)).flex().items_end().gap(u(5.)).children((1..=4u8).map(|bar| {
-        div().w(u(8.)).h(u(6. + 6. * bar as f32)).rounded(u(3.)).bg(if bar <= bars { color(hue, 0.85) } else { color(TEXT, 0.2) })
-    }))
-}
-
-/// A small padlock: a hoop over a body, in dim lines.
-fn padlock(k: f32) -> Div {
+/// The Wi-Fi fan, its arcs lit as far as the signal is strong (0 to 4
+/// bars) over the whole fan drawn faintly.
+fn signal(bars: u8, tone: gpui::Hsla, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     div()
-        .w(u(20.))
-        .h(u(24.))
         .relative()
-        .child(div().absolute().top_0().left(u(4.)).w(u(12.)).h(u(14.)).rounded(u(6.)).border_2().border_color(color(TEXT, 0.5)))
-        .child(div().absolute().bottom_0().left_0().w(u(20.)).h(u(13.)).rounded(u(3.)).bg(color(TEXT, 0.5)))
+        .size(u(ICON))
+        .child(icon(Icon::Wifi, u(ICON), color(TEXT, 0.16)).absolute().top_0().left_0())
+        .child(icon(Icon::wifi(bars), u(ICON), tone).absolute().top_0().left_0())
 }
 
 /// The controllers as cards, one per pad, with a coloured dot each.
@@ -559,8 +644,9 @@ fn pads_view(pads: &[super::controllers::Pad], k: f32) -> Div {
             .flex()
             .flex_col()
             .gap(u(8.))
-            // A ring, so it is not taken for the focus mark.
-            .child(div().flex_none().size(u(22.)).rounded_full().border_2().border_color(color(dot, if empty { 0.3 } else { 0.9 })))
+            // Each pad in its own colour, in lines, so it is not taken for
+            // the focus mark.
+            .child(icon(Icon::Gamepad, u(36.), color(dot, if empty { 0.3 } else { 0.9 })))
             .child(div().text_size(u(30.)).line_height(relative(1.15)).text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
             .child(div().text_size(u(24.)).text_color(color(TEXT, 0.5)).child(link))
     };

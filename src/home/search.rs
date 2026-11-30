@@ -22,6 +22,7 @@ use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelu
 use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse, clock};
 use crate::{
     grab::Dir,
+    icons::{self, Button, Part},
     input::Nav,
     motion::{self, Highlight, Presence, Tween, ease, mix},
     jellyfin::{self, Media},
@@ -599,17 +600,23 @@ impl Home {
 
         let body = if search.results.is_empty() {
             search.drawn.set(0);
-            let (title, hint) = match &search.looking {
+            let (title, hint): (&str, Vec<Part>) = match &search.looking {
                 Looking::Idle => (
                     "Type a name",
-                    "A show, a movie or an episode.  Start or Enter goes to the results, B goes back.".to_string(),
+                    vec![
+                        "A show, a movie or an episode.".into(),
+                        Button::Start.into(),
+                        "or Enter goes to the results,".into(),
+                        Button::B.into(),
+                        "goes back.".into(),
+                    ],
                 ),
-                Looking::Waiting => ("Looking…", String::new()),
+                Looking::Waiting => ("Looking…", Vec::new()),
                 Looking::Found => (
                     "No matches",
-                    format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()),
+                    vec![format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()).into()],
                 ),
-                Looking::Failed(error) => ("Search did not work", error.clone()),
+                Looking::Failed(error) => ("Search did not work", vec![error.clone().into()]),
             };
             div()
                 .flex()
@@ -619,13 +626,7 @@ impl Home {
                 .pl(u(10.))
                 .opacity(fresh)
                 .child(div().text_size(u(56.)).text_color(rgb(TEXT)).child(title))
-                .child(
-                    div()
-                        .max_w(u(1400.))
-                        .text_size(u(30.))
-                        .text_color(rgb(if matches!(search.looking, Looking::Failed(_)) { RED } else { SUBTEXT }))
-                        .child(hint),
-                )
+                .child(icons::line(hint, u(30.), rgb(if matches!(search.looking, Looking::Failed(_)) { RED } else { SUBTEXT })).max_w(u(1400.)))
                 .into_any_element()
         } else {
 

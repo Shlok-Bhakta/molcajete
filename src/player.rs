@@ -18,6 +18,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::{
+    icons::{self, Button},
     input::Nav,
     jellyfin::{Episode, Media, Track},
     motion::{self, Highlight, Presence, Tween, mix},
@@ -847,19 +848,17 @@ impl PlayerView {
         });
 
         // A and B answer a pop-up first (see `Home::player_nav`).
-        let first = if self.scrub.is_some() {
-            "A go there  ·  B cancel"
+        let mut items: Vec<(&[Button], &str)> = if self.scrub.is_some() {
+            vec![(&[Button::A][..], "go there"), (&[Button::B], "cancel")]
         } else if self.skip_up() {
-            "A skip opening  ·  B dismiss"
+            vec![(&[Button::A][..], "skip opening"), (&[Button::B], "dismiss")]
         } else if self.next_up() {
-            "A next episode  ·  B dismiss"
+            vec![(&[Button::A][..], "next episode"), (&[Button::B], "dismiss")]
         } else {
-            "A pause"
+            vec![(&[Button::A][..], "pause")]
         };
-        let hint = div()
-            .text_size(u(22.))
-            .text_color(rgb(SUBTEXT))
-            .child(format!("{first}  ·  ◀ ▶ scrub  ·  ▲ ▼ chapters  ·  X audio and subtitles"));
+        items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], "chapters"), (&[Button::X], "audio and subtitles")]);
+        let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
         let remaining = (length - shown).max(0.);
         // When it ends if played from here without stopping.
         let ends = (length > 0.).then(|| format!("Ends at {}", wall_clock(length - self.position)));

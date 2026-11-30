@@ -537,3 +537,38 @@ fn preview_opens_where_asked() {
     page.preview("network:password");
     assert!(page.typing());
 }
+
+#[test]
+fn what_a_switch_turns_on_sits_in_under_it() {
+    let page = page();
+    let rows = page.rows_of(Section::Network);
+    let depth = |key: Key| rows.iter().find(|row| row.key == key).map(|row| row.depth);
+    assert_eq!(depth(Key::Cable), Some(0));
+    assert_eq!(depth(Key::WifiSwitch), Some(0));
+    assert_eq!(depth(Key::Wifi("Home".into())), Some(1));
+    assert_eq!(depth(Key::WifiScan), Some(1));
+    assert_eq!(depth(Key::WifiHidden), Some(1));
+    // A line between the cable and Wi-Fi.
+    let switch = rows.iter().position(|row| row.key == Key::WifiSwitch).unwrap();
+    assert_eq!(rows[switch - 1].kind, Kind::Heading);
+    // Bluetooth's devices sit under its switch, drawn as what they are, with
+    // the battery handed to the right-hand side rather than the words.
+    let devices: Vec<Row> = page.rows_of(Section::Bluetooth).into_iter().filter(|row| matches!(row.key, Key::Bt(_))).collect();
+    assert!(!devices.is_empty());
+    for device in devices {
+        assert_eq!((device.depth, device.icon, device.sub.as_deref()), (1, Some(Icon::Gamepad), Some("Controller")));
+    }
+}
+
+#[test]
+fn every_row_has_a_drawing_and_the_guide_shows_buttons() {
+    let page = page();
+    for section in [Section::Network, Section::Bluetooth, Section::Controllers, Section::Sound, Section::Power] {
+        for row in page.rows_of(section).iter().filter(|row| nav::Place::focusable(*row)) {
+            assert!(row.icon.is_some() || !row.buttons.is_empty() || matches!(row.kind, Kind::Wifi { .. }), "{section:?} {:?}", row.key);
+        }
+    }
+    let guide: Vec<Vec<Button>> = page.rows_of(Section::Controllers).into_iter().filter(|row| matches!(row.key, Key::Guide(_))).map(|row| row.buttons).collect();
+    assert!(guide.contains(&vec![Button::Select, Button::Start]));
+    assert!(guide.iter().all(|buttons| !buttons.is_empty()));
+}

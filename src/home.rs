@@ -35,6 +35,7 @@ use crate::{
     Back, Details, Down, Left, Right, Secondary, Select, Up,
     detail::{self, Detail},
     grab::{self, Key},
+    icons::{self, Button},
     input::{self, Nav},
     keyboard::{self, Action, Board, KeyboardView, Typist},
     jellyfin::{self, MediaShelf, PlayerEvent, Session},
@@ -1243,7 +1244,7 @@ impl Home {
                                         })),
                                 ),
                         )
-                        .child(div().text_size(u(22.)).text_color(rgb(OVERLAY)).child("B to put this away")),
+                        .child(icons::line([Button::B.into(), "to put this away".into()], u(22.), rgb(OVERLAY))),
                 )
                 .into_any_element(),
         )
@@ -1853,15 +1854,15 @@ impl Render for Home {
                                     .top(u((1. - moved) * 16.))
                                     .opacity(if self.previous.is_some() { 0.25 + 0.75 * moved } else { 1. })
                                     .child(title)
-                                    .child(
-                                        div()
-                                            .text_size(u(32.))
-                                            .text_color(rgb(if focused_running { GREEN } else { SUBTEXT }))
-                                            .child(if focused_running {
-                                                "Running  ·  A to go back  ·  X to close".to_string()
-                                            } else {
-                                                focused.line.clone()
-                                            }),
+                                    .child(if focused_running {
+                                        icons::line(
+                                            ["Running  · ".into(), Button::A.into(), "to go back  · ".into(), Button::X.into(), "to close".into()],
+                                            u(32.),
+                                            rgb(GREEN),
+                                        )
+                                    } else {
+                                        div().text_size(u(32.)).text_color(rgb(SUBTEXT)).child(focused.line.clone())
+                                    }
                                     ),
                             )
                             // A new shelf's tiles slide into place as the

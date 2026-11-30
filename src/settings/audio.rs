@@ -13,6 +13,7 @@
 //! ```
 
 use super::run;
+use crate::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
@@ -84,6 +85,16 @@ pub fn friendly(name: &str) -> String {
         "Laptop speakers".into()
     } else {
         name.to_string()
+    }
+}
+
+/// The drawing for an output, by its friendly name.
+pub fn icon(friendly: &str) -> Icon {
+    match friendly {
+        "TV (HDMI)" => Icon::Tv,
+        "Streaming (Sunshine)" => Icon::Globe,
+        "Headphones" => Icon::Headphones,
+        _ => Icon::Speaker,
     }
 }
 
