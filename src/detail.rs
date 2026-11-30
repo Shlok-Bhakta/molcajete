@@ -318,7 +318,7 @@ impl Detail {
         let (Some(details), Some(series)) = (&self.details, self.series_id()) else { return };
         let around = [self.season.checked_sub(1), Some(self.season + 1)];
         for season in around.into_iter().flatten().filter_map(|index| details.seasons.get(index)) {
-            if self.episodes.contains_key(&season.id) || jellyfin::cached_episodes(&self.session, &season.id).is_some() {
+            if self.episodes.contains_key(&season.id) || jellyfin::has_cached_episodes(&self.session, &season.id) {
                 continue;
             }
             let (session, series, season) = (self.session.clone(), series.clone(), season.id.clone());
@@ -415,7 +415,9 @@ impl Detail {
                 // Keep pictures already fetched for these episodes.
                 if let Some(old) = self.episodes.get(&season) {
                     for episode in &mut list {
-                        if let Some(same) = old.iter().find(|other| other.media.id == episode.media.id) {
+                        if let Some(same) = old.iter().find(|other| other.media.id == episode.media.id)
+                            && same.still.is_some()
+                        {
                             episode.still = same.still.clone();
                         }
                     }
@@ -1198,19 +1200,41 @@ fn fetch_season(page: u64, session: Session, series: String, season: String, del
 pub fn read_ahead(session: &Session, media: &Media) {
     static READING: OnceLock<std::sync::Mutex<HashSet<String>>> = OnceLock::new();
     let reading = || READING.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if jellyfin::cached_details(session, media).is_some() || !reading().insert(media.id.clone()) {
+    let read = jellyfin::cached_details(session, media).is_some_and(|details| {
+        details.season_id.as_ref().is_none_or(|season| jellyfin::has_cached_episodes(session, season))
+    });
+    if read || !reading().insert(media.id.clone()) {
         return;
     }
     let (session, media) = (session.clone(), media.clone());
     std::thread::spawn(move || {
         let started = Instant::now();
-        if let Ok(details) = jellyfin::details(&session, &media, |_| {}, |_| {})
-            && let (Some(series), Some(season)) = (series_of(&media), details.season_id.as_ref())
-            && let Ok(episodes) = jellyfin::episodes(&session, &series, season)
-        {
-            let start = start_at(&episodes, Some(&details));
-            for episode in episodes.iter().skip(start.saturating_sub(1)).take(STILLS_AHEAD).filter(|episode| episode.still.is_none()) {
-                jellyfin::still(&session, &episode.media.id);
+        let series = series_of(&media);
+        // The season's episodes are read as soon as the season is known
+        // (from the tile, or once the details know what Play starts), not
+        // after the details' pictures.
+        let read_season = |season: &str| {
+            let (session, series, season) = (session.clone(), series.clone(), season.to_string());
+            std::thread::spawn(move || jellyfin::episodes(&session, series.as_deref()?, &season).ok())
+        };
+        let mut episodes = match media.kind.as_str() {
+            "Season" => Some(read_season(&media.id)),
+            "Episode" => media.season_id.as_deref().map(read_season),
+            _ => None,
+        };
+        let details = jellyfin::details(&session, &media, |_| {}, |season| {
+            episodes.get_or_insert_with(|| read_season(season));
+        });
+        if let Ok(details) = details {
+            let episodes = match episodes {
+                Some(reading) => reading.join().ok().flatten(),
+                None => details.season_id.as_deref().and_then(|season| read_season(season).join().ok().flatten()),
+            };
+            if let Some(episodes) = episodes {
+                let start = start_at(&episodes, Some(&details));
+                for episode in episodes.iter().skip(start.saturating_sub(1)).take(STILLS_AHEAD).filter(|episode| episode.still.is_none()) {
+                    jellyfin::still(&session, &episode.media.id);
+                }
             }
         }
         crate::timing::note(|| format!("read ahead {} in {:.0} ms", media.title, crate::timing::ms(started)));

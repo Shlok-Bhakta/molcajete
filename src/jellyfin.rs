@@ -77,10 +77,8 @@ fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value>
         .build()
         .header("Authorization", authorization(token))
         .call()
-        .map_err(|error| error.to_string())?
-        .body_mut()
-        .read_json()
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string())
+        .and_then(|mut response| response.body_mut().read_json().map_err(|error| error.to_string()));
     crate::timing::note(|| format!("GET {:.0} ms {}{path}", crate::timing::ms(asked), if answer.is_ok() { "" } else { "FAILED " }));
     answer
 }
@@ -649,6 +647,7 @@ const DETAIL_FIELDS: &str = "Fields=Overview,Path,ParentId,Chapters,Trickplay,Ge
 /// have the pictures too, downloaded the first time, and are kept for
 /// `cached_details`.
 pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), season: impl FnOnce(&str)) -> Result<Details> {
+    let generation = details_cache().generation;
     let user = &session.user_id;
     let token = session.token.as_str();
     let root = match opened.kind.as_str() {
@@ -703,7 +702,7 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
     });
     details.logo = logo;
     details.backdrop = backdrop;
-    remember_details(session, opened, &details);
+    remember_details(generation, session, opened, &details);
     Ok(details)
 }
 
@@ -795,18 +794,26 @@ fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<
 /// A cache of the last `limit` things read, by user and id. Pages are read
 /// ahead as focus rests on tiles, so without a limit an evening of browsing
 /// would keep every show's page.
+///
+/// `clear` starts a new generation: a read that started before it (and so
+/// may have the old watched marks) is not kept when it finishes after.
 struct Kept<V> {
     limit: usize,
     next: u64,
+    generation: u64,
     items: std::collections::BTreeMap<(String, String), (u64, V)>,
 }
 
 impl<V: Clone> Kept<V> {
     const fn new(limit: usize) -> Self {
-        Kept { limit, next: 0, items: std::collections::BTreeMap::new() }
+        Kept { limit, next: 0, generation: 0, items: std::collections::BTreeMap::new() }
     }
 
-    fn insert(&mut self, key: (String, String), value: V) {
+    /// Keeps `value` if it was read in this generation.
+    fn insert(&mut self, generation: u64, key: (String, String), value: V) {
+        if generation != self.generation {
+            return;
+        }
         if self.items.len() >= self.limit
             && !self.items.contains_key(&key)
             && let Some(oldest) = self.items.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone())
@@ -821,8 +828,13 @@ impl<V: Clone> Kept<V> {
         self.items.get(key).map(|(_, value)| value.clone())
     }
 
+    fn contains(&self, key: &(String, String)) -> bool {
+        self.items.contains_key(key)
+    }
+
     fn clear(&mut self) {
         self.items.clear();
+        self.generation += 1;
     }
 }
 
@@ -839,8 +851,8 @@ fn details_cache() -> std::sync::MutexGuard<'static, DetailsCache> {
     CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn remember_details(session: &Session, opened: &Media, details: &Details) {
-    details_cache().insert((session.user_id.clone(), opened.id.clone()), details.clone());
+fn remember_details(generation: u64, session: &Session, opened: &Media, details: &Details) {
+    details_cache().insert(generation, (session.user_id.clone(), opened.id.clone()), details.clone());
 }
 
 /// The details read the last time `opened` was opened, if it has been
@@ -864,6 +876,11 @@ type EpisodesCache = Kept<Vec<Episode>>;
 fn episodes_cache() -> std::sync::MutexGuard<'static, EpisodesCache> {
     static CACHE: Mutex<EpisodesCache> = Mutex::new(Kept::new(SEASONS_KEPT));
     CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether `cached_episodes` has a season, without reading it.
+pub fn has_cached_episodes(session: &Session, season_id: &str) -> bool {
+    episodes_cache().contains(&(session.user_id.clone(), season_id.to_string()))
 }
 
 /// The episodes of a season as last read, if they have been since anything
@@ -926,6 +943,7 @@ const LIGHT_LOGO: f64 = 0.08;
 /// The episodes of one season, with the pictures already downloaded (the
 /// rest come from `still`). Kept for `cached_episodes`.
 pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<Vec<Episode>> {
+    let generation = episodes_cache().generation;
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&{DETAIL_FIELDS}"), token)?;
@@ -933,7 +951,7 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     for episode in &mut episodes {
         episode.still = kept_still(&episode.media.id);
     }
-    episodes_cache().insert((user.clone(), season_id.to_string()), episodes.clone());
+    episodes_cache().insert(generation, (user.clone(), season_id.to_string()), episodes.clone());
     Ok(episodes)
 }
 
@@ -1577,12 +1595,12 @@ mod tests {
     fn keeps_only_the_latest_reads() {
         let mut kept = Kept::new(2);
         let key = |id: &str| ("user".to_string(), id.to_string());
-        kept.insert(key("a"), 1);
-        kept.insert(key("b"), 2);
+        kept.insert(0, key("a"), 1);
+        kept.insert(0, key("b"), 2);
         // Read again: newest now, and nothing is pushed out.
-        kept.insert(key("a"), 3);
+        kept.insert(0, key("a"), 3);
         assert_eq!((kept.get(&key("a")), kept.get(&key("b"))), (Some(3), Some(2)));
-        kept.insert(key("c"), 4);
+        kept.insert(0, key("c"), 4);
         assert_eq!((kept.get(&key("a")), kept.get(&key("b")), kept.get(&key("c"))), (Some(3), None, Some(4)));
     }
 
@@ -1593,10 +1611,14 @@ mod tests {
         let opened = from_tile(json!({ "Id": "cached", "Type": "Movie" }));
         let item = json!({ "Id": "cached", "Type": "Movie", "Name": "Kept" });
         assert!(cached_details(&session, &opened).is_none());
-        remember_details(&session, &opened, &describe(&item, &opened, Vec::new(), None));
+        let generation = details_cache().generation;
+        remember_details(generation, &session, &opened, &describe(&item, &opened, Vec::new(), None));
         assert_eq!(cached_details(&session, &opened).map(|details| details.title).as_deref(), Some("Kept"));
         assert!(cached_details(&other, &opened).is_none());
         forget_details();
+        assert!(cached_details(&session, &opened).is_none());
+        // A read that started before something was watched is not kept.
+        remember_details(generation, &session, &opened, &describe(&item, &opened, Vec::new(), None));
         assert!(cached_details(&session, &opened).is_none());
     }
 
