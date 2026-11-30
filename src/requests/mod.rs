@@ -19,7 +19,7 @@ pub mod servers;
 mod view;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -144,12 +144,15 @@ pub enum Update {
     /// Results for search number `u64`.
     Found(u64, Result<Vec<Found>, String>),
     Poster(u64, PathBuf),
-    /// What A on a result or a request found out.
-    Details(Result<Details, String>),
+    /// What A on a result or a request found out, for ask number `u64`.
+    Details(u64, Result<Details, String>),
     Requested(String, Result<(), String>),
     /// The requests for filter number `usize`, with the counts.
     Tracked(usize, Result<(Counts, Vec<Tracked>), String>),
-    Titles(Vec<((MediaType, u64), String)>),
+    /// Every request, for telling when one becomes available.
+    Snapshot(Vec<Tracked>),
+    /// Titles were added to the shared map: draw again.
+    Titles,
     /// The downloads, and what could not be read.
     Downloads(Vec<Download>, Vec<String>),
     Checked(Service, Result<String, String>),
@@ -185,6 +188,11 @@ pub struct Requests {
     counts: Option<Counts>,
     tracked: Option<Result<Vec<Tracked>, String>>,
     request_row: usize,
+    /// The last unfiltered list read, to tell what became available since.
+    seen: Option<Vec<Tracked>>,
+    /// Numbers each details lookup; answers to older ones, or from before
+    /// focus moved, are dropped.
+    details_asked: u64,
     // Downloads.
     downloads: Option<Vec<Download>>,
     download_errors: Vec<String>,
@@ -229,6 +237,8 @@ impl Requests {
             counts: None,
             tracked: None,
             request_row: 0,
+            seen: None,
+            details_asked: 0,
             downloads: None,
             download_errors: Vec::new(),
             download_row: 0,
@@ -381,8 +391,11 @@ impl Requests {
                     found.picture = Some(path.clone());
                 }
             }
-            Update::Details(Ok(details)) => self.on_details(details),
-            Update::Details(Err(error)) => self.say(error, true),
+            // Only the answer to the last A, with focus still there and
+            // no box open.
+            Update::Details(asked, _) if asked != self.details_asked || self.popup.is_some() => {}
+            Update::Details(_, Ok(details)) => self.on_details(details),
+            Update::Details(_, Err(error)) => self.say(error, true),
             Update::Requested(title, Ok(())) => {
                 sound::play(Sound::Select);
                 self.say(format!("Asked for {title}"), false);
@@ -399,16 +412,6 @@ impl Requests {
                 }
                 match result {
                     Ok((counts, tracked)) => {
-                        // Only the unfiltered list knows everything that changed.
-                        if filter == 0 {
-                            let before = self.tracked.as_ref().and_then(|old| old.as_ref().ok()).map(Vec::as_slice);
-                            for id in api::newly_available(before, &tracked) {
-                                if let Some(request) = tracked.iter().find(|request| request.id == id) {
-                                    let title = self.title_of(request.kind, request.tmdb_id).unwrap_or_else(|| request.kind.word().to_string());
-                                    self.notices.push((format!("{title} is ready"), "Downloaded and in Jellyfin".into()));
-                                }
-                            }
-                        }
                         self.counts = Some(counts);
                         self.request_row = self.request_row.min(tracked.len());
                         self.tracked = Some(Ok(tracked));
@@ -416,11 +419,17 @@ impl Requests {
                     Err(error) => self.tracked = Some(Err(error)),
                 }
             }
-            Update::Titles(found) => {
-                if let Ok(mut titles) = self.titles.lock() {
-                    titles.extend(found);
+            Update::Snapshot(all) => {
+                for id in api::newly_available(self.seen.as_deref(), &all) {
+                    if let Some(request) = all.iter().find(|request| request.id == id) {
+                        let title = self.title_of(request.kind, request.tmdb_id).unwrap_or_else(|| request.kind.word().to_string());
+                        self.notices.push((format!("{title} is ready"), "Downloaded and in Jellyfin".into()));
+                    }
                 }
+                self.seen = Some(all);
             }
+            // The poll has put them in the shared map already: only drawn again.
+            Update::Titles => {}
             Update::Downloads(items, errors) => {
                 self.download_row = self.download_row.min(items.len().saturating_sub(1));
                 self.downloads = Some(items);
@@ -434,6 +443,9 @@ impl Requests {
     }
 
     fn on_details(&mut self, details: Details) {
+        if details.adult {
+            return self.say("That one is not offered here", false);
+        }
         // The grid shows what is true now.
         for found in self.results.iter_mut().filter(|found| found.tmdb_id == details.tmdb_id && found.kind == details.kind) {
             found.state = details.state;
@@ -513,8 +525,9 @@ impl Requests {
     }
 
     fn ask_details(&mut self, kind: MediaType, tmdb_id: u64) {
-        let (server, send) = (self.jellyseerr(), self.send.clone());
-        std::thread::spawn(move || send(Update::Details(api::details(&server, kind, tmdb_id))));
+        self.details_asked += 1;
+        let (server, send, asked) = (self.jellyseerr(), self.send.clone(), self.details_asked);
+        std::thread::spawn(move || send(Update::Details(asked, api::details(&server, kind, tmdb_id))));
     }
 
     fn request(&mut self, details: Details) {
@@ -581,6 +594,8 @@ impl Requests {
         };
         let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row);
         if after != before {
+            // A details answer on its way is for somewhere else now.
+            self.details_asked += 1;
             self.moved_at = Instant::now();
             sound::play(if after.0 != before.0 || after.1 != before.1 { Sound::Shelf } else { Sound::Move });
         }
@@ -819,6 +834,7 @@ fn poll_loop(
     titles: Arc<Mutex<HashMap<(MediaType, u64), String>>>,
 ) {
     let mut speeds = downloads::Speeds::default();
+    let mut adult: HashSet<(MediaType, u64)> = HashSet::new();
     while alive.load(Ordering::Relaxed) {
         poll_now.store(false, Ordering::Relaxed);
         let servers = servers.lock().map(|servers| servers.clone()).unwrap_or_default();
@@ -826,28 +842,48 @@ fn poll_loop(
         let filter_at = filter.load(Ordering::Relaxed);
         let (_, filter_name) = api::FILTERS[filter_at.min(api::FILTERS.len() - 1)];
 
-        // Requests, and the titles the list leaves out.
-        let tracked = api::counts(&seerr).and_then(|counts| Ok((counts, api::requests(&seerr, filter_name)?)));
+        // Requests first, so they show at once, then the titles the list
+        // leaves out. What TMDB marks adult is never listed.
+        let all = api::requests(&seerr, "all");
+        let shown = if filter_name == "all" { all.clone() } else { api::requests(&seerr, filter_name) };
+        let tracked = api::counts(&seerr).and_then(|counts| Ok((counts, shown?)));
         let processing = match (&tracked, filter_name) {
             (Ok((_, list)), "processing") => Ok(list.clone()),
             _ => api::requests(&seerr, "processing"),
         };
+        let publish = |adult: &HashSet<(MediaType, u64)>| {
+            send(Update::Tracked(filter_at, tracked.clone().map(|(counts, list)| (counts, without(list, adult)))));
+            if let Ok(all) = &all {
+                send(Update::Snapshot(without(all.clone(), adult)));
+            }
+        };
+        publish(&adult);
         let mut wanted: Vec<(MediaType, u64)> = Vec::new();
-        for request in tracked.iter().flat_map(|(_, list)| list).chain(processing.iter().flatten()) {
+        for request in all.iter().flatten().chain(tracked.iter().flat_map(|(_, list)| list)).chain(processing.iter().flatten()) {
             let key = (request.kind, request.tmdb_id);
-            if !wanted.contains(&key) && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
+            if !wanted.contains(&key) && !adult.contains(&key) && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
                 wanted.push(key);
             }
         }
-        let found: Vec<((MediaType, u64), String)> =
-            wanted.into_iter().filter_map(|(kind, id)| Some(((kind, id), api::details(&seerr, kind, id).ok()?.title))).collect();
+        let mut found = Vec::new();
+        let mut hidden = false;
+        for (kind, id) in wanted {
+            match api::details(&seerr, kind, id) {
+                Ok(details) if details.adult => hidden |= adult.insert((kind, id)),
+                Ok(details) => found.push(((kind, id), details.title)),
+                Err(_) => {}
+            }
+        }
         if !found.is_empty() {
             if let Ok(mut titles) = titles.lock() {
                 titles.extend(found.iter().cloned());
             }
-            send(Update::Titles(found));
+            send(Update::Titles);
         }
-        send(Update::Tracked(filter_at, tracked));
+        if hidden {
+            publish(&adult);
+        }
+        let processing = processing.map(|list| without(list, &adult));
 
         // Downloads: Jellyseerr first, then each queue that has a key.
         let mut errors = Vec::new();
@@ -884,6 +920,11 @@ fn poll_loop(
     }
 }
 
+/// The requests, less those for what TMDB marks adult.
+fn without(list: Vec<Tracked>, adult: &HashSet<(MediaType, u64)>) -> Vec<Tracked> {
+    list.into_iter().filter(|request| !adult.contains(&(request.kind, request.tmdb_id))).collect()
+}
+
 /// A service's own download queue.
 fn queue(service: Service, server: &servers::Server) -> Result<Vec<Download>, String> {
     match service {
@@ -897,11 +938,12 @@ fn queue(service: Service, server: &servers::Server) -> Result<Vec<Download>, St
     }
 }
 
-/// SABnzbd takes its key in the address, so errors have it taken out.
+/// SABnzbd only takes its key in the address, so no error repeats it.
 fn sabnzbd(server: &servers::Server, mode: &str) -> Result<serde_json::Value, String> {
     let url = format!("{}/api?mode={mode}&output=json&limit=50&apikey={}", server.url, api::encode(&server.key));
     let response = api::agent().get(&url).call();
-    let mut response = response.map_err(|error| servers::redact(&servers::redact(&error.to_string(), &server.key), &api::encode(&server.key)))?;
+    // A fixed message: the error could quote the address, key and all.
+    let mut response = response.map_err(|_| format!("Could not reach {}", server.url))?;
     let status = response.status().as_u16();
     let body: serde_json::Value = response.body_mut().read_json().unwrap_or_default();
     if let Some(error) = body["error"].as_str() {
@@ -980,7 +1022,7 @@ mod tests {
         let movie: serde_json::Value = serde_json::from_str(include_str!("fixtures/movie.json")).unwrap();
         let tv: serde_json::Value = serde_json::from_str(include_str!("fixtures/tv.json")).unwrap();
         // A new show: asked whether to request every season.
-        page.update(Update::Details(Ok(api::parse_details(MediaType::Tv, &tv).unwrap())));
+        page.update(Update::Details(0, Ok(api::parse_details(MediaType::Tv, &tv).unwrap())));
         let Some(Popup::Ask { title, body, buttons, .. }) = page.popup.clone() else { panic!("no question") };
         assert_eq!(title, "Ask for Fog Over the Bay?");
         assert_eq!(body, ["All 3 seasons"]);
@@ -988,15 +1030,29 @@ mod tests {
         page.nav(Nav::Back, false);
         assert!(page.popup.is_none());
         // Downloading: no question, a note.
-        page.update(Update::Details(Ok(api::parse_details(MediaType::Movie, &movie).unwrap())));
+        page.update(Update::Details(0, Ok(api::parse_details(MediaType::Movie, &movie).unwrap())));
         assert!(page.popup.is_none());
         assert!(page.note.as_ref().is_some_and(|(text, _, _)| text == "Night Ferry is on its way: see Downloads"));
         // Available with a Jellyfin id: Open in Jellyfin plays it.
         let mut available = api::parse_details(MediaType::Movie, &movie).unwrap();
         available.state = State::Available;
         available.jellyfin_id = Some("aa11bb22cc33".into());
-        page.update(Update::Details(Ok(available)));
+        page.update(Update::Details(0, Ok(available.clone())));
         assert_eq!(page.nav(Nav::Select, false), Outcome::Play("aa11bb22cc33".into()));
+        // An answer to an older A, or one arriving over an open box, is dropped.
+        let mut page = super::tests::page();
+        page.details_asked = 2;
+        page.update(Update::Details(1, Ok(available.clone())));
+        assert!(page.popup.is_none());
+        page.popup = Some(Popup::Text { purpose: TextFor::Query, text: "fog".into() });
+        page.update(Update::Details(2, Ok(available.clone())));
+        assert!(matches!(page.popup, Some(Popup::Text { .. })));
+        // Adult-flagged: never offered.
+        let mut page = super::tests::page();
+        let mut adult = available;
+        adult.adult = true;
+        page.update(Update::Details(0, Ok(adult)));
+        assert!(page.popup.is_none());
     }
 
     #[test]
@@ -1004,18 +1060,30 @@ mod tests {
         let mut page = page();
         let list = api::parse_requests(&serde_json::from_str(include_str!("fixtures/requests.json")).unwrap());
         page.titles.lock().unwrap().insert((MediaType::Movie, 707), "Night Ferry".into());
-        page.update(Update::Tracked(0, Ok((Counts::default(), list.clone()))));
+        page.update(Update::Snapshot(list.clone()));
         assert!(page.notices().is_empty());
+        // A failed read and another filter in between keep the comparison.
+        page.filter.store(2, Ordering::Relaxed);
+        page.update(Update::Tracked(2, Err("offline".into())));
         let mut later = list.clone();
         later[0].state = State::Available;
-        page.update(Update::Tracked(0, Ok((Counts::default(), later.clone()))));
+        page.update(Update::Snapshot(later.clone()));
         assert_eq!(page.notices(), [("Night Ferry is ready".to_string(), "Downloaded and in Jellyfin".to_string())]);
-        page.update(Update::Tracked(0, Ok((Counts::default(), later))));
+        page.update(Update::Snapshot(later.clone()));
         assert!(page.notices().is_empty());
         // An answer for a filter no longer chosen is dropped.
-        page.filter.store(2, Ordering::Relaxed);
+        page.update(Update::Tracked(2, Ok((Counts::default(), later))));
         page.update(Update::Tracked(0, Err("old".into())));
         assert!(matches!(page.tracked, Some(Ok(_))));
+        assert!(page.seen.is_some());
+    }
+
+    #[test]
+    fn adult_requests_are_left_out_of_the_lists() {
+        let list = api::parse_requests(&serde_json::from_str(include_str!("fixtures/requests.json")).unwrap());
+        let adult = HashSet::from([(MediaType::Movie, 808)]);
+        let kept: Vec<u64> = without(list, &adult).iter().map(|request| request.tmdb_id).collect();
+        assert_eq!(kept, [707, 606, 101, 202]);
     }
 
     #[test]

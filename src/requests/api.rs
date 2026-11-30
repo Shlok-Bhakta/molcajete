@@ -201,6 +201,8 @@ pub struct Details {
     pub state: State,
     pub jellyfin_id: Option<String>,
     pub seasons: Vec<u64>,
+    /// TMDB marks it adult: never offered or listed.
+    pub adult: bool,
 }
 
 pub fn parse_details(kind: MediaType, body: &Value) -> Option<Details> {
@@ -211,6 +213,7 @@ pub fn parse_details(kind: MediaType, body: &Value) -> Option<Details> {
         state: state(&body["mediaInfo"]),
         jellyfin_id: body["mediaInfo"]["jellyfinMediaId"].as_str().filter(|id| !id.is_empty()).map(String::from),
         seasons: body["seasons"].as_array().into_iter().flatten().filter_map(|season| season["seasonNumber"].as_u64()).filter(|n| *n > 0).collect(),
+        adult: body["adult"].as_bool() == Some(true),
     })
 }
 
@@ -314,7 +317,8 @@ pub fn encode(text: &str) -> String {
 }
 
 pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into()
+    // No redirects: the key header would go along to wherever they point.
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).max_redirects(0).build().into()
 }
 
 /// What went wrong, in a few words, with the key taken out.

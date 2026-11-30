@@ -1,5 +1,6 @@
 {"queue": {"status": "Downloading", "speed": "10.0 M", "kbpersec": "10240.00", "paused": false, "slots": [
   {"nzo_id": "SABnzbd_nzo_ferry", "filename": "Night.Ferry.2025.1080p.WEB", "mb": "4096.00", "mbleft": "1024.00", "percentage": "75", "timeleft": "0:01:42", "status": "Downloading", "cat": "movies"},
   {"nzo_id": "SABnzbd_nzo_fog304", "filename": "Fog.Over.the.Bay.S03E04.1080p.WEB", "mb": "1536.00", "mbleft": "768.00", "percentage": "50", "timeleft": "0:03:00", "status": "Queued", "cat": "tv"},
+  {"nzo_id": "SABnzbd_nzo_adult", "filename": "Adult.Release", "mb": "1000.00", "mbleft": "500.00", "percentage": "50", "timeleft": "0:01:00", "status": "Queued", "cat": "xxx"},
   {"nzo_id": "SABnzbd_nzo_manual", "filename": "Some.Linux.ISO", "mb": "2048.00", "mbleft": "2048.00", "percentage": "0", "timeleft": "1:00:05:00", "status": "Paused", "cat": "*"}
 ]}}

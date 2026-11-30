@@ -165,6 +165,7 @@ pub fn from_sabnzbd(body: &Value) -> Vec<Download> {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|slot| !adult_category(slot["cat"].as_str().unwrap_or("")))
         .map(|slot| {
             let name = slot["filename"].as_str().unwrap_or("").to_string();
             let status = slot["status"].as_str().unwrap_or("");
@@ -182,6 +183,12 @@ pub fn from_sabnzbd(body: &Value) -> Vec<Download> {
             }
         })
         .collect()
+}
+
+/// A download category for adult content, whose jobs are never listed.
+pub fn adult_category(category: &str) -> bool {
+    let category = category.to_lowercase();
+    ["xxx", "adult", "porn", "erotic"].iter().any(|word| category.contains(word))
 }
 
 /// One list from every source, Jellyseerr's first. A later source's item
@@ -323,6 +330,10 @@ mod tests {
         assert_eq!(sab[0].speed, Some(10_240. * 1024.));
         assert_eq!((sab[1].speed, sab[2].speed), (None, None));
         assert_eq!(sab[2].time_left, Some(86_400 + 300));
+        // The job in the XXX category is left out.
+        assert_eq!(sab.len(), 3);
+        assert!(sab.iter().all(|item| item.id != "SABnzbd_nzo_adult"));
+        assert!(adult_category("XXX") && adult_category("adult-hd") && !adult_category("movies"));
     }
 
     #[test]
