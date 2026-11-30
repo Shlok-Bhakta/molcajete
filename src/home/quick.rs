@@ -254,13 +254,22 @@ impl Home {
                 match row {
                     Row::Volume if nav != Nav::Select => {
                         if let Some(audio) = quick.audio.as_mut() {
-                            audio.volume = step_volume(audio.volume, step);
+                            let Some(to) = next_volume(audio.volume, audio.muted, step) else {
+                                sound::play(Sound::Bump);
+                                cx.notify();
+                                return;
+                            };
                             // Turning it up means wanting to hear it.
                             if step > 0 && audio.muted {
                                 audio.muted = false;
                                 std::thread::spawn(|| audio::set_mute(false));
                             }
-                            *quick.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(audio.volume);
+                            // Only a change is set: up while muted above 100
+                            // unmutes and leaves the volume where it was.
+                            if to != audio.volume {
+                                audio.volume = to;
+                                *quick.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(to);
+                            }
                             quick.volume_changed = Some(now);
                             sound::play(Sound::Move);
                         }
@@ -541,6 +550,18 @@ fn step_volume(volume: f32, step: i32) -> f32 {
     (((volume + VOLUME_STEP * step as f32) / VOLUME_STEP).round() * VOLUME_STEP).clamp(0., 1.)
 }
 
+/// The volume one press of `step` gives, or `None` at either end, where it
+/// changes nothing, as on the Settings page's slider. Up at the top still
+/// counts when muted: turning it up unmutes.
+fn next_volume(volume: f32, muted: bool, step: i32) -> Option<f32> {
+    // Set above 100 elsewhere: up is already at the top (and keeps it).
+    if step > 0 && volume >= 1. {
+        return muted.then_some(volume);
+    }
+    let to = step_volume(volume, step);
+    (to != volume || (step > 0 && muted)).then_some(to)
+}
+
 /// Makes the output `step` along from the default one (going round) the
 /// default, and returns its id.
 fn switch_output(outputs: &mut [audio::Output], step: i32) -> u32 {
@@ -612,6 +633,20 @@ mod tests {
         assert!((step_volume(0.45, -1) - 0.40).abs() < 1e-6);
         assert_eq!(step_volume(0.98, 1), 1.);
         assert_eq!(step_volume(0.02, -1), 0.);
+    }
+
+    #[test]
+    fn the_ends_change_nothing() {
+        assert_eq!(next_volume(1., false, 1), None);
+        assert_eq!(next_volume(0., false, -1), None);
+        assert_eq!(next_volume(0., true, -1), None);
+        // Up at the top while muted unmutes.
+        assert_eq!(next_volume(1., true, 1), Some(1.));
+        assert_eq!(next_volume(0.5, false, 1), Some(0.55));
+        // Above 100 (set elsewhere): up stays put, down comes back to 100.
+        assert_eq!(next_volume(1.2, false, 1), None);
+        assert_eq!(next_volume(1.2, true, 1), Some(1.2));
+        assert_eq!(next_volume(1.2, false, -1), Some(1.));
     }
 
     #[test]
