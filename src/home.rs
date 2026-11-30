@@ -276,7 +276,8 @@ enum Event {
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
     /// News for the Settings page from its background threads.
-    Settings(u64, crate::settings::Update),
+    /// Boxed: Settings' news is large and most events are small.
+    Settings(u64, Box<crate::settings::Update>),
     /// The network and the controllers' batteries, read again.
     Status(status::Status),
     /// The sound, for the quick settings panel.
@@ -624,7 +625,7 @@ impl Home {
                 }
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
-            Event::Settings(page, update) => self.on_settings_update(page, update),
+            Event::Settings(page, update) => self.on_settings_update(page, *update),
             Event::Status(status) => self.on_status(status),
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),
@@ -988,7 +989,7 @@ impl Home {
                 && let Some(session) = self.jellyfin.clone()
             {
                 sound::play(Sound::Select);
-                self.play(session, media, cx);
+                self.play(session, *media, cx);
             }
             cx.notify();
             return;

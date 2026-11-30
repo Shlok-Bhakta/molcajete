@@ -21,7 +21,7 @@ impl Home {
         let events = self.events.clone();
         let page = Settings::next_id();
         self.settings = Some(Settings::open(page, move |update| {
-            let _ = events.unbounded_send(Event::Settings(page, update));
+            let _ = events.unbounded_send(Event::Settings(page, Box::new(update)));
         }));
         // While it is open: a pop-up's countdown, notes running out, and the
         // graphs' scroll, which wants about 15 frames a second.

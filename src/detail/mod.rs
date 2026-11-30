@@ -76,8 +76,9 @@ const TILES_BELOW: (f32, f32) = (72., 262.);
 /// News for an open page from its background threads. Each carries the
 /// page number it was asked for, so answers for a closed page are dropped.
 pub enum Update {
-    /// The words and buttons, without the pictures.
-    Details(u64, Details),
+    /// The words and buttons, without the pictures. Boxed: the details
+    /// are large and the other news small.
+    Details(u64, Box<Details>),
     /// The logo and the backdrop, which come after the words.
     Art(u64, Option<(PathBuf, f32)>, Option<PathBuf>),
     /// The season whose episodes the details' own thread has asked for,
@@ -91,7 +92,7 @@ pub enum Update {
 /// What the home screen should do after a press on the page.
 pub enum Action {
     None,
-    Play(Media),
+    Play(Box<Media>),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -212,7 +213,7 @@ impl Detail {
             // Opened before: shown at once as it was, and read again behind it.
             Some(details) => {
                 let (logo, backdrop) = (details.logo.clone(), details.backdrop.clone());
-                page.update(Update::Details(page.page, details));
+                page.update(Update::Details(page.page, Box::new(details)));
                 page.update(Update::Art(page.page, logo, backdrop));
             }
             // An episode or a season says which season to show, so its
@@ -284,7 +285,7 @@ impl Detail {
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             // The words first, so Play works while the pictures download.
-            let words = |details: &Details| send(Update::Details(page, details.clone()));
+            let words = |details: &Details| send(Update::Details(page, Box::new(details.clone())));
             let season = |season: &str| {
                 if let (true, Some(series)) = (ask_season, series) {
                     send(Update::Season(page, season.to_string()));
@@ -384,7 +385,7 @@ impl Detail {
                         .unwrap_or(0);
                 }
                 self.failed = None;
-                self.details = Some(details);
+                self.details = Some(*details);
                 if first && let Some(season) = self.season_id() {
                     if self.episodes.contains_key(&season) {
                         // Asked for as the page opened, and already in.
@@ -558,13 +559,13 @@ impl Detail {
                 Row::Buttons => match self.buttons().get(self.button) {
                     Some(Button::Resume | Button::Play) => {
                         if let Some((media, _)) = self.up_next() {
-                            return Action::Play(media);
+                            return Action::Play(Box::new(media));
                         }
                     }
                     Some(Button::FromStart) => {
                         if let Some((mut media, _)) = self.up_next() {
                             media.resume_ticks = 0;
-                            return Action::Play(media);
+                            return Action::Play(Box::new(media));
                         }
                     }
                     Some(Button::Episodes) if rows.contains(&Row::Episodes) => {
@@ -581,7 +582,7 @@ impl Detail {
                 }
                 Row::Episodes => {
                     if let Some(episode) = self.current_episodes().get(self.episode) {
-                        return Action::Play(episode.media.clone());
+                        return Action::Play(Box::new(episode.media.clone()));
                     }
                 }
             },

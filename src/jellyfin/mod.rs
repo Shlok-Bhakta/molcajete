@@ -215,21 +215,6 @@ fn sign_in(answer: std::result::Result<(), Option<u16>>) -> SignIn {
     }
 }
 
-#[cfg(test)]
-mod sign_in_tests {
-    use super::{SignIn, sign_in};
-
-    #[test]
-    fn a_server_that_does_not_answer_is_not_an_expired_sign_in() {
-        assert_eq!(sign_in(Ok(())), SignIn::Valid);
-        assert_eq!(sign_in(Err(Some(401))), SignIn::Expired);
-        assert_eq!(sign_in(Err(Some(403))), SignIn::Expired);
-        assert_eq!(sign_in(Err(Some(503))), SignIn::Unreachable);
-        assert_eq!(sign_in(Err(Some(404))), SignIn::Unreachable);
-        assert_eq!(sign_in(Err(None)), SignIn::Unreachable);
-    }
-}
-
 /// Asks the server for a Quick Connect code. Returns the code to show and
 /// the secret to wait on.
 pub fn quick_connect_start() -> Result<(String, String)> {
@@ -256,4 +241,19 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
         }
     }
     Err("The code was not approved in time".into())
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::{SignIn, sign_in};
+
+    #[test]
+    fn a_server_that_does_not_answer_is_not_an_expired_sign_in() {
+        assert_eq!(sign_in(Ok(())), SignIn::Valid);
+        assert_eq!(sign_in(Err(Some(401))), SignIn::Expired);
+        assert_eq!(sign_in(Err(Some(403))), SignIn::Expired);
+        assert_eq!(sign_in(Err(Some(503))), SignIn::Unreachable);
+        assert_eq!(sign_in(Err(Some(404))), SignIn::Unreachable);
+        assert_eq!(sign_in(Err(None)), SignIn::Unreachable);
+    }
 }
