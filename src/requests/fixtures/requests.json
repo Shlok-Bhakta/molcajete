@@ -1,0 +1,12 @@
+{
+  "pageInfo": {"pages": 1, "pageSize": 20, "results": 5, "page": 1},
+  "results": [
+    {"id": 10, "status": 2, "type": "movie", "createdAt": "2026-11-29T19:00:00.000Z", "requestedBy": {"displayName": "shlok"},
+     "media": {"tmdbId": 707, "mediaType": "movie", "status": 3, "downloadStatus": [{"externalId": 12, "downloadId": "SABnzbd_nzo_ferry", "title": "Night.Ferry.2025.1080p.WEB", "size": 4294967296, "sizeLeft": 1073741824, "status": "downloading", "timeLeft": "00:02:40", "estimatedCompletionTime": "2026-11-29T20:02:40Z", "mediaType": "movie"}]}},
+    {"id": 9, "status": 1, "type": "tv", "createdAt": "2026-11-28T10:00:00.000Z", "requestedBy": {"displayName": "guest"}, "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}],
+     "media": {"tmdbId": 606, "mediaType": "tv", "status": 2}},
+    {"id": 8, "status": 2, "type": "movie", "createdAt": "2026-11-20T10:00:00.000Z", "media": {"tmdbId": 101, "mediaType": "movie", "status": 5}},
+    {"id": 7, "status": 3, "type": "movie", "createdAt": "2026-11-19T10:00:00.000Z", "media": {"tmdbId": 808, "mediaType": "movie", "status": 1}},
+    {"id": 6, "status": 2, "type": "tv", "createdAt": "2026-11-18T10:00:00.000Z", "media": {"tmdbId": 202, "mediaType": "tv", "status": 4}}
+  ]
+}

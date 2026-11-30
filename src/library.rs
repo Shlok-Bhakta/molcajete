@@ -37,6 +37,8 @@ pub struct Item {
     pub opens_apps: bool,
     /// The tile that opens the Settings page, always the last on Home.
     pub opens_settings: bool,
+    /// The tile that opens the Requests page (src/requests).
+    pub opens_requests: bool,
     /// For Steam games: what Steam's files say about it, for the download
     /// bar on its tile.
     pub game: Option<steam::Game>,
@@ -93,6 +95,7 @@ pub fn shelves() -> Vec<Shelf> {
     }
     // The game shelves come a moment later from the home screen's watcher
     // (home/games.rs), which may first have tile pictures to make.
+    apps.push(requests_tile());
     apps.push(settings_tile());
     vec![Shelf { name: "Home".into(), items: apps, kind: Kind::Home, library: None }]
 }
@@ -134,6 +137,7 @@ fn installed_apps() -> Vec<(crate::apps::App, Item)> {
                 opens_search: false,
                 opens_apps: false,
                 opens_settings: false,
+        opens_requests: false,
                 game: None,
             };
             (app, item)
@@ -170,9 +174,10 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> u32 {
     byte(r) << 16 | byte(g) << 8 | byte(b)
 }
 
-/// Adds a tile to the Home shelf, before the Settings tile, which stays last.
+/// Adds a tile to the Home shelf, before the Requests and Settings tiles,
+/// which stay last.
 pub fn add_to_home(items: &mut Vec<Item>, item: Item) {
-    let at = items.iter().position(|item| item.opens_settings).unwrap_or(items.len());
+    let at = items.iter().position(|item| item.opens_requests || item.opens_settings).unwrap_or(items.len());
     items.insert(at, item);
 }
 
@@ -253,6 +258,7 @@ fn apps() -> Vec<Item> {
         opens_search: false,
         opens_apps: false,
         opens_settings: false,
+        opens_requests: false,
         game: None,
     };
     vec![
@@ -398,6 +404,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         opens_search: false,
         opens_apps: false,
         opens_settings: false,
+        opens_requests: false,
         game: Some(game.clone()),
     }
 }
@@ -438,6 +445,7 @@ pub fn connect_jellyfin() -> Item {
         opens_search: false,
         opens_apps: false,
         opens_settings: false,
+        opens_requests: false,
         game: None,
     }
 }
@@ -459,6 +467,7 @@ pub fn search_tile(shelf: &str) -> Item {
         opens_search: true,
         opens_apps: false,
         opens_settings: false,
+        opens_requests: false,
         game: None,
     }
 }
@@ -479,8 +488,43 @@ pub fn all_apps_tile() -> Item {
         opens_search: false,
         opens_apps: true,
         opens_settings: false,
+        opens_requests: false,
         game: None,
     }
+}
+
+/// The tile that opens the Requests page: ask for something new, follow
+/// what was asked for and see it download. Just before Settings.
+pub fn requests_tile() -> Item {
+    Item {
+        title: "Requests".into(),
+        line: "Ask for a show or a movie, and watch it download".into(),
+        tile: None,
+        hero: None,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: Some(Brand { icon: download_arrow(), from: 0x1b1f2e, to: 0x102018 }),
+        media: None,
+        connects_jellyfin: false,
+        opens_search: false,
+        opens_apps: false,
+        opens_settings: false,
+        opens_requests: true,
+        game: None,
+    }
+}
+
+/// An arrow into a tray for the Requests tile, in the same thin lavender
+/// lines as the gear and the magnifier.
+fn download_arrow() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/requests.svg");
+    if !path.exists() {
+        fs::create_dir_all(path.parent()?).ok()?;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M32 10 L32 40"/><path d="M20 29 L32 41 L44 29"/><path d="M12 42 L12 52 L52 52 L52 42"/></g></svg>"##;
+        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+    }
+    Some(path)
 }
 
 /// The tile that opens Settings, at the end of the Home shelf.
@@ -499,6 +543,7 @@ pub fn settings_tile() -> Item {
         opens_search: false,
         opens_apps: false,
         opens_settings: true,
+        opens_requests: false,
         game: None,
     }
 }
@@ -586,6 +631,7 @@ pub fn media_item(media: crate::jellyfin::Media) -> Item {
         opens_search: false,
         opens_apps: false,
         opens_settings: false,
+        opens_requests: false,
         game: None,
     }
 }

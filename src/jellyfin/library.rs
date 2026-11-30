@@ -292,6 +292,12 @@ pub fn fetch_hero(session: &Session, media: &Media) -> Option<PathBuf> {
     picture(owner, kind, tag.as_deref(), 1920, Some(&session.token), true)
 }
 
+/// One item by its id, as the Requests page knows it from Jellyseerr.
+pub fn item(session: &Session, id: &str) -> Result<Media> {
+    let body = get(&format!("/Users/{}/Items/{}", session.user_id, encode(id)), Some(&session.token))?;
+    media(&body, Some(&session.token), true).ok_or_else(|| "Jellyfin does not have it yet".to_string())
+}
+
 /// What library and search listings ask for. Not chapters or preview
 /// pictures: the server looks those up item by item, and nothing on these
 /// lists is played straight from them. A tile opens its details page, whose

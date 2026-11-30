@@ -15,6 +15,7 @@ mod logo;
 mod nav;
 mod previews;
 mod quick;
+mod requests;
 mod ribbon;
 mod search;
 mod settings;
@@ -266,6 +267,8 @@ pub struct Home {
     names_scroll: Tween,
     /// The Settings page, while it is open (src/settings, home/settings.rs).
     settings: Option<crate::settings::Settings>,
+    /// The Requests page, while it is open (src/requests, home/requests.rs).
+    requests: Option<crate::requests::Requests>,
     /// The quick settings panel the home button opens (quick.rs), kept
     /// while it slides away.
     quick: Option<quick::Quick>,
@@ -325,6 +328,10 @@ enum Event {
     /// News for the Settings page from its background threads.
     /// Boxed: Settings' news is large and most events are small.
     Settings(u64, Box<crate::settings::Update>),
+    /// News for the Requests page, by page number.
+    Requests(u64, crate::requests::Update),
+    /// Something the Requests page found in Jellyfin: its details page.
+    OpenMedia(jellyfin::Media),
     /// The network and the controllers' batteries, read again.
     Status(status::Status),
     /// The sound, for the quick settings panel.
@@ -502,6 +509,7 @@ impl Home {
             detail: None,
             names_scroll: Tween::new(0., MOVE_TIME),
             settings: None,
+            requests: None,
             quick: None,
             sleep: sleep::SleepTimer::default(),
             status: status::Status::default(),

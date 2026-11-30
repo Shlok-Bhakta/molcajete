@@ -1,0 +1,508 @@
+//! Jellyseerr: search, what is known about a show or movie, asking for it,
+//! and the requests made so far. Only shows and movies are ever offered:
+//! people, collections and anything TMDB marks as adult are dropped.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::servers::{Server, redact};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum MediaType {
+    Movie,
+    Tv,
+}
+
+impl MediaType {
+    fn parse(text: &str) -> Option<MediaType> {
+        match text {
+            "movie" => Some(MediaType::Movie),
+            "tv" => Some(MediaType::Tv),
+            _ => None,
+        }
+    }
+
+    pub fn path(self) -> &'static str {
+        match self {
+            MediaType::Movie => "movie",
+            MediaType::Tv => "tv",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            MediaType::Movie => "Movie",
+            MediaType::Tv => "Show",
+        }
+    }
+}
+
+/// Where a show or movie stands, from Jellyseerr's `mediaInfo` and the
+/// requests made for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    /// Nobody has asked for it: it can be requested.
+    New,
+    /// Asked for, waiting for someone to approve it.
+    Pending,
+    /// Approved and being found or downloaded.
+    Processing,
+    /// Some of it (a show's seasons) can be watched.
+    Partial,
+    Available,
+    /// The request was turned down; it can be asked for again.
+    Declined,
+    /// The request failed to reach Sonarr or Radarr.
+    Failed,
+    /// Blocked on the server: it cannot be requested.
+    Blocked,
+}
+
+impl State {
+    pub fn word(self) -> &'static str {
+        match self {
+            State::New => "Request",
+            State::Pending => "Pending",
+            State::Processing => "Processing",
+            State::Partial => "Partly available",
+            State::Available => "Available",
+            State::Declined => "Declined",
+            State::Failed => "Failed",
+            State::Blocked => "Blocked",
+        }
+    }
+
+    /// Whether A asks for it.
+    pub fn requestable(self) -> bool {
+        matches!(self, State::New | State::Declined | State::Failed)
+    }
+
+    /// Whether A plays it.
+    pub fn playable(self) -> bool {
+        matches!(self, State::Partial | State::Available)
+    }
+}
+
+/// From a `mediaInfo` object (or `null`): the media's own status first,
+/// then its requests' (Jellyseerr's MediaStatus and MediaRequestStatus).
+pub fn state(media_info: &Value) -> State {
+    match media_info["status"].as_u64() {
+        Some(5) => return State::Available,
+        Some(4) => return State::Partial,
+        Some(3) => return State::Processing,
+        Some(2) => return State::Pending,
+        Some(6) => return State::Blocked,
+        _ => {}
+    }
+    let requests: Vec<u64> = media_info["requests"].as_array().into_iter().flatten().filter_map(|request| request["status"].as_u64()).collect();
+    if requests.contains(&1) {
+        State::Pending
+    } else if requests.contains(&2) {
+        State::Processing
+    } else if requests.contains(&4) {
+        State::Failed
+    } else if requests.contains(&3) {
+        State::Declined
+    } else {
+        State::New
+    }
+}
+
+/// A search result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub tmdb_id: u64,
+    pub kind: MediaType,
+    pub title: String,
+    pub year: Option<String>,
+    pub overview: String,
+    pub poster: Option<String>,
+    pub genres: Vec<u64>,
+    pub state: State,
+    pub jellyfin_id: Option<String>,
+    /// The poster, once downloaded.
+    pub picture: Option<std::path::PathBuf>,
+}
+
+/// The kinds of thing the Type filter offers. Never more than these two.
+pub const KINDS: [(&str, Option<MediaType>); 3] = [("Everything", None), ("Movies", Some(MediaType::Movie)), ("Shows", Some(MediaType::Tv))];
+
+/// The Genre filter: a name and the TMDB genre ids (movie and TV lists
+/// differ) it covers. Ordinary genres only.
+pub const GENRES: [(&str, &[u64]); 13] = [
+    ("Any genre", &[]),
+    ("Action and adventure", &[28, 12, 10759]),
+    ("Animation", &[16]),
+    ("Comedy", &[35]),
+    ("Crime", &[80]),
+    ("Documentary", &[99]),
+    ("Drama", &[18]),
+    ("Family and kids", &[10751, 10762]),
+    ("Fantasy and sci-fi", &[14, 878, 10765]),
+    ("Horror", &[27]),
+    ("Mystery and thriller", &[9648, 53]),
+    ("Romance", &[10749]),
+    ("War and western", &[10752, 10768, 37]),
+];
+
+/// One search result, if it is a show or a movie fit to offer.
+pub fn found(item: &Value) -> Option<Found> {
+    let kind = MediaType::parse(item["mediaType"].as_str()?)?;
+    if item["adult"].as_bool() == Some(true) {
+        return None;
+    }
+    let title = item["title"].as_str().or_else(|| item["name"].as_str())?.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let date = item["releaseDate"].as_str().or_else(|| item["firstAirDate"].as_str()).unwrap_or("");
+    Some(Found {
+        tmdb_id: item["id"].as_u64()?,
+        kind,
+        title,
+        year: date.get(..4).filter(|year| year.chars().all(|c| c.is_ascii_digit())).map(String::from),
+        overview: item["overview"].as_str().unwrap_or("").to_string(),
+        poster: item["posterPath"].as_str().filter(|path| path.starts_with('/')).map(String::from),
+        genres: item["genreIds"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
+        state: state(&item["mediaInfo"]),
+        jellyfin_id: item["mediaInfo"]["jellyfinMediaId"].as_str().filter(|id| !id.is_empty()).map(String::from),
+        picture: None,
+    })
+}
+
+pub fn parse_search(body: &Value) -> Vec<Found> {
+    body["results"].as_array().into_iter().flatten().filter_map(found).collect()
+}
+
+/// The results that pass the Type and Genre filters (indexes into `KINDS`
+/// and `GENRES`).
+pub fn filter(results: &[Found], kind: usize, genre: usize) -> Vec<usize> {
+    let kind = KINDS.get(kind).and_then(|(_, kind)| *kind);
+    let genres = GENRES.get(genre).map_or(&[][..], |(_, ids)| *ids);
+    results
+        .iter()
+        .enumerate()
+        .filter(|(_, found)| kind.is_none_or(|kind| found.kind == kind))
+        .filter(|(_, found)| genres.is_empty() || found.genres.iter().any(|id| genres.contains(id)))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// What the details call adds: the state as it is now, where to play it
+/// and a show's seasons (specials left out).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    pub tmdb_id: u64,
+    pub kind: MediaType,
+    pub title: String,
+    pub state: State,
+    pub jellyfin_id: Option<String>,
+    pub seasons: Vec<u64>,
+}
+
+pub fn parse_details(kind: MediaType, body: &Value) -> Option<Details> {
+    Some(Details {
+        tmdb_id: body["id"].as_u64()?,
+        kind,
+        title: body["title"].as_str().or_else(|| body["name"].as_str()).unwrap_or("").to_string(),
+        state: state(&body["mediaInfo"]),
+        jellyfin_id: body["mediaInfo"]["jellyfinMediaId"].as_str().filter(|id| !id.is_empty()).map(String::from),
+        seasons: body["seasons"].as_array().into_iter().flatten().filter_map(|season| season["seasonNumber"].as_u64()).filter(|n| *n > 0).collect(),
+    })
+}
+
+/// The body of a request: a movie, or a show with the seasons asked for.
+pub fn request_body(details: &Details) -> Value {
+    match details.kind {
+        MediaType::Movie => json!({ "mediaType": "movie", "mediaId": details.tmdb_id }),
+        MediaType::Tv => json!({ "mediaType": "tv", "mediaId": details.tmdb_id, "seasons": details.seasons }),
+    }
+}
+
+/// The Requests tab's filter, as Jellyseerr names it.
+pub const FILTERS: [(&str, &str); 4] = [("All", "all"), ("Pending", "pending"), ("Processing", "processing"), ("Available", "available")];
+
+/// A request made earlier.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tracked {
+    pub id: u64,
+    pub tmdb_id: u64,
+    pub kind: MediaType,
+    pub state: State,
+    pub by: Option<String>,
+    pub created: String,
+    pub seasons: Vec<u64>,
+    /// What Sonarr or Radarr is downloading for it, as Jellyseerr knows.
+    pub downloads: Vec<Value>,
+}
+
+/// A request's state: its own (waiting, declined, failed) until approved,
+/// then the media's.
+pub fn request_state(request: &Value) -> State {
+    match request["status"].as_u64() {
+        Some(1) => State::Pending,
+        Some(3) => State::Declined,
+        Some(4) => State::Failed,
+        _ => match request["media"]["status"].as_u64() {
+            Some(5) => State::Available,
+            Some(4) => State::Partial,
+            Some(6) => State::Blocked,
+            // Approved, not there yet: being looked for or downloaded.
+            _ => State::Processing,
+        },
+    }
+}
+
+pub fn parse_requests(body: &Value) -> Vec<Tracked> {
+    body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|request| {
+            let media = &request["media"];
+            Some(Tracked {
+                id: request["id"].as_u64()?,
+                tmdb_id: media["tmdbId"].as_u64()?,
+                kind: MediaType::parse(media["mediaType"].as_str().or_else(|| request["type"].as_str())?)?,
+                state: request_state(request),
+                by: request["requestedBy"]["displayName"].as_str().map(String::from),
+                created: request["createdAt"].as_str().unwrap_or("").to_string(),
+                seasons: request["seasons"].as_array().into_iter().flatten().filter_map(|season| season["seasonNumber"].as_u64()).collect(),
+                downloads: media["downloadStatus"].as_array().cloned().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Counts {
+    pub total: u64,
+    pub pending: u64,
+    pub processing: u64,
+    pub available: u64,
+}
+
+pub fn parse_counts(body: &Value) -> Counts {
+    let n = |name: &str| body[name].as_u64().unwrap_or(0);
+    Counts { total: n("total"), pending: n("pending"), processing: n("processing"), available: n("available") }
+}
+
+/// Requests that became watchable since the last look, by request id:
+/// what a notice should tell about. The first look tells nothing.
+pub fn newly_available(before: Option<&[Tracked]>, now: &[Tracked]) -> Vec<u64> {
+    let Some(before) = before else { return Vec::new() };
+    now.iter()
+        .filter(|request| request.state.playable())
+        .filter(|request| before.iter().any(|old| old.id == request.id && !old.state.playable()))
+        .map(|request| request.id)
+        .collect()
+}
+
+// ------------------------------------------------------------------ calls --
+
+/// Percent-encodes text for a URL query or path.
+pub fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into()
+}
+
+/// What went wrong, in a few words, with the key taken out.
+fn failure(server: &Server, status: u16, body: &Value) -> String {
+    let message = body["message"].as_str().or_else(|| body["error"].as_str()).unwrap_or("");
+    let words = match status {
+        401 | 403 => "The API key was not accepted".to_string(),
+        404 => "Not found on the server".to_string(),
+        409 => "Already requested".to_string(),
+        _ if !message.is_empty() => message.to_string(),
+        _ => format!("The server answered {status}"),
+    };
+    redact(&words, &server.key)
+}
+
+/// Calls the service with its key in the `X-Api-Key` header.
+pub fn call(server: &Server, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    if server.key.is_empty() {
+        return Err("No API key yet: add it under Servers".into());
+    }
+    let url = format!("{}{path}", server.url);
+    let response = match (method, body) {
+        ("POST", Some(body)) => agent().post(&url).header("X-Api-Key", &server.key).send_json(body),
+        _ => agent().get(&url).header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
+    };
+    let mut response = response.map_err(|error| redact(&format!("Could not reach {}: {error}", server.url), &server.key))?;
+    let status = response.status().as_u16();
+    let body: Value = response.body_mut().read_json().unwrap_or(Value::Null);
+    if (200..300).contains(&status) { Ok(body) } else { Err(failure(server, status, &body)) }
+}
+
+pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
+    call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
+}
+
+pub fn details(server: &Server, kind: MediaType, tmdb_id: u64) -> Result<Details> {
+    let body = call(server, "GET", &format!("/api/v1/{}/{tmdb_id}", kind.path()), None)?;
+    parse_details(kind, &body).ok_or_else(|| "The server sent something unexpected".into())
+}
+
+pub fn request(server: &Server, details: &Details) -> Result<()> {
+    call(server, "POST", "/api/v1/request", Some(request_body(details))).map(|_| ())
+}
+
+pub fn counts(server: &Server) -> Result<Counts> {
+    call(server, "GET", "/api/v1/request/count", None).map(|body| parse_counts(&body))
+}
+
+pub fn requests(server: &Server, filter: &str) -> Result<Vec<Tracked>> {
+    call(server, "GET", &format!("/api/v1/request?take=30&skip=0&sort=added&filter={}", encode(filter)), None).map(|body| parse_requests(&body))
+}
+
+/// The poster at `path`, downloaded once into the cache.
+pub fn poster(path: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var("MOLCAJETE_TMDB_IMAGES").unwrap_or_else(|_| "https://image.tmdb.org/t/p".into());
+    let name: String = path.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tmdb");
+    let file = dir.join(format!("w342-{name}"));
+    if file.exists() {
+        return Some(file);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut response = agent().get(format!("{base}/w342{path}")).call().ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let bytes = response.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec().ok()?;
+    crate::library::write_atomic(&file, |temp| std::fs::write(temp, &bytes)).ok()?;
+    Some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Value {
+        let text = match name {
+            "search" => include_str!("fixtures/search.json"),
+            "movie" => include_str!("fixtures/movie.json"),
+            "tv" => include_str!("fixtures/tv.json"),
+            "requests" => include_str!("fixtures/requests.json"),
+            "count" => include_str!("fixtures/request_count.json"),
+            _ => unreachable!(),
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn search_keeps_only_shows_and_movies_and_never_adult_ones() {
+        let results = parse_search(&fixture("search"));
+        let titles: Vec<&str> = results.iter().map(|found| found.title.as_str()).collect();
+        // The person, the collection and the adult-flagged movie are gone.
+        assert_eq!(titles, ["Harbor Lights", "Fog Over the Bay", "The Tide Keepers", "Night Ferry"]);
+        assert!(results.iter().all(|found| found.tmdb_id != 404));
+        let harbor = &results[0];
+        assert_eq!((harbor.kind, harbor.year.as_deref(), harbor.state), (MediaType::Movie, Some("2024"), State::Available));
+        assert_eq!(harbor.jellyfin_id.as_deref(), Some("aa11bb22cc33"));
+        assert_eq!(harbor.poster.as_deref(), Some("/harbor.jpg"));
+        assert_eq!((results[1].kind, results[1].state), (MediaType::Tv, State::New));
+        // Unknown media with a waiting request is Pending; an empty date has no year.
+        assert_eq!(results[2].state, State::Pending);
+        assert_eq!((results[3].state, results[3].year.clone()), (State::Processing, None));
+    }
+
+    #[test]
+    fn filters_offer_no_adult_categories() {
+        let words = |name: &str| {
+            let name = name.to_lowercase();
+            ["adult", "xxx", "porn", "erotic", "18+"].iter().any(|bad| name.contains(bad))
+        };
+        assert!(!GENRES.iter().any(|(name, _)| words(name)));
+        assert!(!KINDS.iter().any(|(name, _)| words(name)));
+        assert!(!FILTERS.iter().any(|(name, _)| words(name)));
+        // Only movies and shows can be picked.
+        assert_eq!(KINDS.iter().filter_map(|(_, kind)| *kind).collect::<Vec<_>>(), [MediaType::Movie, MediaType::Tv]);
+    }
+
+    #[test]
+    fn type_and_genre_filters() {
+        let results = parse_search(&fixture("search"));
+        assert_eq!(filter(&results, 0, 0), [0, 1, 2, 3]);
+        assert_eq!(filter(&results, 1, 0), [0, 3]);
+        assert_eq!(filter(&results, 2, 0), [1, 2]);
+        // Mystery and thriller: Harbor Lights (9648), Fog (9648), Night Ferry (53).
+        assert_eq!(filter(&results, 0, 10), [0, 1, 3]);
+        // A movie genre id and a TV one both count for Fantasy and sci-fi.
+        assert_eq!(filter(&results, 2, 8), [1]);
+        assert_eq!(filter(&results, 1, 7), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn media_states_drive_request_or_play() {
+        let state_of = |value: Value| state(&value);
+        assert_eq!(state_of(Value::Null), State::New);
+        assert_eq!(state_of(json!({"status": 1, "requests": []})), State::New);
+        assert_eq!(state_of(json!({"status": 2})), State::Pending);
+        assert_eq!(state_of(json!({"status": 3})), State::Processing);
+        assert_eq!(state_of(json!({"status": 4})), State::Partial);
+        assert_eq!(state_of(json!({"status": 5})), State::Available);
+        assert_eq!(state_of(json!({"status": 1, "requests": [{"status": 3}]})), State::Declined);
+        assert_eq!(state_of(json!({"status": 1, "requests": [{"status": 3}, {"status": 1}]})), State::Pending);
+        assert!(State::New.requestable() && State::Declined.requestable() && !State::Pending.requestable());
+        assert!(State::Available.playable() && State::Partial.playable() && !State::Processing.playable());
+    }
+
+    #[test]
+    fn details_and_request_bodies() {
+        let movie = parse_details(MediaType::Movie, &fixture("movie")).unwrap();
+        assert_eq!((movie.tmdb_id, movie.state, movie.title.as_str()), (707, State::Processing, "Night Ferry"));
+        assert_eq!(request_body(&movie), json!({"mediaType": "movie", "mediaId": 707}));
+        let show = parse_details(MediaType::Tv, &fixture("tv")).unwrap();
+        // Specials (season 0) are not asked for.
+        assert_eq!(show.seasons, [1, 2, 3]);
+        assert_eq!(show.state, State::New);
+        assert_eq!(request_body(&show), json!({"mediaType": "tv", "mediaId": 202, "seasons": [1, 2, 3]}));
+    }
+
+    #[test]
+    fn requests_and_counts() {
+        let requests = parse_requests(&fixture("requests"));
+        let states: Vec<(u64, State)> = requests.iter().map(|request| (request.id, request.state)).collect();
+        assert_eq!(
+            states,
+            [(10, State::Processing), (9, State::Pending), (8, State::Available), (7, State::Declined), (6, State::Partial)]
+        );
+        assert_eq!(requests[1].seasons, [1, 2]);
+        assert_eq!(requests[1].by.as_deref(), Some("guest"));
+        assert_eq!(requests[0].downloads.len(), 1);
+        assert_eq!(parse_counts(&fixture("count")), Counts { total: 5, pending: 1, processing: 2, available: 1 });
+    }
+
+    #[test]
+    fn tells_only_about_requests_that_just_became_available() {
+        let mut before = parse_requests(&fixture("requests"));
+        // First look: nothing to tell.
+        assert!(newly_available(None, &before).is_empty());
+        let mut now = before.clone();
+        now[0].state = State::Available; // Night Ferry finished.
+        now[1].state = State::Processing; // Approved, not ready.
+        assert_eq!(newly_available(Some(&before), &now), [10]);
+        // Already available before: not told again.
+        before[0].state = State::Available;
+        assert!(newly_available(Some(&before), &now).is_empty());
+    }
+
+    #[test]
+    fn queries_are_encoded() {
+        assert_eq!(encode("fog & bay?"), "fog%20%26%20bay%3F");
+        assert_eq!(encode("café"), "caf%C3%A9");
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "page": 1,
+  "totalPages": 1,
+  "totalResults": 6,
+  "results": [
+    {"id": 101, "mediaType": "movie", "adult": false, "title": "Harbor Lights", "releaseDate": "2024-03-08", "overview": "A lighthouse keeper finds a boat with no crew.", "posterPath": "/harbor.jpg", "genreIds": [18, 9648], "mediaInfo": {"status": 5, "jellyfinMediaId": "aa11bb22cc33", "requests": []}},
+    {"id": 202, "mediaType": "tv", "adult": false, "name": "Fog Over the Bay", "firstAirDate": "2022-10-01", "overview": "Three towns, one fog bank.", "posterPath": "/fog.jpg", "genreIds": [9648, 10765]},
+    {"id": 303, "mediaType": "person", "name": "Harbor Smith", "profilePath": "/p.jpg"},
+    {"id": 404, "mediaType": "movie", "adult": true, "title": "Adult Title", "releaseDate": "2020-01-01", "genreIds": [18]},
+    {"id": 505, "mediaType": "collection", "title": "Harbor Collection"},
+    {"id": 606, "mediaType": "tv", "adult": false, "name": "The Tide Keepers", "firstAirDate": "2019-05-02", "genreIds": [16, 10751], "mediaInfo": {"status": 1, "requests": [{"id": 9, "status": 1}]}},
+    {"id": 707, "mediaType": "movie", "adult": false, "title": "Night Ferry", "releaseDate": "", "genreIds": [28, 53], "mediaInfo": {"status": 3, "requests": [{"id": 10, "status": 2}]}}
+  ]
+}

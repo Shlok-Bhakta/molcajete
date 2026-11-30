@@ -1,0 +1,6 @@
+{"page": 1, "pageSize": 50, "totalRecords": 2, "records": [
+  {"id": 1, "title": "Fog.Over.the.Bay.S03E04.1080p.WEB", "size": 1610612736, "sizeleft": 805306368, "timeleft": "00:01:20", "estimatedCompletionTime": "2026-11-29T20:01:20Z", "status": "downloading", "trackedDownloadState": "downloading", "downloadId": "SABnzbd_nzo_fog304", "downloadClient": "SABnzbd", "protocol": "usenet",
+   "series": {"title": "Fog Over the Bay"}, "episode": {"seasonNumber": 3, "episodeNumber": 4, "title": "Low Tide"}},
+  {"id": 2, "title": "Fog.Over.the.Bay.S03E05.1080p.WEB", "size": 1610612736, "sizeleft": 1610612736, "timeleft": null, "status": "queued", "trackedDownloadState": "downloading", "downloadId": "SABnzbd_nzo_fog305", "downloadClient": "SABnzbd", "protocol": "usenet",
+   "series": {"title": "Fog Over the Bay"}, "episode": {"seasonNumber": 3, "episodeNumber": 5, "title": "Slack Water"}}
+]}

@@ -236,6 +236,61 @@ video (the press, mpv started or the spare used, playing, mpv in front) and
 the details page take; `MOLCAJETE_TIMING=frames` also prints every frame the
 home screen builds.
 
+## Requests and downloads
+
+The **Requests** tile, just before Settings, opens a full-screen page with
+its tabs down the left:
+
+- **Search:** A on the field types a name on the on-screen keyboard; the
+  results from [Jellyseerr](https://github.com/fallenbagel/jellyseerr) come
+  up as posters, each saying what A does: Request, Requested, Downloading or
+  Play. The Type filter picks movies or shows, the Genre filter a genre.
+  Only shows and movies are ever offered: people, collections and anything
+  TMDB marks as adult are dropped, and no filter has adult categories. A on
+  a result asks Jellyseerr where it stands now: something new asks "Ask for
+  it?" (a show with all its seasons, specials left out), something already
+  there opens its page in Jellyfin.
+- **Requests:** everything asked for, with Pending, Processing, Available,
+  Partly available or Declined on each, and the counts. Left and right on
+  the first row filter the list. It is read again every five seconds while
+  the page is open, and a request that becomes available raises a notice.
+- **Downloads:** each download's progress, speed and time left, and which
+  services know about it ("Jellyseerr → Radarr → SABnzbd"). Jellyseerr's own
+  download status comes first; Sonarr, Radarr and SABnzbd are read directly
+  when they have a key, which adds what was not requested through Jellyseerr,
+  fresher numbers and SABnzbd's speed. Items are matched by download id.
+  Where no service gives a speed, it is worked out from two reads in a row.
+- **Servers:** each service's address and API key. A changes one on the
+  on-screen keyboard. Keys are never shown again, only replaced. They are kept
+  in `~/.config/molcajete/media-servers.json`, readable by this user only, and
+  taken out of any error message. A field left empty falls back to
+  `MOLCAJETE_JELLYSEERR_URL` / `_KEY` (likewise `SONARR`, `RADARR`,
+  `SABNZBD`), then to the service's usual port on this machine. "Check the
+  connections" tries each one.
+
+`MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `search:fog`, which searches and
+focuses the first result) opens the page at start, for screenshots.
+`MOLCAJETE_TMDB_IMAGES` points poster downloads at a stand-in for TMDB's
+image server.
+
+**Watching while it downloads** is not offered, because the download stack
+cannot do it. Usenet has no streaming: SABnzbd fetches a release's articles
+over many connections, usually into RAR volumes that are often obfuscated
+and repaired with par2. The video only exists once SABnzbd has verified,
+repaired and unpacked it. Then Sonarr or Radarr move it into the library,
+and only then can Jellyfin see it. Playing a partial file would need all of
+these:
+
+- a release that is neither obfuscated nor damaged
+- SABnzbd's Direct Unpack turned on
+- reading the growing file from SABnzbd's incomplete folder, whose path its
+  queue API does not give
+- playback outside Jellyfin, so no watch state
+- seeking only in what has arrived, since an MKV's index often sits at the end
+
+That is neither a small change nor one that reliably works. On this
+connection an episode takes a few minutes anyway.
+
 ## Run it
 
 It needs Linux with a Wayland compositor that offers wlr foreign-toplevel
