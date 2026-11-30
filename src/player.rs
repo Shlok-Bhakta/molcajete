@@ -5,6 +5,10 @@
 //! Some things come up on their own, with the controls hidden: "Skip opening"
 //! while an opening chapter plays, a card for the next episode when the
 //! credits start. X opens a panel of audio and subtitle tracks.
+//!
+//! From the press that starts a video until mpv says it is playing, a
+//! "Starting" card covers the screen, so the press is answered at once and
+//! mpv's empty black window is never seen.
 
 use std::{
     path::PathBuf,
@@ -90,6 +94,68 @@ fn pop() -> Presence {
 
 /// How far a pop-up still has to rise into place, in 1080p units.
 const POP_RISE: f32 = 24.;
+
+/// How long the "Starting" card waits for mpv to say it is playing before it
+/// gets out of the way anyway: a video that plays but never reports (its
+/// control socket did not open) must not stay covered.
+const START_CARD_FOR: Duration = Duration::from_secs(20);
+/// One turn of the spinner on the "Starting" card.
+const SPIN: Duration = Duration::from_millis(1100);
+
+/// A video on its way, from the press that started it until mpv first
+/// reports a position, and then while its card fades away.
+pub struct Start {
+    since: Instant,
+    /// The "Starting" card, over everything on a black backdrop.
+    card: Presence,
+    /// mpv has said it is playing.
+    playing: bool,
+    /// B was pressed: the card says it is stopping until mpv has gone.
+    cancelled: bool,
+}
+
+impl Start {
+    pub fn new(now: Instant) -> Start {
+        Start { since: now, card: Presence::entering_at(motion::ENTER, motion::LEAVE, now), playing: false, cancelled: false }
+    }
+
+    /// Still waiting for mpv to play.
+    pub fn waiting(&self) -> bool {
+        !self.playing
+    }
+
+    /// mpv has reported its first position: the card goes.
+    pub fn played(&mut self, now: Instant) {
+        self.playing = true;
+        self.card.hide_at(now);
+    }
+
+    /// The card gives up waiting after `START_CARD_FOR`; the start itself
+    /// still waits for mpv.
+    pub fn tick(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.since) >= START_CARD_FOR {
+            self.card.hide_at(now);
+        }
+    }
+
+    /// Nothing left to show: the card has faded away after mpv started.
+    pub fn done_at(&self, now: Instant) -> bool {
+        self.playing && self.card.gone_at(now)
+    }
+}
+
+/// What a press does while a video is starting. Never anything on the home
+/// screen: a second A must not start the video over.
+#[derive(Debug, PartialEq)]
+pub enum StartPress {
+    /// B: give up on this video.
+    Cancel,
+    Ignore,
+}
+
+pub fn start_press(start: &Start, nav: Nav) -> StartPress {
+    if nav == Nav::Back && !start.cancelled { StartPress::Cancel } else { StartPress::Ignore }
+}
 
 /// The next episode card while it is up.
 struct NextCard {
@@ -223,15 +289,23 @@ pub struct PlayerView {
     /// does not start the next one either.
     next_dismissed: bool,
     pub demo: Option<Demo>,
+    /// The video on its way, while it starts (see `Start`).
+    start: Option<Start>,
 }
 
 impl PlayerView {
     pub fn new(media: Media, cx: &mut Context<Self>) -> Self {
-        // Repaint for fades and the clock even when nothing is reported.
+        // Repaint for timeouts and the clock even when nothing is reported,
+        // but only while something is on screen to change.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticked = this.update(cx, |view, cx| {
+                    if view.wants_ticks() {
+                        cx.notify();
+                    }
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -272,7 +346,50 @@ impl PlayerView {
             next: None,
             next_dismissed: false,
             demo: None,
+            start: None,
         }
+    }
+
+    /// Shows the "Starting" card until mpv says it is playing.
+    pub fn starting_now(&mut self) {
+        self.start = Some(Start::new(Instant::now()));
+    }
+
+    /// True from the press that started the video until mpv first reports.
+    pub fn starting(&self) -> bool {
+        self.start.as_ref().is_some_and(Start::waiting)
+    }
+
+    /// Whether controller presses are the video's rather than the home
+    /// screen's: while it starts, and while mpv is in front as far as anyone
+    /// knows (the window watcher or mpv's own reports). The made-up playback
+    /// for screenshots gets them through `Home::nav` instead.
+    pub fn takes_presses(&self) -> bool {
+        self.demo.is_none() && (self.starting() || self.in_front)
+    }
+
+    /// A press while the video is starting.
+    pub fn start_nav(&mut self, nav: Nav) -> StartPress {
+        let Some(start) = self.start.as_mut() else { return StartPress::Ignore };
+        let press = start_press(start, nav);
+        if press == StartPress::Cancel {
+            start.cancelled = true;
+        }
+        press
+    }
+
+    /// Whether the 250 ms timer should repaint: only while something is on
+    /// screen that changes with time (the controls hiding, the clock, a
+    /// message or pop-up timing out). A video playing with nothing over it,
+    /// or behind the home screen, is left alone.
+    fn wants_ticks(&self) -> bool {
+        let shown = self.controls.up()
+            || self.note.is_some()
+            || self.skip.is_some()
+            || self.next.is_some()
+            || self.panel.is_some()
+            || self.closed_panel.is_some();
+        self.demo.is_some() || self.start.is_some() || (self.front.up() && shown)
     }
 
     pub fn visible(&self) -> bool {
@@ -291,8 +408,16 @@ impl PlayerView {
         length(self.duration, self.media.resume_ticks as f64 / 10_000_000., self.media.progress)
     }
 
-    /// A report from mpv.
+    /// A report from mpv. The first one means the video is playing: the
+    /// "Starting" card goes, and mpv is in front (it took the focus when its
+    /// window opened), whatever the window watcher, which looks only every
+    /// 400 ms and more slowly under load, has seen yet.
     pub fn report(&mut self, position: f64, duration: f64, paused: bool) {
+        if let Some(start) = self.start.as_mut().filter(|start| start.waiting()) {
+            start.played(Instant::now());
+            self.in_front = true;
+            self.show();
+        }
         if !stale(self.seeking, position, Instant::now()) {
             self.seeking = None;
             self.position = position;
@@ -388,6 +513,12 @@ impl PlayerView {
     /// paint and before acting on a press.
     pub fn tick(&mut self) {
         let now = Instant::now();
+        if let Some(start) = &mut self.start {
+            start.tick(now);
+            if start.done_at(now) {
+                self.start = None;
+            }
+        }
         if let Some(demo) = &mut self.demo {
             if !self.paused {
                 self.position = (self.position + demo.ticked.elapsed().as_secs_f64()).min(self.duration);
@@ -748,36 +879,43 @@ fn button(letter: &str, k: f32) -> impl IntoElement {
         .child(letter.to_string())
 }
 
-/// A ring that empties clockwise from the top as `fraction` goes to 0.
-fn ring(diameter: f32, fraction: f32, k: f32) -> impl IntoElement {
+/// A ring on a dim track: the bright part runs clockwise from `from` (in
+/// turns, 0 at the top) for `share` of a turn, `stroke` thick in 1080p units.
+fn arc_ring(diameter: f32, stroke: f32, from: f32, share: f32, color: u32, k: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let stroke = 4. * k;
+            let stroke = stroke * k;
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let center = (f32::from(bounds.origin.x) + width / 2., f32::from(bounds.origin.y) + height / 2.);
             let radius = width.min(height) / 2. - stroke;
-            let arc = |share: f32| {
+            let arc = |from: f32, share: f32| {
                 let steps = ((96. * share).ceil() as usize).max(2);
                 let mut path = PathBuilder::stroke(px(stroke));
                 for step in 0..=steps {
-                    let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * share * step as f32 / steps as f32;
+                    let turn = from + share * step as f32 / steps as f32;
+                    let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * turn;
                     let at = point(px(center.0 + radius * angle.cos()), px(center.1 + radius * angle.sin()));
                     if step == 0 { path.move_to(at) } else { path.line_to(at) }
                 }
                 path.build()
             };
-            if let Ok(path) = arc(1.) {
+            if let Ok(path) = arc(0., 1.) {
                 window.paint_path(path, rgb(OVERLAY));
             }
-            if fraction > 0.
-                && let Ok(path) = arc(fraction.min(1.))
+            if share > 0.
+                && let Ok(path) = arc(from, share.min(1.))
             {
-                window.paint_path(path, rgb(TEXT));
+                window.paint_path(path, rgb(color));
             }
         },
     )
     .size(px(diameter * k))
+}
+
+/// A ring that empties clockwise from the top as `fraction` goes to 0.
+fn ring(diameter: f32, fraction: f32, k: f32) -> impl IntoElement {
+    arc_ring(diameter, 4., 0., fraction, TEXT, k)
 }
 
 impl PlayerView {
@@ -1053,6 +1191,85 @@ impl PlayerView {
         )
     }
 
+    /// "Starting" (or, after B, "Stopping") with the title, on black over
+    /// everything: the home screen behind, and mpv's window while it is
+    /// still empty.
+    fn start_card(&self, k: f32, now: Instant) -> Option<AnyElement> {
+        let start = self.start.as_ref()?;
+        let shown = start.card.value_at(now);
+        if shown <= 0. {
+            return None;
+        }
+        let u = |x: f32| px(x * k);
+        let spun = now.saturating_duration_since(start.since).as_secs_f32() / SPIN.as_secs_f32();
+        // The bright part runs round and breathes a little as it goes.
+        let share = 0.22 + 0.08 * (spun * std::f32::consts::TAU).sin();
+        let verb = if start.cancelled { "Stopping" } else { "Starting" };
+        let hint = (!start.cancelled).then(|| {
+            div()
+                .absolute()
+                .bottom(u(70.))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .text_size(u(24.))
+                        .text_color(rgb(SUBTEXT))
+                        .child(button("B", k))
+                        .child("Cancel"),
+                )
+        });
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .opacity(shown)
+                .bg(hsla(0., 0., 0., 1.))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(u(18.))
+                        // The words settle into place as the card comes in.
+                        .pt(u(POP_RISE * (1. - shown)))
+                        .child(arc_ring(84., 6., spun.fract(), share, LAVENDER, k))
+                        .child(div().h(u(22.)))
+                        .child(
+                            div()
+                                .max_w(u(1500.))
+                                .text_center()
+                                .line_clamp(2)
+                                .text_size(u(60.))
+                                .text_color(rgb(TEXT))
+                                .child(format!("{verb} {}…", self.media.title)),
+                        )
+                        .children((!self.media.line.is_empty()).then(|| {
+                            div()
+                                .max_w(u(1500.))
+                                .text_center()
+                                .text_size(u(30.))
+                                .text_color(rgb(SUBTEXT))
+                                .child(self.media.line.clone())
+                        })),
+                )
+                .children(hint)
+                .into_any_element(),
+        )
+    }
+
     /// The audio and subtitle panel on the right.
     fn tracks_panel(&self, k: f32, now: Instant) -> Option<AnyElement> {
         let panel = self.panel.as_ref().or(self.closed_panel.as_ref())?;
@@ -1164,13 +1381,15 @@ impl Render for PlayerView {
             root = root.child(img(frame).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
         }
         // Frames only while something on screen moves; the timer in `new`
-        // covers the clock and the rest. Nothing is drawn while behind.
+        // covers the clock and the rest. Nothing is drawn while behind,
+        // except the "Starting" card, which comes before mpv is in front.
         let front = self.front.value_at(now);
-        if self.front.moving_at(now) || (front > 0. && self.moving(now)) {
+        let card = self.start_card(k, now);
+        if self.front.moving_at(now) || (front > 0. && self.moving(now)) || card.is_some() {
             window.request_animation_frame();
         }
         if front <= 0. {
-            return root;
+            return root.children(card);
         }
 
         let mut layer = div().absolute().top_0().left_0().size_full().opacity(front);
@@ -1183,7 +1402,7 @@ impl Render for PlayerView {
         let lift = 170. * alpha;
         let fade = 1. - self.panel_shown.value_at(now);
         layer = layer.children(self.skip_pill(k, lift, fade, now)).children(self.next_card(k, lift, fade, now));
-        root.child(layer.children(self.tracks_panel(k, now)))
+        root.child(layer.children(self.tracks_panel(k, now))).children(card)
     }
 }
 
@@ -1319,6 +1538,45 @@ mod tests {
         assert!(!stale(seek, 760.1, at + ms(40)), "mpv there already");
         assert!(!stale(seek, 312.4, at + SEEK_GRACE), "long after, it is believed");
         assert!(!stale(None, 312.4, at));
+    }
+
+    #[test]
+    fn the_starting_card_is_up_at_once_and_goes_when_mpv_plays() {
+        let at = Instant::now();
+        let mut start = Start::new(at);
+        assert!(start.waiting());
+        assert!(start.card.up(), "answers the press straight away");
+        assert!(start.card.value_at(at + motion::ENTER) >= 1.);
+        // Slow to start: still covered after a long wait.
+        start.tick(at + Duration::from_secs(5));
+        assert!(start.card.up());
+        let played = at + Duration::from_secs(6);
+        start.played(played);
+        assert!(!start.waiting());
+        assert!(!start.done_at(played), "fades away rather than vanishing");
+        assert!(start.done_at(played + motion::LEAVE));
+    }
+
+    #[test]
+    fn a_video_that_never_reports_is_not_covered_for_ever() {
+        let at = Instant::now();
+        let mut start = Start::new(at);
+        start.tick(at + START_CARD_FOR);
+        assert!(!start.card.up());
+        // Still starting as far as presses go, until mpv reports or exits.
+        assert!(start.waiting() && !start.done_at(at + START_CARD_FOR * 2));
+    }
+
+    #[test]
+    fn only_b_does_anything_while_a_video_starts() {
+        let mut start = Start::new(Instant::now());
+        for nav in [Nav::Select, Nav::Left, Nav::Up, Nav::Secondary, Nav::Details, Nav::Search] {
+            assert_eq!(start_press(&start, nav), StartPress::Ignore, "{nav:?}");
+        }
+        assert_eq!(start_press(&start, Nav::Back), StartPress::Cancel);
+        // Once is enough: more B presses while it stops do nothing.
+        start.cancelled = true;
+        assert_eq!(start_press(&start, Nav::Back), StartPress::Ignore);
     }
 
     #[test]

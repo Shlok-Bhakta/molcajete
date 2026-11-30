@@ -132,27 +132,33 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
             loop {
                 if let Some(mut snapshot) = snapshot() {
                     games.name(&mut snapshot);
-                    tidy();
                     if last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
                         note_front(snapshot.home_in_front());
                     }
+                    // Sent before the tidying below, so the home screen hears
+                    // about a new window (mpv starting) as soon as possible.
+                    if last.as_ref() != Some(&snapshot) {
+                        if send.unbounded_send(snapshot.clone()).is_err() {
+                            return;
+                        }
+                        last = Some(snapshot.clone());
+                    }
+                    tidy();
                     // Nothing has the focus and nothing but the home screen is
                     // open, as when Steam quits while the home screen is
                     // minimized (it steps back that way when it starts behind
                     // a game). The TV would stay black: bring it back. Seen
                     // twice in a row, so a window that is just changing hands
-                    // is left alone.
+                    // is left alone, and never while a video is starting or
+                    // playing: between two episodes there is a moment with no
+                    // mpv window, and the home screen must not take the TV.
                     let lone = snapshot.active.is_none()
+                        && snapshot.windows.iter().all(|window| window.app_id == HOME_APP_ID)
+                        && !crate::jellyfin::player_wanted()
                         && list(&["state:unminimized"]).is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
                     bare = if lone { bare + 1 } else { 0 };
                     if bare == 2 {
                         let _ = Command::new("sh").arg("-c").arg(Match::app(HOME_APP_ID).wlrctl("focus")).status();
-                    }
-                    if last.as_ref() != Some(&snapshot) {
-                        if send.unbounded_send(snapshot.clone()).is_err() {
-                            return;
-                        }
-                        last = Some(snapshot);
                     }
                 }
                 std::thread::sleep(Duration::from_millis(400));
@@ -298,10 +304,22 @@ fn game_programs() -> Vec<(String, String)> {
 
 fn list(filters: &[&str]) -> Option<Vec<Window>> {
     let output = Command::new("wlrctl").arg("toplevel").arg("list").args(filters).output().ok()?;
-    // wlrctl exits non-zero when nothing matches; that is an empty list.
-    let text = String::from_utf8_lossy(&output.stdout);
+    answer(output.status.code(), &String::from_utf8_lossy(&output.stdout))
+}
+
+/// What one `wlrctl toplevel list` said, from its exit code (`None` when a
+/// signal ended it) and its output. wlrctl 0.2 now and then aborts on an
+/// assertion, with no output: that is no answer, not an empty screen. Read as
+/// "nothing open", it made the home screen take the TV from a playing video
+/// and take the controller back, so presses meant for the video restarted it.
+/// Exit 1 with no output is "nothing matches", an empty list.
+fn answer(code: Option<i32>, stdout: &str) -> Option<Vec<Window>> {
+    if !matches!(code, Some(0 | 1)) {
+        return None;
+    }
     Some(
-        text.lines()
+        stdout
+            .lines()
             .filter_map(|line| {
                 let (app_id, title) = line.split_once(": ").or_else(|| line.strip_suffix(':').map(|id| (id, "")))?;
                 Some(Window { app_id: app_id.into(), title: title.into(), game: None })
@@ -312,4 +330,21 @@ fn list(filters: &[&str]) -> Option<Vec<Window>> {
 
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer;
+
+    #[test]
+    fn a_crashed_wlrctl_is_no_answer_not_an_empty_screen() {
+        // Killed by its own assertion (SIGABRT): no exit code, no output.
+        assert_eq!(answer(None, ""), None);
+        assert_eq!(answer(Some(134), ""), None);
+        // Nothing matches.
+        assert_eq!(answer(Some(1), ""), Some(vec![]));
+        let open = answer(Some(0), "mpv: The Apothecary Diaries\nmolcajete: \nmolcajete:\n").unwrap();
+        let ids: Vec<_> = open.iter().map(|window| (window.app_id.as_str(), window.title.as_str())).collect();
+        assert_eq!(ids, [("mpv", "The Apothecary Diaries"), ("molcajete", ""), ("molcajete", "")]);
+    }
 }

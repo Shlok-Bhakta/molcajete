@@ -7,6 +7,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process::Command,
+    sync::{Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -36,8 +37,40 @@ fn authorization(token: Option<&str>) -> String {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// One connection pool for every request, so the server is not dialled
+/// again for each list and picture. Every request gives up rather than
+/// hang: a server that does not pick up within `CONNECT` is down, and no
+/// answer may take longer than `ANSWER` (pictures get `PICTURE`, since
+/// Jellyfin may resize a big one the first time it is asked for).
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT))
+            .timeout_global(Some(ANSWER))
+            // The details page and the picture fetchers ask several things at once.
+            .max_idle_connections_per_host(8)
+            .build()
+            .into()
+    })
+}
+
+const CONNECT: Duration = Duration::from_secs(2);
+const ANSWER: Duration = Duration::from_secs(10);
+const PICTURE: Duration = Duration::from_secs(30);
+/// A whole library in one answer can be long.
+const LIBRARY: Duration = Duration::from_secs(30);
+
 fn get(path: &str, token: Option<&str>) -> Result<Value> {
-    ureq::get(format!("{}{path}", server()))
+    get_within(path, token, ANSWER)
+}
+
+fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value> {
+    agent()
+        .get(format!("{}{path}", server()))
+        .config()
+        .timeout_global(Some(limit))
+        .build()
         .header("Authorization", authorization(token))
         .call()
         .map_err(|error| error.to_string())?
@@ -46,8 +79,25 @@ fn get(path: &str, token: Option<&str>) -> Result<Value> {
         .map_err(|error| error.to_string())
 }
 
+/// Starts `get` on its own thread, so several requests can be out at once.
+/// The answer is read with `answer` when it is wanted, and is simply
+/// dropped if it never is.
+fn ask(path: String, token: &str) -> mpsc::Receiver<Result<Value>> {
+    let (send, reply) = mpsc::channel();
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        let _ = send.send(get(&path, Some(&token)));
+    });
+    reply
+}
+
+fn answer(asked: mpsc::Receiver<Result<Value>>) -> Result<Value> {
+    asked.recv().unwrap_or_else(|_| Err("the request was lost".into()))
+}
+
 fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
-    let mut response = ureq::post(format!("{}{path}", server()))
+    let mut response = agent()
+        .post(format!("{}{path}", server()))
         // Playback reports must not hang a player's thread on a stuck server.
         .config()
         .timeout_global(Some(Duration::from_secs(5)))
@@ -356,6 +406,12 @@ pub fn fetch_hero(session: &Session, media: &Media) -> Option<PathBuf> {
     picture(owner, kind, 1920, Some(&session.token), true)
 }
 
+/// What library and search listings ask for. Not chapters or preview
+/// pictures: the server looks those up item by item, and nothing on these
+/// lists is played straight from them. A tile opens its details page, whose
+/// own reading of the item has both (see `Detail::up_next`).
+const LISTED_FIELDS: &str = "fields=Path,ParentId";
+
 /// Every series and movie in each of the user's libraries, sorted by name,
 /// one shelf per library. Pictures already in the cache are filled in; the
 /// rest are left for `fetch_tile`, so this returns in a moment even for a
@@ -371,12 +427,13 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
             continue;
         }
         let (Some(id), Some(name)) = (view["Id"].as_str(), view["Name"].as_str()) else { continue };
-        let items = get(
+        let items = get_within(
             &format!(
                 "/Items?userId={user}&parentId={id}&recursive=true&includeItemTypes=Series,Movie\
-                 &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&fields=Path,ParentId,Chapters,Trickplay"
+                 &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&{LISTED_FIELDS}"
             ),
             token,
+            LIBRARY,
         )?;
         let items: Vec<Media> = list(&items["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
         if !items.is_empty() {
@@ -405,7 +462,7 @@ pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
     let reply = get(
         &format!(
             "/Items?userId={user}&searchTerm={}&recursive=true&includeItemTypes=Series,Movie,Episode\
-             &limit=40&fields=Path,ParentId,Chapters,Trickplay",
+             &limit=40&{LISTED_FIELDS}",
             encode(term)
         ),
         token,
@@ -457,7 +514,11 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         return None;
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let bytes = ureq::get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
+    let bytes = agent()
+        .get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
+        .config()
+        .timeout_global(Some(PICTURE))
+        .build()
         .header("Authorization", authorization(token))
         .call()
         .ok()?
@@ -540,41 +601,97 @@ impl Episode {
 const DETAIL_FIELDS: &str = "Fields=Overview,Path,ParentId,Chapters,Trickplay,Genres";
 
 /// Reads what the details page shows for `opened`, a tile from the home
-/// screen. An episode or season opens its show. Downloads the backdrop and
-/// logo the first time; call it off the interface thread.
-pub fn details(session: &Session, opened: &Media) -> Result<Details> {
+/// screen. An episode or season opens its show. Call it off the interface
+/// thread.
+///
+/// Everything the words and buttons need is asked for at once (the tile
+/// says whether it is a show), and `words` hears them as soon as they are
+/// all in, without the logo and backdrop, so Play works before any picture
+/// has come. The returned details have the pictures too, downloaded the
+/// first time, and are kept for `cached_details`.
+pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details)) -> Result<Details> {
     let user = &session.user_id;
-    let token = Some(session.token.as_str());
+    let token = session.token.as_str();
     let root = match opened.kind.as_str() {
         "Episode" | "Season" => opened.series_id.clone().unwrap_or_else(|| opened.id.clone()),
         _ => opened.id.clone(),
     };
-    let item = get(&format!("/Items/{root}?userId={user}"), token)?;
+    let item = ask(format!("/Items/{root}?userId={user}"), token);
+    let show_asks = || (ask(format!("/Shows/{root}/Seasons?userId={user}"), token), ask_up_next(session, &root, opened));
+    let mut show = matches!(opened.kind.as_str(), "Series" | "Season" | "Episode").then(show_asks);
+    let item = answer(item)?;
     let series = item["Type"] == "Series";
+    if series && show.is_none() {
+        // The tile did not say it was a show after all.
+        show = Some(show_asks());
+    }
 
-    let seasons: Vec<Season> = if series {
-        list(&get(&format!("/Shows/{root}/Seasons?userId={user}"), token)?["Items"])
-            .iter()
-            .filter_map(|season| {
-                Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let (seasons, up_next) = match show.filter(|_| series) {
+        Some((seasons, up_next)) => {
+            let seasons = list(&answer(seasons)?["Items"])
+                .iter()
+                .filter_map(|season| {
+                    Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
+                })
+                .collect();
+            // The first of the asks, best first, that found an episode. A
+            // better one that comes back empty means waiting for the next;
+            // once one is found the slower ones are not waited for.
+            let up_next = up_next.into_iter().find_map(|(reply, listed)| {
+                let reply = answer(reply).ok()?;
+                let item = if listed { list(&reply["Items"]).into_iter().next()? } else { reply };
+                episode(&item, Some(token))
+            });
+            (seasons, up_next)
+        }
+        None => (Vec::new(), episode(&item, Some(token))),
     };
+    let mut details = describe(&item, opened, seasons, up_next);
+    words(&details);
 
-    let up_next = if !series {
-        episode(&item, token)
-    } else if opened.kind == "Episode" {
-        get(&format!("/Items/{}?userId={user}", opened.id), token).ok().and_then(|item| episode(&item, token))
-    } else {
-        // The episode in progress, else the next one, else the first.
-        let first = |path: String| get(&path, token).ok().and_then(|reply| list(&reply["Items"]).first().cloned());
-        first(format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"))
-            .or_else(|| first(format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}")))
-            .or_else(|| first(format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}")))
-            .and_then(|item| episode(&item, token))
-    };
+    // The logo and the backdrop download side by side.
+    let has_logo = item["ImageTags"]["Logo"].is_string();
+    let has_backdrop = item["BackdropImageTags"].as_array().is_some_and(|tags| !tags.is_empty());
+    let (logo, backdrop) = std::thread::scope(|scope| {
+        let logo = scope.spawn(|| {
+            let path = has_logo.then(|| picture(&root, "Logo", 800, Some(token), true)).flatten()?;
+            let (aspect, light) = logo_look(&path)?;
+            // A dark logo all but disappears on the black page; the title
+            // is written out instead.
+            light.then_some((path, aspect))
+        });
+        let backdrop = has_backdrop.then(|| picture(&root, "Backdrop", 1920, Some(token), true)).flatten();
+        (logo.join().ok().flatten(), backdrop)
+    });
+    details.logo = logo;
+    details.backdrop = backdrop;
+    remember_details(session, opened, &details);
+    Ok(details)
+}
+
+/// The requests for what Play starts on a show's page, best first, each
+/// with whether its answer is a list (rather than the item itself). All are
+/// sent at once; `details` uses the first that finds an episode.
+fn ask_up_next(session: &Session, root: &str, opened: &Media) -> Vec<(mpsc::Receiver<Result<Value>>, bool)> {
+    let (user, token) = (&session.user_id, session.token.as_str());
+    if opened.kind == "Episode" {
+        return vec![(ask(format!("/Items/{}?userId={user}", opened.id), token), false)];
+    }
+    // The episode in progress, else the next one, else the first.
+    [
+        format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"),
+        format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}"),
+        format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}"),
+    ]
+    .into_iter()
+    .map(|path| (ask(path, token), true))
+    .collect()
+}
+
+/// The words of the details page for `item` (the show or the movie), with
+/// its seasons and what Play starts. The pictures are left for `details`.
+fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<Episode>) -> Details {
+    let series = item["Type"] == "Series";
     let season_id = if opened.kind == "Season" {
         Some(opened.id.clone())
     } else {
@@ -600,34 +717,43 @@ pub fn details(session: &Session, opened: &Media) -> Result<Details> {
         facts.push(genres.join(", "));
     }
 
-    let logo = item["ImageTags"]["Logo"]
-        .is_string()
-        .then(|| picture(&root, "Logo", 800, token, true))
-        .flatten()
-        .and_then(|path| {
-            let (aspect, light) = logo_look(&path)?;
-            // A dark logo all but disappears on the black page; the title
-            // is written out instead.
-            light.then_some((path, aspect))
-        });
-    let backdrop = item["BackdropImageTags"]
-        .as_array()
-        .is_some_and(|tags| !tags.is_empty())
-        .then(|| picture(&root, "Backdrop", 1920, token, true))
-        .flatten();
-
-    Ok(Details {
+    Details {
         title: item["Name"].as_str().unwrap_or(&opened.title).to_string(),
         series,
         overview: plain(item["Overview"].as_str().unwrap_or("")),
         facts,
         rating: item["OfficialRating"].as_str().map(String::from),
-        logo,
-        backdrop,
+        logo: None,
+        backdrop: None,
         seasons,
         up_next,
         season_id,
-    })
+    }
+}
+
+type DetailsCache = std::collections::HashMap<(String, String), Details>;
+
+/// The details last read for each tile opened, by user and tile, so a page
+/// opened again shows at once while it is read again behind it.
+fn details_cache() -> std::sync::MutexGuard<'static, DetailsCache> {
+    static CACHE: OnceLock<Mutex<DetailsCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn remember_details(session: &Session, opened: &Media, details: &Details) {
+    details_cache().insert((session.user_id.clone(), opened.id.clone()), details.clone());
+}
+
+/// The details read the last time `opened` was opened, if it has been
+/// since anything was last watched.
+pub fn cached_details(session: &Session, opened: &Media) -> Option<Details> {
+    details_cache().get(&(session.user_id.clone(), opened.id.clone())).cloned()
+}
+
+/// Forgets every page read so far, once something has been watched: what
+/// Play starts, and from where, may have changed.
+pub fn forget_details() {
+    details_cache().clear();
 }
 
 /// A logo's width over its height, and whether it is light enough to read
@@ -763,10 +889,34 @@ pub const PLAYER_APP_ID: &str = "mpv";
 static CURRENT_PLAYER: std::sync::Mutex<Option<(u64, Option<u32>)>> = std::sync::Mutex::new(None);
 static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// True from the moment an mpv is spawned until it has been reaped. A new
-/// player waits for it to go false, so two mpv processes never overlap (they
-/// share the control socket). Reaping does not wait on Jellyfin.
-static PLAYER_BUSY: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+/// The player slot: busy from the moment an mpv is about to be spawned until
+/// it has been reaped, with its process once there is one. A new player waits
+/// for it to be free, so two mpv processes never overlap (they would fight
+/// over the screen and the sound). Reaping does not wait on Jellyfin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Slot {
+    busy: bool,
+    pid: Option<u32>,
+}
+
+static PLAYER_BUSY: (std::sync::Mutex<Slot>, std::sync::Condvar) =
+    (std::sync::Mutex::new(Slot { busy: false, pid: None }), std::sync::Condvar::new());
+
+/// How long an old player gets to quit when asked before it is killed.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+/// How often a player being ended is looked for in `/proc`.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+/// How long a new video waits for the old player to be gone. It is killed
+/// after `QUIT_GRACE` and reaped at once, so this is only reached when it is
+/// stuck (in the kernel, under heavy disk load): it is killed once more and
+/// given `SLOT_LAST_WAIT`, then the new video gives up rather than wait for
+/// ever with nothing on screen.
+const SLOT_WAIT: Duration = Duration::from_secs(3);
+const SLOT_LAST_WAIT: Duration = Duration::from_secs(1);
+/// How long a new mpv gets to open its control socket. Under heavy disk load
+/// it can take several seconds; without the socket the controls never hear
+/// the position or the tracks.
+const SOCKET_WAIT: Duration = Duration::from_secs(15);
 
 /// Jellyfin reports go out in playback order: one playback's reports wait
 /// until the previous playback's final report is done, so an old stop can
@@ -809,18 +959,42 @@ fn reporter(
     send
 }
 
-fn take_player_slot() {
-    let (busy, changed) = &PLAYER_BUSY;
-    let mut busy = busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    while *busy {
-        busy = changed.wait(busy).unwrap_or_else(|poisoned| poisoned.into_inner());
+/// Waits for the player slot and takes it. False when it stayed busy (the old
+/// player would not die): the caller must not start mpv then.
+fn take_player_slot() -> bool {
+    take_slot_within(SLOT_WAIT, SLOT_LAST_WAIT)
+}
+
+fn take_slot_within(first: Duration, last: Duration) -> bool {
+    let (slot, changed) = &PLAYER_BUSY;
+    let wait = |slot: std::sync::MutexGuard<'static, Slot>, length: Duration| {
+        let (slot, _) = changed
+            .wait_timeout_while(slot, length, |slot| slot.busy)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot
+    };
+    let mut held = wait(slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), first);
+    if held.busy {
+        if let Some(pid) = held.pid {
+            kill_mpv(pid);
+        }
+        held = wait(held, last);
     }
-    *busy = true;
+    if held.busy {
+        return false;
+    }
+    *held = Slot { busy: true, pid: None };
+    true
+}
+
+/// Notes the mpv now holding the slot, so a stuck one can be found.
+fn slot_holder(pid: u32) {
+    PLAYER_BUSY.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pid = Some(pid);
 }
 
 fn free_player_slot() {
-    let (busy, changed) = &PLAYER_BUSY;
-    *busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+    let (slot, changed) = &PLAYER_BUSY;
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Slot::default();
     changed.notify_all();
 }
 
@@ -828,14 +1002,39 @@ fn free_player_slot() {
 /// player can be told apart from one that reached the end of its file (0).
 const QUIT_ASKED: i32 = 4;
 
-/// Asks a player to quit over its socket and ends it if it has not after
-/// 1.5 s. Its own thread reaps it.
+/// Whether process `pid` has gone (been reaped) within `limit`, looking every
+/// `EXIT_POLL`. Returns as soon as it has, so a player that quits at once is
+/// not waited on.
+fn gone_within(pid: u32, limit: Duration) -> bool {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let start = Instant::now();
+    loop {
+        if !proc.exists() {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(EXIT_POLL.min(limit.saturating_sub(start.elapsed())));
+    }
+}
+
+/// Kills `pid` if it is still an mpv: by the time this runs it may have been
+/// reaped and its number given to something else. A zombie ignores it.
+fn kill_mpv(pid: u32) {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if name.trim() == "mpv" {
+        // SAFETY: kill only sends a signal.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+/// Asks a player to quit over its socket and kills it if it has not gone
+/// after `QUIT_GRACE`. Its own thread reaps it.
 fn end_player(playback: u64, pid: u32) {
     send_to(playback, &json!(["quit", QUIT_ASKED]));
-    std::thread::sleep(Duration::from_millis(1500));
-    // A process already reaped is gone from /proc; a zombie ignores the signal.
-    if std::path::Path::new(&format!("/proc/{pid}")).exists() {
-        let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+    if !gone_within(pid, QUIT_GRACE) {
+        kill_mpv(pid);
     }
 }
 
@@ -846,6 +1045,12 @@ pub fn stop_player() {
     if let Some(pid) = pid {
         std::thread::spawn(move || end_player(playback, pid));
     }
+}
+
+/// Whether a video is starting or playing: true from the press that starts
+/// one until its mpv has exited (or it was stopped before mpv started).
+pub fn player_wanted() -> bool {
+    CURRENT_PLAYER.lock().is_ok_and(|current| current.is_some())
 }
 
 /// Whether `playback` still owns the player.
@@ -869,6 +1074,8 @@ fn send_to(playback: u64, command: &Value) {
 /// What the player overlay needs to know, sent as it changes.
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
+    /// Where the video is. The first one comes once mpv is really playing
+    /// (it has a position), so it also says the video has started.
     Position { position: f64, duration: f64, paused: bool },
     /// The audio and subtitle tracks, sent when mpv has read them and again
     /// whenever the chosen one changes.
@@ -897,7 +1104,11 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
         return Some(frame);
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let bytes = ureq::get(format!("{}/Videos/{id}/Trickplay/{}/{sheet}.jpg", server(), trickplay.width))
+    let bytes = agent()
+        .get(format!("{}/Videos/{id}/Trickplay/{}/{sheet}.jpg", server(), trickplay.width))
+        .config()
+        .timeout_global(Some(PICTURE))
+        .build()
         .header("Authorization", authorization(Some(&session.token)))
         .call()
         .ok()?
@@ -933,17 +1144,24 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
     }
     let on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync> = std::sync::Arc::new(on_event);
     // One player at a time: claim the player now, so a second press cannot
-    // start another, and end the old one before starting (they share the
-    // control socket).
+    // start another, and end the old one before starting (two would fight
+    // over the screen and the sound).
     let playback = NEXT_PLAYBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let previous = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.replace((playback, None)));
     std::thread::spawn(move || {
         if let Some((old, Some(pid))) = previous {
             std::thread::spawn(move || end_player(old, pid));
         }
-        // Wait until no mpv exists (the old one reaped), then check this
-        // playback is still wanted.
-        take_player_slot();
+        // Wait until no mpv exists (the old one reaped; a stuck one is
+        // killed, and given up on), then check this playback is still wanted.
+        if !take_player_slot() {
+            if let Ok(mut current) = CURRENT_PLAYER.lock()
+                && current.is_some_and(|(owner, _)| owner == playback)
+            {
+                *current = None;
+            }
+            return on_event(playback, PlayerEvent::Failed("The last video would not close".into()));
+        }
         if !owns(playback) {
             free_player_slot();
             // Stopped, or another video chosen, before this one started.
@@ -986,6 +1204,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             }
         };
         let pid = child.id();
+        slot_holder(pid);
         let still_ours = CURRENT_PLAYER.lock().is_ok_and(|mut current| match current.as_mut() {
             Some((owner, slot)) if *owner == playback => {
                 *slot = Some(pid);
@@ -1022,11 +1241,13 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 // Stopping sends QUIT_ASKED, a kill leaves no code, a file
                 // that cannot play gives 2.
                 let clean = child.wait().is_ok_and(|status| status.code() == Some(0));
+                // Said first, so a reader still waiting for the socket gives
+                // up now instead of keeping this waiting below.
+                gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 // The `end-file` line may still be on its way through the
                 // socket; the reader is done once mpv has closed it.
                 let _ = on_read_done.recv_timeout(Duration::from_secs(1));
                 let finished = clean && reached_end.load(std::sync::atomic::Ordering::Relaxed);
-                gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Ok(mut current) = CURRENT_PLAYER.lock()
                     && *current == Some((playback, Some(pid)))
                 {
@@ -1041,14 +1262,17 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         }
 
         // Wait for this mpv's control socket, giving up if it has exited.
-        let stream = (0..50).find_map(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            if gone.load(std::sync::atomic::Ordering::Relaxed) {
-                return Some(None);
+        // Tried at once: a quick mpv is not kept waiting for a first sleep.
+        let asked = Instant::now();
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break Some(stream);
             }
-            UnixStream::connect(&socket).ok().map(Some)
-        });
-        let stream = stream.flatten();
+            if gone.load(std::sync::atomic::Ordering::Relaxed) || asked.elapsed() >= SOCKET_WAIT {
+                break None;
+            }
+            std::thread::sleep(EXIT_POLL);
+        };
         let (mut position, mut paused) = (start as f64, false);
         report("/Sessions/Playing", position, paused);
         if let Some(mut stream) = stream {
@@ -1059,6 +1283,11 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             let mut last = Instant::now();
             let mut told = Instant::now();
             let mut duration = 0f64;
+            // mpv answers each observation at once, before the file has
+            // opened (`pause` is known straight away). The first position
+            // goes out only once it has a real one, which is how the controls
+            // know the video is actually playing.
+            let mut playing = false;
             for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 if event["event"] == "end-file" && event["reason"] == "eof" {
@@ -1066,7 +1295,15 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 }
                 if event["event"] == "property-change" {
                     match event["id"].as_u64() {
-                        Some(1) => position = event["data"].as_f64().unwrap_or(position),
+                        Some(1) => {
+                            if let Some(at) = event["data"].as_f64() {
+                                position = at;
+                                if !playing {
+                                    playing = true;
+                                    told = Instant::now() - Duration::from_secs(1);
+                                }
+                            }
+                        }
                         Some(2) => {
                             paused = event["data"].as_bool().unwrap_or(paused);
                             told = Instant::now() - Duration::from_secs(1);
@@ -1082,7 +1319,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                         }
                         _ => {}
                     }
-                    if told.elapsed() >= Duration::from_millis(250) {
+                    if playing && told.elapsed() >= Duration::from_millis(250) {
                         on_event(playback, PlayerEvent::Position { position, duration, paused });
                         told = Instant::now();
                     }
@@ -1150,6 +1387,69 @@ pub fn player_command(command: Value) {
 mod tests {
     use super::*;
 
+    /// An item as a tile reads it, without pictures or the server.
+    fn from_tile(item: Value) -> Media {
+        media(&item, None, false).unwrap()
+    }
+
+    #[test]
+    fn describes_a_show() {
+        let item = json!({
+            "Id": "show", "Type": "Series", "Name": "The Show", "ProductionYear": 2008,
+            "EndDate": "2013-09-29T00:00:00.0000000Z", "Status": "Ended", "OfficialRating": "TV-14",
+            "Genres": ["Drama", "Crime", "Thriller", "Western"], "Overview": "<p>A teacher</p>turns.",
+        });
+        let seasons = ["Specials", "Season 1", "Season 2"]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| Season { id: format!("s{at}"), name: name.to_string() })
+            .collect::<Vec<_>>();
+        let next = episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "s2" }), None);
+
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series", "Name": "The Show" }));
+        let details = describe(&item, &opened, seasons.clone(), next.clone());
+        assert!(details.series);
+        assert_eq!(details.facts, ["2008–2013", "2 seasons", "Drama, Crime, Thriller"]);
+        assert_eq!(details.overview, "A teacher turns.");
+        assert_eq!(details.rating.as_deref(), Some("TV-14"));
+        // The season of what Play starts is shown first...
+        assert_eq!(details.season_id.as_deref(), Some("s2"));
+        assert!(details.logo.is_none() && details.backdrop.is_none());
+
+        // ...unless a season was opened, or there is nothing to play.
+        let opened = from_tile(json!({ "Id": "s1", "Type": "Season", "SeriesId": "show" }));
+        assert_eq!(describe(&item, &opened, seasons.clone(), next).season_id.as_deref(), Some("s1"));
+        assert_eq!(describe(&item, &opened, seasons.clone(), None).season_id.as_deref(), Some("s1"));
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series" }));
+        assert_eq!(describe(&item, &opened, seasons, None).season_id.as_deref(), Some("s0"));
+    }
+
+    #[test]
+    fn describes_a_movie() {
+        let item = json!({ "Id": "m", "Type": "Movie", "ProductionYear": 1999, "RunTimeTicks": 81_600_000_000u64 });
+        let opened = from_tile(json!({ "Id": "m", "Type": "Movie", "Name": "From the tile" }));
+        let details = describe(&item, &opened, Vec::new(), episode(&item, None));
+        assert!(!details.series);
+        assert_eq!(details.title, "From the tile");
+        assert_eq!(details.facts, ["1999", "2h 16m"]);
+        assert_eq!(details.up_next.map(|next| next.media.id).as_deref(), Some("m"));
+        assert_eq!(details.season_id, None);
+    }
+
+    #[test]
+    fn keeps_pages_until_something_is_watched() {
+        let session = Session { token: "none".into(), user_id: "cache-test".into() };
+        let other = Session { token: "none".into(), user_id: "someone else".into() };
+        let opened = from_tile(json!({ "Id": "cached", "Type": "Movie" }));
+        let item = json!({ "Id": "cached", "Type": "Movie", "Name": "Kept" });
+        assert!(cached_details(&session, &opened).is_none());
+        remember_details(&session, &opened, &describe(&item, &opened, Vec::new(), None));
+        assert_eq!(cached_details(&session, &opened).map(|details| details.title).as_deref(), Some("Kept"));
+        assert!(cached_details(&other, &opened).is_none());
+        forget_details();
+        assert!(cached_details(&session, &opened).is_none());
+    }
+
     #[test]
     fn a_test_copy_never_starts_mpv() {
         // Nothing else in the tests reads these. A server nobody answers on,
@@ -1183,6 +1483,45 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(matches!(events.as_slice(), [(number, PlayerEvent::Failed(_))] if *number == playback));
         assert!(CURRENT_PLAYER.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_ended_process_is_seen_at_once_and_a_stuck_one_is_given_up_on() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || child.wait());
+        let start = Instant::now();
+        assert!(!gone_within(pid, Duration::from_millis(200)));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(200) && waited < Duration::from_millis(600), "{waited:?}");
+        // Not an mpv: left alone.
+        kill_mpv(pid);
+        assert!(!gone_within(pid, Duration::from_millis(100)));
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let start = Instant::now();
+        assert!(gone_within(pid, Duration::from_secs(5)));
+        assert!(start.elapsed() < Duration::from_millis(500), "seen within a poll or two: {:?}", start.elapsed());
+        let _ = reaper.join();
+    }
+
+    #[test]
+    fn a_new_player_waits_for_the_old_one_but_not_for_ever() {
+        // Nothing else in the tests takes the slot.
+        assert!(take_slot_within(Duration::ZERO, Duration::ZERO), "free: taken at once");
+        let start = Instant::now();
+        assert!(!take_slot_within(Duration::from_millis(100), Duration::from_millis(50)), "still busy: given up on");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        // Freed while waiting: taken as soon as it is.
+        let freer = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            free_player_slot();
+        });
+        let start = Instant::now();
+        assert!(take_slot_within(Duration::from_secs(5), Duration::ZERO));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        freer.join().unwrap();
+        free_player_slot();
+        assert_eq!(*PLAYER_BUSY.0.lock().unwrap(), Slot::default());
     }
 
     #[test]

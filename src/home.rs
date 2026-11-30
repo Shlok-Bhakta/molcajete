@@ -25,7 +25,7 @@ use futures::{
     channel::mpsc::{UnboundedSender, unbounded},
 };
 use gpui::{
-    Bounds, Context, FocusHandle, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    Bounds, Context, FocusHandle, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
     WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
@@ -257,9 +257,15 @@ impl Home {
                     if !this.screen.home_in_front() && snapshot.home_in_front() {
                         this.last_input = Instant::now();
                     }
+                    let player_was_in_front = this.screen.player_in_front();
                     this.screen = snapshot;
                     let player_in_front = this.screen.player_in_front();
-                    if let Some(handle) = this.player {
+                    // Only a change in what the watcher sees moves the
+                    // controls: mpv's first report may already have put
+                    // them in front before the watcher noticed mpv.
+                    if let Some(handle) = this.player
+                        && player_in_front != player_was_in_front
+                    {
                         let _ = handle.update(cx, |view, _, cx| {
                             if view.in_front != player_in_front {
                                 view.in_front = player_in_front;
@@ -337,7 +343,10 @@ impl Home {
                         // Already home: the home button opens quick settings.
                         this.toggle_quick(cx);
                     } else if go_home {
-                        if !this.screen.home_in_front() {
+                        // A video mpv says is playing counts as in front even
+                        // before the watcher has seen it.
+                        let video = this.video_takes_presses(cx);
+                        if !this.screen.home_in_front() || video {
                             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
                             // Take the pads back now rather than at the next
                             // look at the screen.
@@ -345,10 +354,16 @@ impl Home {
                             this.own_pads.store(true, Ordering::Relaxed);
                             this.stay_home = Some(Instant::now() + STAY_HOME);
                         }
-                    } else if this.screen.home_in_front() && nav != Nav::HomeButton {
-                        this.nav(nav, cx);
-                    } else if this.screen.player_in_front() {
-                        this.player_nav(nav, cx);
+                        if video {
+                            this.player_behind(cx);
+                        }
+                    } else {
+                        let video = this.video_takes_presses(cx);
+                        match press_for(nav, this.screen.home_in_front(), this.screen.player_in_front(), video) {
+                            PressFor::Home => this.nav(nav, cx),
+                            PressFor::Video => this.player_nav(nav, cx),
+                            PressFor::Nobody => {}
+                        }
                     }
                 });
                 if sent.is_err() {
@@ -556,9 +571,11 @@ impl Home {
             focus: false,
             app_id: Some("molcajete-keyboard".into()),
             window_background: WindowBackgroundAppearance::Transparent,
+            // Laid out for 1920 wide and scaled to the screen, like the
+            // controls: a fixed 1920 left it half size on a 4K TV at scale 1.
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
-                size: size(px(1920.), px(keyboard::HEIGHT)),
+                size: keyboard_size(screen_size(cx)),
             })),
             // An overlay along the bottom that never takes keyboard focus, so
             // what it types goes to the app underneath.
@@ -829,12 +846,15 @@ impl Home {
         let options = player_window_options(cx);
         let view_media = media.clone();
         // An mpv already in front (one video replacing another) keeps the
-        // controls; otherwise they appear when mpv takes the focus.
+        // controls; otherwise they appear when mpv takes the focus or first
+        // reports. Until then the "Starting" card answers the press, and
+        // presses are the video's (see `video_takes_presses`).
         let in_front = self.screen.player_in_front();
         let view = move |cx: &mut gpui::App| {
             cx.new(|cx| {
                 let mut view = PlayerView::new(view_media, cx);
                 view.in_front = in_front;
+                view.starting_now();
                 view
             })
         };
@@ -869,6 +889,8 @@ impl Home {
     /// Continue watching, Next up and an open details page change after
     /// something has been watched.
     fn reload_watch_data(&mut self) {
+        // Pages kept from earlier would offer the old position for a moment.
+        jellyfin::forget_details();
         if let Some(page) = &self.detail {
             page.refresh();
         }
@@ -888,6 +910,25 @@ impl Home {
         self.playback = None;
         if let Some(handle) = self.player.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    /// Whether controller presses are for the video playing (or starting)
+    /// rather than the home screen. From the press that starts a video the
+    /// home screen is still in front for a while, so without this a second A
+    /// would start the video over.
+    fn video_takes_presses(&self, cx: &gpui::App) -> bool {
+        self.playback.is_some() && self.player.is_some_and(|handle| handle.read(cx).is_ok_and(PlayerView::takes_presses))
+    }
+
+    /// The home screen was asked for over the video: its controls hide now
+    /// rather than when the watcher next looks.
+    fn player_behind(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.player {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.in_front = false;
+                cx.notify();
+            });
         }
     }
 
@@ -928,6 +969,20 @@ impl Home {
                 jellyfin::player_command(json!(["seek", to, "absolute"]));
                 view.seeked(to);
             };
+
+            // While it starts, B gives up on it; nothing else does anything.
+            if view.starting() {
+                if view.start_nav(nav) == player::StartPress::Cancel {
+                    sound::play(Sound::Back);
+                    if demo {
+                        close = true;
+                    } else {
+                        jellyfin::stop_player();
+                    }
+                    cx.notify();
+                }
+                return;
+            }
 
             // The tracks panel takes every press while it is open.
             if view.tracks_open() {
@@ -1066,8 +1121,9 @@ impl Home {
     /// For screenshots (`MOLCAJETE_PREVIEW_PLAYER`): the controls over a
     /// made-up episode, with no mpv and nothing sent to Jellyfin. The scene
     /// is `opening` (in the opening), `next` (as the credits start),
-    /// `tracks` (the tracks panel open), or anything else for the middle of
-    /// the episode. Pictures come from the cache, when there are any.
+    /// `tracks` (the tracks panel open), `starting` (the card shown while
+    /// mpv starts), or anything else for the middle of the episode. Pictures
+    /// come from the cache, when there are any.
     fn preview_player(&mut self, scene: &str, cx: &mut Context<Self>) {
         let mut pictures: Vec<std::path::PathBuf> = std::env::var_os("HOME")
             .and_then(|home| std::fs::read_dir(std::path::PathBuf::from(home).join(".cache/molcajete/jellyfin")).ok())
@@ -1124,6 +1180,7 @@ impl Home {
             _ => 312.,
         };
         let tracks_open = scene == "tracks";
+        let starting = scene == "starting";
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
@@ -1138,6 +1195,9 @@ impl Home {
                 view.demo = Some(player::Demo::new(frame));
                 if tracks_open {
                     view.open_tracks();
+                }
+                if starting {
+                    view.starting_now();
                 }
                 view
             })
@@ -1467,8 +1527,11 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
-        // The made-up playback for screenshots takes the keys.
-        if self.player.is_some_and(|handle| handle.read(cx).is_ok_and(|view| view.demo.is_some())) {
+        // The made-up playback for screenshots takes the keys, and so does a
+        // video starting from here (the keyboard reaches this window while
+        // the home screen is still in front).
+        let demo = self.player.is_some_and(|handle| handle.read(cx).is_ok_and(|view| view.demo.is_some()));
+        if demo || self.video_takes_presses(cx) {
             return self.player_nav(nav, cx);
         }
         // In the sleep timer's last minute, any press keeps the machine up.
@@ -1948,13 +2011,7 @@ impl Home {
 /// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
 /// box in the middle of a 4K screen at scale 1.)
 fn player_window_options(cx: &gpui::App) -> WindowOptions {
-    let screen = cx
-        .displays()
-        .iter()
-        .map(|display| display.bounds().size)
-        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
-        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
-        .unwrap_or(size(px(1920.), px(1080.)));
+    let screen = screen_size(cx);
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -1970,6 +2027,24 @@ fn player_window_options(cx: &gpui::App) -> WindowOptions {
         }),
         ..Default::default()
     }
+}
+
+/// The biggest screen's size in layout pixels: 3840x2160 for 4K at scale 1,
+/// 1920x1080 at scale 2. 1920x1080 if the compositor has not said yet.
+fn screen_size(cx: &gpui::App) -> Size<Pixels> {
+    cx.displays()
+        .iter()
+        .map(|display| display.bounds().size)
+        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
+        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
+        .unwrap_or(size(px(1920.), px(1080.)))
+}
+
+/// The keyboard overlay across a screen this big: the full width, and its
+/// 1080p height scaled by the same amount, so it keeps its shape.
+fn keyboard_size(screen: Size<Pixels>) -> Size<Pixels> {
+    let k = f32::from(screen.width) / 1920.;
+    size(screen.width, px(keyboard::HEIGHT * k))
 }
 
 /// Local wall-clock time as `7:42`.
@@ -2071,5 +2146,72 @@ mod clock_tests {
         // Noon and midnight read 12.
         assert_eq!(super::clock_at(1_793_563_200), "12:00");
         assert_eq!(super::clock_at(1_793_606_400 - 60), "11:59");
+    }
+}
+
+#[cfg(test)]
+mod keyboard_size_tests {
+    use gpui::{px, size};
+
+    #[test]
+    fn fills_the_width_and_keeps_its_shape() {
+        let height = crate::keyboard::HEIGHT;
+        // 4K at scale 1: twice the 1080p size, so the keys are not half size.
+        assert_eq!(super::keyboard_size(size(px(3840.), px(2160.))), size(px(3840.), px(height * 2.)));
+        // 1080p, or 4K at scale 2: as laid out.
+        assert_eq!(super::keyboard_size(size(px(1920.), px(1080.))), size(px(1920.), px(height)));
+    }
+}
+
+/// Who a controller press is for, once the home button and the on-screen
+/// keyboard have had theirs.
+#[derive(Debug, PartialEq)]
+enum PressFor {
+    Home,
+    Video,
+    Nobody,
+}
+
+/// `video` is whether this app's video is starting or known to be in front
+/// (`Home::video_takes_presses`). It wins over the home screen, which the
+/// window watcher can go on seeing in front for a second or more after A.
+/// The home button only gets this far while Steam is in front: it is Steam's.
+fn press_for(nav: Nav, home_in_front: bool, player_in_front: bool, video: bool) -> PressFor {
+    if nav == Nav::HomeButton {
+        PressFor::Nobody
+    } else if video {
+        PressFor::Video
+    } else if home_in_front {
+        PressFor::Home
+    } else if player_in_front {
+        PressFor::Video
+    } else {
+        PressFor::Nobody
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::{Nav, PressFor, press_for};
+
+    #[test]
+    fn presses_while_a_video_starts_never_reach_the_tiles() {
+        // A pressed: the watcher still sees the home screen in front, and
+        // will for a while. A second A, and B, are the video's.
+        for nav in [Nav::Select, Nav::Back, Nav::Left, Nav::Details] {
+            assert_eq!(press_for(nav, true, false, true), PressFor::Video, "{nav:?}");
+        }
+        // mpv in front.
+        assert_eq!(press_for(Nav::Select, false, true, true), PressFor::Video);
+        assert_eq!(press_for(Nav::Select, false, true, false), PressFor::Video);
+    }
+
+    #[test]
+    fn the_home_screen_gets_its_presses_back_when_the_video_ends() {
+        // The controls have closed (no video), and the home screen is back.
+        assert_eq!(press_for(Nav::Select, true, false, false), PressFor::Home);
+        // A game in front: not ours.
+        assert_eq!(press_for(Nav::Select, false, false, false), PressFor::Nobody);
+        assert_eq!(press_for(Nav::HomeButton, false, false, true), PressFor::Nobody);
     }
 }

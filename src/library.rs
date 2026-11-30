@@ -482,20 +482,47 @@ fn game_tile(id: &str) -> Option<PathBuf> {
 /// made once and kept in `~/.cache/molcajete/tiles`. Tiles are 16:9 inside,
 /// so the picture fills them exactly and all four corners round.
 pub fn tile_picture(path: &Path) -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles");
+    tile_picture_in(&PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles"), path)
+}
+
+/// `tile_picture`, keeping the cut copies in `dir`.
+fn tile_picture_in(dir: &Path, path: &Path) -> Option<PathBuf> {
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, OnceLock},
+        time::SystemTime,
+    };
+    // Pictures already 16:9 are used as they are, so there is no copy to
+    // find next time. They are remembered instead (by when they were
+    // written, in case one is replaced), since this is asked for every tile
+    // of every list each time it is shown.
+    static WIDE: OnceLock<Mutex<HashSet<(PathBuf, SystemTime)>>> = OnceLock::new();
+    let wide = || WIDE.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let name = path.to_string_lossy().replace('/', "_");
     let out = dir.join(format!("{name}.jpg"));
     if out.exists() {
         return Some(out);
     }
-    let picture = image::open(path).ok()?;
-    let (width, height) = (picture.width(), picture.height());
-    let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
-    if (crop_w, crop_h) == (width, height) {
+    let seen = fs::metadata(path).and_then(|meta| meta.modified()).ok().map(|modified| (path.to_path_buf(), modified));
+    if seen.as_ref().is_some_and(|seen| wide().contains(seen)) {
         return Some(path.to_path_buf());
     }
+    // Pictures are all saved as .jpg, whatever they are: the format is read
+    // from the bytes. The size alone is in the header, so a picture that
+    // needs no cutting is never decoded.
+    let open = || image::ImageReader::open(path).ok()?.with_guessed_format().ok();
+    let (width, height) = open()?.into_dimensions().ok()?;
+    let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
+    if (crop_w, crop_h) == (width, height) {
+        if let Some(seen) = seen {
+            wide().insert(seen);
+        }
+        return Some(path.to_path_buf());
+    }
+    let picture = open()?.decode().ok()?;
     let cropped = picture.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h).to_rgb8();
-    std::fs::create_dir_all(&dir).ok()?;
+    fs::create_dir_all(dir).ok()?;
     save_jpeg(&cropped, &out).ok()?;
     Some(out)
 }
@@ -609,6 +636,34 @@ mod tests {
         let jpeg = dir.join("tile.jpg");
         save_jpeg(&image::RgbImage::new(16, 9), &jpeg).unwrap();
         assert_eq!(image::open(&jpeg).unwrap().width(), 16);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tile_pictures_are_cut_once_and_wide_ones_read_once() {
+        let dir = std::env::temp_dir().join(format!("molcajete-tiles-{}", std::process::id()));
+        let tiles = dir.join("tiles");
+        fs::create_dir_all(&dir).unwrap();
+
+        // Already 16:9: used as it is, and nothing is written.
+        let wide = dir.join("wide.jpg");
+        save_jpeg(&image::RgbImage::new(160, 90), &wide).unwrap();
+        assert_eq!(tile_picture_in(&tiles, &wide), Some(wide.clone()));
+        assert!(!tiles.exists());
+        // Asked again, it is not read again: spoil it but keep its time.
+        let written = fs::metadata(&wide).unwrap().modified().unwrap();
+        fs::write(&wide, b"not a picture").unwrap();
+        fs::File::options().write(true).open(&wide).unwrap().set_modified(written).unwrap();
+        assert_eq!(tile_picture_in(&tiles, &wide), Some(wide.clone()));
+
+        // A 4:3 PNG saved under .jpg, as Jellyfin's posters can be: cut from
+        // the middle to 16:9 and kept.
+        let poster = dir.join("poster.jpg");
+        image::RgbImage::new(160, 120).save_with_format(&poster, image::ImageFormat::Png).unwrap();
+        let cut = tile_picture_in(&tiles, &poster).unwrap();
+        assert!(cut.starts_with(&tiles));
+        assert_eq!(image::image_dimensions(&cut).unwrap(), (160, 90));
+        assert_eq!(tile_picture_in(&tiles, &poster), Some(cut));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
