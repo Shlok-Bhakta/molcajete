@@ -260,7 +260,7 @@ impl Watcher {
         } else if tick {
             self.bare += 1;
             if self.bare == 2 {
-                let _ = Command::new("sh").arg("-c").arg(Match::app(HOME_APP_ID).wlrctl("focus")).status();
+                let _ = crate::tools::sh_within(&Match::app(HOME_APP_ID).wlrctl("focus"), WLRCTL_TIME);
             }
         }
     }
@@ -372,7 +372,7 @@ fn snapshot() -> Option<Snapshot> {
 /// Hides Steam's pop-ups and keeps full-screen apps full screen.
 fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
     let run = |command: String| {
-        let _ = Command::new("sh").arg("-c").arg(command).status();
+        let _ = crate::tools::sh_within(&command, WLRCTL_TIME);
     };
     for window in visible.unwrap_or_default() {
         if is_steam_clutter(window) {
@@ -456,8 +456,13 @@ fn game_programs() -> Vec<(String, String)> {
     programs
 }
 
+/// The longest a `wlrctl` may take. It answers in milliseconds; one that
+/// hangs (a compositor not answering) is given up on rather than holding the
+/// window watcher, or the start, for ever.
+const WLRCTL_TIME: Duration = Duration::from_secs(2);
+
 fn list(filters: &[&str]) -> Option<Vec<Window>> {
-    let output = Command::new("wlrctl").arg("toplevel").arg("list").args(filters).output().ok()?;
+    let output = crate::tools::output_within(Command::new("wlrctl").arg("toplevel").arg("list").args(filters), WLRCTL_TIME)?;
     answer(output.status.code(), &String::from_utf8_lossy(&output.stdout))
 }
 

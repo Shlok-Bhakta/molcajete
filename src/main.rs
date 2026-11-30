@@ -23,6 +23,7 @@ mod sound;
 mod status;
 mod steam;
 mod timing;
+mod tools;
 mod toplevel;
 mod update;
 mod windows;
