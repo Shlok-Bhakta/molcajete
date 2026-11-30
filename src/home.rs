@@ -3,11 +3,14 @@
 
 mod backdrop;
 mod browse;
+mod corner;
 mod games;
 mod idle;
+mod quick;
 mod ribbon;
 mod search;
 mod settings;
+mod sleep;
 
 use std::{
     sync::{
@@ -39,6 +42,7 @@ use crate::{
     library::{self, Item, Shelf},
     motion::{self, Presence, Tween, ease, mix},
     sound::{self, Sound},
+    status,
     update::{self, State, Status},
     windows::{self, Snapshot},
 };
@@ -50,6 +54,7 @@ const OVERLAY: u32 = 0x6c7086;
 const LAVENDER: u32 = 0xb4befe;
 const GREEN: u32 = 0xa6e3a1;
 const RED: u32 = 0xf38ba8;
+const YELLOW: u32 = 0xf9e2af;
 
 /// Seconds for one loop of the whole-screen drift that keeps pixels from resting.
 const DRIFT_PERIOD: f32 = 420.0;
@@ -180,6 +185,16 @@ pub struct Home {
     names_scroll: Tween,
     /// The Settings page, while it is open (src/settings, home/settings.rs).
     settings: Option<crate::settings::Settings>,
+    /// The quick settings panel the home button opens (quick.rs), kept
+    /// while it slides away.
+    quick: Option<quick::Quick>,
+    sleep: sleep::SleepTimer,
+    /// The network and the controllers' batteries, for the corner (corner.rs).
+    status: status::Status,
+    low_batteries: status::LowWatch,
+    /// Set while a video stops before sleeping: which playback, and until
+    /// when to wait for it.
+    sleep_after_stop: Option<(Option<u64>, Instant)>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -205,6 +220,10 @@ enum Event {
     Games(Vec<Shelf>, Vec<(String, bool)>),
     /// News for the Settings page from its background threads.
     Settings(u64, crate::settings::Update),
+    /// The network and the controllers' batteries, read again.
+    Status(status::Status),
+    /// The sound, for the quick settings panel.
+    QuickAudio(Result<crate::settings::audio::Audio, String>),
 }
 
 impl Home {
@@ -294,6 +313,12 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
+                    // In the sleep timer's last minute, a press where it
+                    // can be seen only keeps the machine up, the home
+                    // button included.
+                    if (this.screen.home_in_front() || this.screen.player_in_front()) && this.snooze(cx) {
+                        return;
+                    }
                     // Steam borrows the controllers while it is in front:
                     // Big Picture and Steam games handle the home button
                     // themselves. Select + Start always comes back.
@@ -307,6 +332,9 @@ impl Home {
                         if !this.screen.steam_in_front() {
                             this.open_keyboard(cx);
                         }
+                    } else if nav == Nav::HomeButton && this.screen.home_in_front() {
+                        // Already home: the home button opens quick settings.
+                        this.toggle_quick(cx);
                     } else if go_home {
                         if !this.screen.home_in_front() {
                             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
@@ -349,6 +377,7 @@ impl Home {
                 let quit = this.update(cx, |this, cx| {
                     cx.notify();
                     this.player_tick(cx);
+                    this.sleep_tick(cx);
                     this.keep_home();
                     this.sync_pads();
                     every = this.tick();
@@ -356,6 +385,7 @@ impl Home {
                         // Not with Settings open: a picture being tried
                         // would lose its way back.
                         && this.settings.is_none()
+                        && this.quick.is_none()
                         && this.screen.home_in_front()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
                         && this.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3))
@@ -418,9 +448,30 @@ impl Home {
             detail: None,
             names_scroll: Tween::new(0., MOVE_TIME),
             settings: None,
+            quick: None,
+            sleep: sleep::SleepTimer::default(),
+            status: status::Status::default(),
+            low_batteries: status::LowWatch::default(),
+            sleep_after_stop: None,
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
+        let events = home.events.clone();
+        status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
+        // For screenshots: the quick settings panel open at a row ("sleep").
+        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_QUICK") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_quick(&what, cx));
+            });
+        }
+        // For screenshots: the sleep timer running with this many seconds left.
+        // Only in a test copy, which never really sleeps.
+        if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok())
+            && crate::dry_launch()
+        {
+            home.sleep.set_left(Duration::from_secs(left), Instant::now());
+        }
         // For screenshots: open the keyboard at start. Use with
         // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
         if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
@@ -699,7 +750,15 @@ impl Home {
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
             // Reloading watch data is right whichever playback stopped.
-            Event::Player(_, PlayerEvent::Stopped) => self.reload_watch_data(),
+            Event::Player(playback, PlayerEvent::Stopped) => {
+                // The stopped video's last position has reached Jellyfin:
+                // now it can sleep. An earlier video's late stop does not count.
+                if self.sleep_after_stop.is_some_and(|(waiting, _)| waiting == Some(playback)) {
+                    self.sleep_after_stop = None;
+                    quick::suspend();
+                }
+                self.reload_watch_data()
+            }
             Event::Player(playback, _) if self.playback != Some(playback) => {}
             Event::Player(_, PlayerEvent::Exited { finished }) => {
                 // A file played to its end goes on to the next episode,
@@ -748,6 +807,8 @@ impl Home {
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
             Event::Settings(page, update) => self.on_settings_update(page, update),
+            Event::Status(status) => self.on_status(status),
+            Event::QuickAudio(audio) => self.on_quick_audio(audio),
             Event::Failed(error) => {
                 self.connect_code = None;
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
@@ -841,6 +902,9 @@ impl Home {
     /// except A and B on "Skip opening" or the next episode card.
     fn player_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         use serde_json::json;
+        if self.snooze(cx) {
+            return;
+        }
         let Some(handle) = self.player else {
             // Not ours (mpv started some other way): just pause and stop.
             match nav {
@@ -1205,6 +1269,70 @@ impl Home {
         self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, shown });
     }
 
+    /// The corner's news, and a notice for a controller running low.
+    fn on_status(&mut self, status: status::Status) {
+        // One notice for every controller that ran low since the last read.
+        let low = self.low_batteries.check(&status.pads);
+        if !low.is_empty() {
+            let critical = low.iter().any(|(_, band)| *band == status::Band::Critical);
+            let detail = low.iter().map(|(pad, _)| format!("{} · {}% left", pad.name, pad.percent)).collect::<Vec<_>>().join(", ");
+            let title = match (low.len(), critical) {
+                (1, true) => "Controller nearly empty",
+                (1, false) => "Controller battery low",
+                (_, true) => "Controllers nearly empty",
+                (_, false) => "Controller batteries low",
+            };
+            self.notify(title, detail, if critical { RED } else { YELLOW });
+        }
+        self.status = status;
+    }
+
+    /// The sleep timer, a few times a second: the last minute's notice,
+    /// then sleep.
+    fn sleep_tick(&mut self, cx: &mut Context<Self>) {
+        // The video's stop never came back: sleep anyway.
+        if self.sleep_after_stop.is_some_and(|(_, until)| Instant::now() >= until) {
+            self.sleep_after_stop = None;
+            quick::suspend();
+        }
+        match self.sleep.tick(Instant::now()) {
+            sleep::Step::Nothing => {}
+            sleep::Step::Warn => {
+                self.notify("Going to sleep in a minute", "Press any button for 15 more minutes", LAVENDER);
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.say("Going to sleep in a minute · any button for 15 more");
+                        view.show();
+                        cx.notify();
+                    });
+                }
+            }
+            sleep::Step::Sleep => {
+                self.notify("Going to sleep", "", LAVENDER);
+                self.go_to_sleep(cx);
+            }
+        }
+    }
+
+    /// A press in the sleep timer's last minute: a quarter of an hour more,
+    /// and the press does nothing else. True when it did that.
+    fn snooze(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sleep.snooze(Instant::now()) {
+            return false;
+        }
+        self.last_input = Instant::now();
+        self.notify("Sleep timer", "15 more minutes", LAVENDER);
+        if let Some(handle) = self.player {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.say("Sleep timer: 15 more minutes");
+                view.show();
+                cx.notify();
+            });
+        }
+        cx.notify();
+        true
+    }
+
     fn on_update(&mut self, status: Status, cx: &mut Context<Self>) {
         let running = update::running_version();
         if running.as_deref() == Some(status.version.as_str()) {
@@ -1342,6 +1470,14 @@ impl Home {
         if self.player.is_some_and(|handle| handle.read(cx).is_ok_and(|view| view.demo.is_some())) {
             return self.player_nav(nav, cx);
         }
+        // In the sleep timer's last minute, any press keeps the machine up.
+        if self.snooze(cx) {
+            return;
+        }
+        // Quick settings is above everything and takes every press.
+        if self.quick_in_front() {
+            return self.quick_nav(nav, cx);
+        }
         // A details page takes every press until B closes it, also when it
         // was opened from search (B then returns to the results), and goes
         // on taking them while it fades away.
@@ -1458,6 +1594,8 @@ impl Home {
 impl Home {
     fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
         let now = Instant::now();
+        // With quick settings open, notices sit beside it rather than over it.
+        let beside = if self.quick_in_front() { quick::WIDTH + 24. } else { 0. };
         let notice = self.notice.as_mut()?;
         if notice.since.elapsed() >= NOTICE_TIME {
             notice.shown.hide_at(now);
@@ -1474,7 +1612,7 @@ impl Home {
         }
         let u = |x: f32| px(x * k);
         // Always top right, under the clock; slides in from the right edge.
-        let right = 72. + notice.nudge.0 - dx - (1. - shown) * 140.;
+        let right = 72. + beside + notice.nudge.0 - dx - (1. - shown) * 140.;
         let top = 150. + notice.nudge.1 + dy;
 
         let card = div()
@@ -1518,6 +1656,7 @@ impl Render for Home {
         let phase = self.started.elapsed().as_secs_f32() / DRIFT_PERIOD * std::f32::consts::TAU;
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = self.notice_view(window, k, dx, dy);
+        let quick = self.quick_view(window, k, dx, dy);
         let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
         if detail.is_none() {
             self.detail = None;
@@ -1525,12 +1664,12 @@ impl Render for Home {
 
         // Settings covers the whole screen, over everything else.
         if let Some(page) = self.settings_view(window, k, dx, dy) {
-            return self.root(cx).child(page).children(notice);
+            return self.root(cx).child(page).children(quick).children(notice);
         }
         // The search page covers the whole screen once it is fully up; on
         // its way in or out it is drawn on black over the shelves.
         let search = match self.search_view(window, k, dx, dy) {
-            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(notice),
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(quick).children(notice),
             Some((page, shown)) => {
                 Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
             }
@@ -1635,6 +1774,8 @@ impl Render for Home {
             )));
         // Soft shade behind the clock and behind the title, so they read over
         // bright pictures: a blurred shadow of an empty box has no edges.
+        // Wider when the clock has the network and controllers beside it.
+        let corner_w = 560. + 150. * self.status.pads.len() as f32 + if self.sleep.left(Instant::now()).is_some() { 240. } else { 0. };
         let shade = |alpha: f32, blur: f32| vec![gpui::BoxShadow::new(px(0.), px(0.), black.opacity(alpha)).blur_radius(u(blur))];
         let readable = div()
             .absolute()
@@ -1643,7 +1784,7 @@ impl Render for Home {
             .size_full()
             // The shadow only reaches full strength where its box is wider
             // than the blur, so the clock's box is well past the clock.
-            .child(div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(460.)).h(u(240.)).shadow(shade(0.85, 80.)))
+            .child(div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(corner_w)).h(u(240.)).shadow(shade(0.85, 80.)))
             .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(shade(0.55, 130.)));
 
         // The shelf names grow and shrink into place rather than jumping.
@@ -1695,7 +1836,7 @@ impl Render for Home {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .child(div().flex().justify_end().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()))
+                    .child(self.corner_view(k))
                     // One shelf needs no list of shelves.
                     .children((self.shelves.len() > 1).then_some(shelf_names))
                     .child(
@@ -1752,6 +1893,7 @@ impl Render for Home {
             .children(search)
             // The details page covers the shelves; notices stay on top of both.
             .children(detail)
+            .children(quick)
             .children(notice)
     }
 }

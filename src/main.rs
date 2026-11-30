@@ -13,6 +13,7 @@ mod motion;
 mod player;
 mod settings;
 mod sound;
+mod status;
 mod steam;
 mod update;
 mod windows;

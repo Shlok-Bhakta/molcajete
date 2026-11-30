@@ -31,6 +31,37 @@ launches things. Everything under "Planned" is not written yet.
   brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
   `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound.
+- Shows, beside the clock in the top right, how the machine is on the
+  network (Wi-Fi bars, "Wired" or "Offline"), the charge of each wireless
+  controller that reports one, and the sleep timer while it runs. The
+  network and batteries are read every 20 seconds. A controller at 15% or
+  less gets a notice once, and again at 5%; charging it resets that.
+  `MOLCAJETE_PREVIEW_PADS="Xbox Wireless Controller:12,DualSense:80+"` makes
+  up controllers for screenshots (`+` means charging).
+
+## Quick settings
+
+The controller's home button, pressed on the home screen, opens a panel
+down the right side over whatever is showing (the shelves, search, a
+details page, Settings); the home button or B closes it again. Elsewhere
+the home button still brings you back here first. Up and down pick a row;
+left and right change it.
+
+- **Volume** in steps of 5, and **Mute**. Turning the volume up unmutes.
+- **Sound to:** where the sound goes, when there is more than one output,
+  such as the TV and a Bluetooth headset that is connected.
+- **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
+  when it will sleep. A minute before, a notice says so (over a playing
+  video too), and any button then gives it 15 more minutes. When it runs
+  out, a playing video is stopped first, so Jellyfin keeps its place, and
+  the machine sleeps.
+- **All settings** opens the Settings page, and **Sleep now** sleeps after a
+  second A.
+
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `sleepnow`) opens
+the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
+with that many seconds left (in a test copy only), for screenshots. A test
+copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
 
 ## Settings
 
@@ -132,7 +163,7 @@ cargo run -- --windowed
 | D-pad, left stick, arrow keys | Move |
 | A, Enter | Open |
 | B, Escape | Back |
-| Home button | Back here, except while Steam is in front: then it is Steam's |
+| Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
@@ -207,6 +238,7 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 ## Planned
 
 - A quick menu drawn over a running game (volume, keyboard, sleep, quit).
+  Quick settings has most of it, but only on the home screen so far.
 - An on-screen keyboard that types into any app.
 - Jellyfin shows and movies on the home screen, played through mpv.
 - Phones as extra controllers, joined by scanning a QR code.

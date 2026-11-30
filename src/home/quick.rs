@@ -1,0 +1,544 @@
+//! Quick settings: a panel down the right side that the controller's home
+//! button opens over whatever the home screen shows, like a TV's own quick
+//! menu. The things worth changing from the couch without going into
+//! Settings: the volume, mute, where the sound goes (a Bluetooth headset,
+//! say), the sleep timer, and sleeping now. Settings itself is one row away.
+//!
+//! True black with a thin line around it; focus is a short coloured mark
+//! and brighter words, as on the Settings page.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use gpui::{AnyElement, Context, Div, Window, div, hsla, prelude::*, px, rgb};
+
+use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
+use crate::{
+    input::Nav,
+    motion::{self, Presence, ease},
+    settings::{audio, power},
+    sound::{self, Sound},
+};
+
+/// A second A on "Sleep now" within this long puts the machine to sleep.
+const CONFIRM_TIME: Duration = Duration::from_secs(4);
+/// A volume read sooner than this after a change here may be from before it.
+const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
+/// One press of left or right on the volume.
+const VOLUME_STEP: f32 = 0.05;
+pub(super) const WIDTH: f32 = 680.;
+/// The longest a stopping video can hold off sleep.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Row {
+    Volume,
+    Mute,
+    Output,
+    Timer,
+    Settings,
+    SleepNow,
+}
+
+impl Row {
+    /// For `MOLCAJETE_PREVIEW_QUICK`.
+    fn named(name: &str) -> Option<Row> {
+        Some(match name {
+            "volume" => Row::Volume,
+            "mute" => Row::Mute,
+            "output" => Row::Output,
+            "sleep" | "timer" => Row::Timer,
+            "settings" => Row::Settings,
+            "sleepnow" => Row::SleepNow,
+            _ => return None,
+        })
+    }
+}
+
+pub(super) struct Quick {
+    row: Row,
+    shown: Presence,
+    moved_at: Instant,
+    /// The sound, once read; None until then.
+    audio: Option<audio::Audio>,
+    /// Set when PipeWire could not be asked.
+    no_audio: bool,
+    volume_changed: Option<Instant>,
+    /// When "Sleep now" was pressed once.
+    confirm: Option<Instant>,
+    /// The volume to set next, taken by a thread of its own, so holding a
+    /// direction sends one change at a time instead of a pile of them.
+    volume_wanted: Arc<Mutex<Option<f32>>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl Quick {
+    fn rows(&self) -> Vec<Row> {
+        let outputs = self.audio.as_ref().map_or(0, |audio| audio.outputs.len());
+        let mut rows = vec![Row::Volume, Row::Mute];
+        // Only worth a row when there is somewhere else for the sound to go.
+        if outputs > 1 {
+            rows.push(Row::Output);
+        }
+        rows.extend([Row::Timer, Row::Settings, Row::SleepNow]);
+        rows
+    }
+
+    pub(super) fn is_up(&self) -> bool {
+        self.shown.up()
+    }
+
+    fn confirming(&self) -> bool {
+        self.confirm.is_some_and(|at| at.elapsed() < CONFIRM_TIME)
+    }
+}
+
+impl Drop for Quick {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Home {
+    pub(super) fn quick_in_front(&self) -> bool {
+        self.quick.as_ref().is_some_and(Quick::is_up)
+    }
+
+    /// The home button on the home screen: opens the panel, or closes it.
+    pub(super) fn toggle_quick(&mut self, cx: &mut Context<Self>) {
+        if self.quick_in_front() {
+            self.close_quick();
+        } else {
+            self.open_quick(Row::Volume, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_quick(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
+        sound::play(Sound::Select);
+        let alive = Arc::new(AtomicBool::new(true));
+        let volume_wanted = Arc::new(Mutex::new(None));
+        {
+            let (wanted, alive) = (volume_wanted.clone(), alive.clone());
+            std::thread::spawn(move || volume_loop(wanted, alive));
+        }
+        self.quick = Some(Quick {
+            row,
+            shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
+            moved_at: Instant::now(),
+            audio: None,
+            no_audio: false,
+            volume_changed: None,
+            confirm: None,
+            volume_wanted,
+            alive,
+        });
+        self.read_quick_audio();
+        // Frames while it slides in; the half-second repaint does the rest.
+        cx.notify();
+    }
+
+    fn close_quick(&mut self) {
+        if let Some(quick) = self.quick.as_mut().filter(|quick| quick.is_up()) {
+            sound::play(Sound::Back);
+            quick.shown.hide_at(Instant::now());
+            quick.alive.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// For screenshots (`MOLCAJETE_PREVIEW_QUICK`): the panel open at a row
+    /// ("sleep", "output"...), or at the volume.
+    pub(super) fn preview_quick(&mut self, what: &str, cx: &mut Context<Self>) {
+        self.open_quick(Row::named(what).unwrap_or(Row::Volume), cx);
+    }
+
+    fn read_quick_audio(&self) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let _ = events.unbounded_send(Event::QuickAudio(audio::read()));
+        });
+    }
+
+    pub(super) fn on_quick_audio(&mut self, audio: Result<audio::Audio, String>) {
+        let Some(quick) = self.quick.as_mut() else { return };
+        let mut audio = match audio {
+            Ok(audio) => audio,
+            Err(error) => {
+                eprintln!("molcajete: quick settings could not read the sound: {error}");
+                quick.no_audio = quick.audio.is_none();
+                return;
+            }
+        };
+        // Just changed here: keep the volume as set, the read may be older.
+        // Not when the sound went elsewhere: the new output has its own.
+        let output = |audio: &audio::Audio| audio.outputs.iter().find(|output| output.default).map(|output| output.id);
+        if let (Some(old), Some(at)) = (&quick.audio, quick.volume_changed)
+            && at.elapsed() < VOLUME_SETTLE
+            && output(old) == output(&audio)
+        {
+            audio.volume = old.volume;
+            audio.muted = old.muted;
+        }
+        quick.audio = Some(audio);
+        if !quick.rows().contains(&quick.row) {
+            quick.row = Row::Timer;
+        }
+    }
+
+    /// Every press while the panel is up.
+    pub(super) fn quick_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
+        let Some(quick) = self.quick.as_mut() else { return };
+        let rows = quick.rows();
+        let at = rows.iter().position(|row| *row == quick.row).unwrap_or(0);
+        let now = Instant::now();
+        match nav {
+            Nav::Up | Nav::Down => {
+                let to = if nav == Nav::Up { at.checked_sub(1) } else { (at + 1 < rows.len()).then_some(at + 1) };
+                match to {
+                    Some(to) => {
+                        quick.row = rows[to];
+                        quick.moved_at = now;
+                        quick.confirm = None;
+                        sound::play(Sound::Move);
+                    }
+                    None => sound::play(Sound::Bump),
+                }
+            }
+            Nav::Back | Nav::HomeButton => self.close_quick(),
+            Nav::Left | Nav::Right | Nav::Select => {
+                let step: i32 = match nav {
+                    Nav::Left => -1,
+                    _ => 1,
+                };
+                let row = quick.row;
+                match row {
+                    Row::Volume if nav != Nav::Select => {
+                        if let Some(audio) = quick.audio.as_mut() {
+                            audio.volume = step_volume(audio.volume, step);
+                            // Turning it up means wanting to hear it.
+                            if step > 0 && audio.muted {
+                                audio.muted = false;
+                                std::thread::spawn(|| audio::set_mute(false));
+                            }
+                            *quick.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(audio.volume);
+                            quick.volume_changed = Some(now);
+                            sound::play(Sound::Move);
+                        }
+                    }
+                    Row::Mute => {
+                        if let Some(audio) = quick.audio.as_mut() {
+                            audio.muted = !audio.muted;
+                            let muted = audio.muted;
+                            quick.volume_changed = Some(now);
+                            std::thread::spawn(move || audio::set_mute(muted));
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    Row::Output => {
+                        if let Some(audio) = quick.audio.as_mut()
+                            && !audio.outputs.is_empty()
+                        {
+                            let id = switch_output(&mut audio.outputs, step);
+                            // The new output's own volume comes back with the read.
+                            quick.volume_changed = None;
+                            let events = self.events.clone();
+                            std::thread::spawn(move || {
+                                let _ = audio::set_default(id);
+                                // The volume is the new output's own.
+                                let _ = events.unbounded_send(Event::QuickAudio(audio::read()));
+                            });
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    Row::Timer => {
+                        let count = sleep::CHOICES.len() as i32;
+                        let current = self.sleep.choice() as i32;
+                        // A goes round; left and right stop at the ends.
+                        let next = if nav == Nav::Select { (current + 1).rem_euclid(count) } else { (current + step).clamp(0, count - 1) };
+                        if next == current {
+                            sound::play(Sound::Bump);
+                        } else {
+                            self.sleep.choose(next as usize, now);
+                            sound::play(Sound::Move);
+                        }
+                    }
+                    Row::Settings if nav == Nav::Select => {
+                        self.close_quick();
+                        self.open_settings(cx);
+                    }
+                    Row::SleepNow if nav == Nav::Select => {
+                        if quick.confirming() {
+                            self.close_quick();
+                            self.go_to_sleep(cx);
+                        } else {
+                            quick.confirm = Some(now);
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    _ => sound::play(Sound::Bump),
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Stops the video, so Jellyfin keeps its place and nothing plays on
+    /// after waking, then sleeps.
+    pub(super) fn go_to_sleep(&mut self, cx: &mut Context<Self>) {
+        if self.player.is_some() {
+            // Sleeps once its last position has reached Jellyfin (the
+            // playback's Stopped), or after `STOP_WAIT` if that never comes.
+            self.sleep_after_stop = Some((self.playback, Instant::now() + STOP_WAIT));
+            crate::jellyfin::stop_player();
+            self.close_player(cx);
+        } else {
+            suspend();
+        }
+    }
+
+    pub(super) fn quick_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+        let now = Instant::now();
+        let quick = self.quick.as_ref()?;
+        if quick.shown.gone_at(now) {
+            self.quick = None;
+            return None;
+        }
+        let shown = quick.shown.value_at(now);
+        if quick.shown.moving_at(now) || ease(quick.moved_at, MOVE_TIME) < 1. {
+            window.request_animation_frame();
+        }
+        let u = |x: f32| px(x * k);
+        let moved = ease(quick.moved_at, MOVE_TIME);
+        let rows = quick.rows();
+        let row_views: Vec<Div> = rows.iter().map(|row| self.quick_row(*row, *row == quick.row, moved, k)).collect();
+
+        let status = &self.status;
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(u(14.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_end()
+                    .child(div().text_size(u(52.)).text_color(rgb(TEXT)).child("Quick settings"))
+                    .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(26.))
+                    .child(corner::link_view(&status.link, k, true))
+                    .children(status.pads.iter().map(|pad| corner::pad_view(pad, k))),
+            );
+        let panel = div()
+            .absolute()
+            .top(u(64. + dy))
+            .right(u(72. - dx - (1. - shown) * 80.))
+            .w(u(WIDTH))
+            .h(u(952.))
+            .px(u(56.))
+            .py(u(48.))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .rounded(u(28.))
+            .bg(hsla(0., 0., 0., 1.))
+            .border_2()
+            .border_color(hsla(0., 0., 1., 0.16))
+            .opacity(shown)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(40.))
+                    .child(header)
+                    .child(div().flex().flex_col().gap(u(10.)).children(row_views)),
+            )
+            .child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child("B or the home button to close"));
+        // The screen behind steps back while the panel is up.
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(hsla(0., 0., 0., 0.45 * shown))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> Div {
+        let u = |x: f32| px(x * k);
+        let quick = self.quick.as_ref().expect("the panel is open");
+        let hue = LAVENDER;
+        let words = if focused { rgb(TEXT) } else { rgb(TEXT).opacity(0.66) };
+        let tone = if focused { rgb(hue) } else { rgb(TEXT).opacity(0.6) };
+        let text = |text: String| div().text_size(u(34.)).text_color(tone).child(text);
+        let arrows = |value: String| if focused { format!("‹  {value}  ›") } else { value };
+        let audio = quick.audio.as_ref();
+        let waiting = || text(if quick.no_audio { "Not available".into() } else { "…".into() });
+        let (label, sub, right): (&str, Option<String>, Div) = match row {
+            Row::Volume => (
+                "Volume",
+                None,
+                match audio {
+                    Some(audio) => div()
+                        .flex()
+                        .items_center()
+                        .gap(u(18.))
+                        .child(meter(if audio.muted { 0. } else { audio.volume }, hue, focused, k))
+                        .child(div().w(u(56.)).flex().justify_end().child(text(format!("{:.0}", audio.volume * 100.)))),
+                    None => waiting(),
+                },
+            ),
+            Row::Mute => ("Mute", None, match audio {
+                Some(audio) => switch(audio.muted, hue, k),
+                None => waiting(),
+            }),
+            Row::Output => {
+                let name = audio
+                    .and_then(|audio| audio.outputs.iter().find(|output| output.default))
+                    .map_or_else(|| "–".to_string(), |output| audio::friendly(&output.name));
+                ("Sound to", None, text(arrows(name)))
+            }
+            Row::Timer => {
+                let now = Instant::now();
+                let sub = self.sleep.left(now).map(|left| {
+                    let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) + left.as_secs();
+                    format!("Sleeps at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
+                });
+                ("Sleep timer", sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
+            }
+            Row::Settings => ("All settings", None, text(if focused { "›".into() } else { String::new() })),
+            Row::SleepNow => {
+                let sub = quick.confirming().then(|| "Press A again to sleep".to_string());
+                ("Sleep now", sub, text(if focused { "›".into() } else { String::new() }))
+            }
+        };
+        let label_color = if row == Row::SleepNow && quick.confirming() { rgb(RED) } else { words };
+        let grow = if focused { moved } else { 0. };
+        let height = if sub.is_some() { 112. } else { 84. };
+        div()
+            .relative()
+            .h(u(height))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(24.))
+            .child(div().absolute().left(u(-36.)).top(u(height / 2. - 5.)).w(u(22. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_size(u(40.)).text_color(label_color).child(label))
+                    .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).child(sub))),
+            )
+            .child(div().flex_none().child(right))
+    }
+}
+
+/// Puts the machine to sleep, off the interface thread.
+pub(super) fn suspend() {
+    std::thread::spawn(|| {
+        if let Err(error) = power::sleep() {
+            eprintln!("molcajete: could not sleep: {error}");
+        }
+    });
+}
+
+/// One step of the volume from `volume`, landing on a multiple of the step.
+fn step_volume(volume: f32, step: i32) -> f32 {
+    (((volume + VOLUME_STEP * step as f32) / VOLUME_STEP).round() * VOLUME_STEP).clamp(0., 1.)
+}
+
+/// Makes the output `step` along from the default one (going round) the
+/// default, and returns its id.
+fn switch_output(outputs: &mut [audio::Output], step: i32) -> u32 {
+    let count = outputs.len() as i32;
+    let current = outputs.iter().position(|output| output.default).unwrap_or(0) as i32;
+    let next = (current + step).rem_euclid(count) as usize;
+    for (index, output) in outputs.iter_mut().enumerate() {
+        output.default = index == next;
+    }
+    outputs[next].id
+}
+
+/// A thin track, filled as far as `value` (0 to 1).
+fn meter(value: f32, hue: u32, focused: bool, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    div()
+        .w(u(220.))
+        .h(u(12.))
+        .rounded(u(6.))
+        .bg(rgb(TEXT).opacity(0.14))
+        .overflow_hidden()
+        .child(div().h_full().w(u(220. * value.clamp(0., 1.))).rounded(u(6.)).bg(rgb(hue).opacity(if focused { 0.95 } else { 0.6 })))
+}
+
+/// An on/off switch: a thin ring with a dot that sits right when on.
+fn switch(on: bool, hue: u32, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let tone = if on { rgb(hue) } else { rgb(TEXT).opacity(0.4) };
+    div()
+        .relative()
+        .w(u(72.))
+        .h(u(40.))
+        .rounded(u(20.))
+        .border_2()
+        .border_color(tone)
+        .child(div().absolute().top(u(7.)).left(u(if on { 38. } else { 8. })).size(u(22.)).rounded_full().bg(tone))
+}
+
+/// Sets the volume to the latest wanted until the panel closes.
+fn volume_loop(wanted: Arc<Mutex<Option<f32>>>, alive: Arc<AtomicBool>) {
+    loop {
+        let next = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        match next {
+            Some(volume) => {
+                let _ = audio::set_volume(volume);
+            }
+            // Only once nothing is left to set: a change made just before
+            // closing still lands.
+            None if !alive.load(Ordering::Relaxed) => return,
+            None => std::thread::sleep(Duration::from_millis(40)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_steps_by_five_within_range() {
+        assert!((step_volume(0.42, 1) - 0.45).abs() < 1e-6);
+        assert!((step_volume(0.45, -1) - 0.40).abs() < 1e-6);
+        assert_eq!(step_volume(0.98, 1), 1.);
+        assert_eq!(step_volume(0.02, -1), 0.);
+    }
+
+    #[test]
+    fn outputs_go_round() {
+        let output = |id, default| audio::Output { id, name: format!("out {id}"), default };
+        let mut outputs = vec![output(79, true), output(81, false), output(90, false)];
+        assert_eq!(switch_output(&mut outputs, 1), 81);
+        assert!(outputs[1].default && !outputs[0].default);
+        assert_eq!(switch_output(&mut outputs, -1), 79);
+        assert_eq!(switch_output(&mut outputs, -1), 90);
+        assert_eq!(outputs.iter().filter(|output| output.default).count(), 1);
+    }
+}
