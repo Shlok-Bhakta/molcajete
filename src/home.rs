@@ -26,7 +26,7 @@ use futures::{
     channel::mpsc::{UnboundedSender, unbounded},
 };
 use gpui::{
-    Bounds, Context, FocusHandle, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    Bounds, Context, Entity, FocusHandle, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
     WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
@@ -45,6 +45,7 @@ use crate::{
     pointer::Browse,
     library::{self, Item, Shelf},
     motion::{self, Presence, Tween, ease, mix},
+    pictures::Pictures,
     sound::{self, Sound},
     status,
     update::{self, State, Status},
@@ -120,6 +121,9 @@ struct ConnectShown {
 }
 
 pub struct Home {
+    /// Every picture the home screen draws is decoded through this, which
+    /// keeps memory bounded (pictures.rs).
+    pictures: Entity<Pictures>,
     shelves: Vec<Shelf>,
     shelf: usize,
     /// Focused item in each shelf, remembered when moving between shelves.
@@ -515,6 +519,7 @@ impl Home {
         .detach();
 
         let mut home = Home {
+            pictures: Pictures::new(cx),
             item: vec![0; shelves.len()],
             shelves,
             shelf: 0,
@@ -2060,6 +2065,7 @@ impl Render for Home {
         {
             eprintln!("molcajete: back in front, first frame after {:.0} ms", back.elapsed().as_secs_f64() * 1000.);
         }
+        self.pictures.update(cx, |pictures, cx| pictures.trim(window, cx));
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
         self.full_screen = window.is_fullscreen().then_some(view);
@@ -2322,6 +2328,7 @@ impl Home {
     /// the rest arrive here as actions, and typed text for the search page.
     fn root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         div()
+            .image_cache(self.pictures.clone())
             .id("home")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Left, _, cx| this.key_nav(Nav::Left, cx)))

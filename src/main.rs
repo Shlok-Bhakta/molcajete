@@ -15,6 +15,7 @@ mod jellyfin;
 mod keyboard;
 mod library;
 mod motion;
+mod pictures;
 mod player;
 mod pointer;
 mod settings;
