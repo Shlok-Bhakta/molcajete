@@ -522,20 +522,21 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
     args
 }
 
-/// Starts mpv. A spare dies with the thread that started it (which follows
-/// it until it exits), so it never outlives the home screen unseen.
+/// Starts mpv. It dies with the thread that started it, which follows it
+/// until it exits, so it never outlives the home screen: an mpv left behind
+/// by a home screen that crashed played on, then sat black in front of the
+/// next one, with nothing to stop it. Killed outright, since an mpv stuck
+/// on its display may never act on a request to quit.
 fn spawn_mpv(socket: &std::path::Path, spare: bool) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
     let mut command = Command::new("mpv");
     command.args(mpv_args(socket, spare));
-    if spare {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: prctl is async-signal-safe and touches nothing shared.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
+    // SAFETY: prctl is async-signal-safe and touches nothing shared.
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
     }
     command.spawn()
 }
