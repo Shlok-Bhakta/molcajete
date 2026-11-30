@@ -140,9 +140,10 @@ pub struct Home {
     notice: Option<Notice>,
     notices_shown: usize,
     last_input: Instant,
-    /// The tile whose app was just started, by title, and when: it says
-    /// "Opening" until the app's window appears.
-    opening: Option<(String, Instant)>,
+    /// Apps just started and not yet seen, by the window they will open and
+    /// the command that starts them, and when: their tiles say "Opening"
+    /// until that window appears (or `OPENING_WAIT` passes).
+    opening: Vec<(windows::Match, String, Instant)>,
     /// The press being handled is a held direction repeating, not a fresh
     /// press: the shelves wrap around only on a fresh one.
     repeating: bool,
@@ -326,6 +327,7 @@ impl Home {
                     }
                     let player_was_in_front = this.screen.player_in_front();
                     this.screen = snapshot;
+                    this.settle_opening();
                     crate::dial::RUNNING.store(this.screen.youtube_open(), Ordering::Relaxed);
                     let player_in_front = this.screen.player_in_front();
                     // Only a change in what the watcher sees moves the
@@ -543,7 +545,7 @@ impl Home {
             notice: None,
             notices_shown: 0,
             last_input: Instant::now(),
-            opening: None,
+            opening: Vec::new(),
             repeating: false,
             full_screen: None,
             restart_pending: false,
@@ -1833,9 +1835,13 @@ impl Home {
                 launch(&find.focus(&self.screen.windows))
             }
             // Already on its way: a second press would start it twice.
-            _ if self.opening_now(&item.title) => {}
+            _ if self.opening_now(item) => {}
             _ if !item.command.is_empty() => {
-                self.opening = Some((item.title.clone(), Instant::now()));
+                // Only an app with a window to wait for (not, say, Steam's
+                // downloads page) is shown as opening.
+                if let Some(find) = &item.window {
+                    self.opening.push((find.clone(), item.command.clone(), Instant::now()));
+                }
                 self.hand_over(item.window.as_ref());
                 self.game_from_home =
                     item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
@@ -1845,12 +1851,21 @@ impl Home {
         }
     }
 
-    /// Whether the app of the tile titled `title` was started a moment ago
-    /// and its window has not appeared yet.
-    fn opening_now(&self, title: &str) -> bool {
-        let item = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.title == title);
-        self.opening.as_ref().is_some_and(|(opening, at)| opening == title && at.elapsed() < OPENING_WAIT)
-            && !item.is_some_and(|item| self.running(item))
+    /// Whether `item`'s app was started a moment ago and its window has not
+    /// appeared yet.
+    pub(super) fn opening_now(&self, item: &Item) -> bool {
+        item.window.as_ref().is_some_and(|find| {
+            self.opening
+                .iter()
+                .any(|(opening, command, at)| opening == find && *command == item.command && at.elapsed() < OPENING_WAIT)
+        })
+    }
+
+    /// Forgets the apps whose window has appeared, or that took too long.
+    fn settle_opening(&mut self) {
+        let windows = &self.screen.windows;
+        self.opening
+            .retain(|(find, _, at)| at.elapsed() < OPENING_WAIT && !windows.iter().any(|window| find.finds(window)));
     }
 
     /// Whether the item's app or game has a window open.
@@ -1973,6 +1988,13 @@ impl Home {
                 }
             }
             Nav::Secondary => {
+                // X on a tile still opening gives up on it (it may never
+                // open), so A can try again.
+                let focused = self.focused().clone();
+                if self.opening_now(&focused) {
+                    self.opening.retain(|(find, command, _)| Some(find) != focused.window.as_ref() || *command != focused.command);
+                    sound::play(Sound::Back);
+                }
                 if let Some(find) = &self.focused().window
                     && self.running(self.focused())
                 {
@@ -2198,7 +2220,7 @@ impl Render for Home {
 
         let focused = self.focused();
         let focused_running = self.running(focused);
-        let focused_opening = !focused_running && self.opening_now(&focused.title);
+        let focused_opening = !focused_running && self.opening_now(focused);
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
 

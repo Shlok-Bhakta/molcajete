@@ -512,6 +512,8 @@ impl Home {
                     Some(media) => self.open_details(media, cx),
                     // A game or an app starts, and the page goes: coming
                     // back finds the home screen, with the search kept.
+                    // Already on its way (a second press): nothing to do.
+                    None if self.opening_now(&item) => {}
                     None => {
                         self.close_search(cx);
                         self.open_item(&item);

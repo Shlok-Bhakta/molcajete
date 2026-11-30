@@ -84,7 +84,7 @@ pub const BROWSER_APP_ID: &str = "google-chrome";
 pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 
 /// How a shelf item finds its window.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     pub app_id: String,
     pub title: Option<String>,
