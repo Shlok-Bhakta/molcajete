@@ -372,7 +372,7 @@ pub fn games() -> Vec<Game> {
 }
 
 /// The folders listed in `libraryfolders.vdf`.
-fn library_folders(vdf: &Vdf) -> Vec<PathBuf> {
+pub fn library_folders(vdf: &Vdf) -> Vec<PathBuf> {
     let Some(list) = vdf.block("libraryfolders") else { return Vec::new() };
     let mut folders: Vec<PathBuf> = Vec::new();
     for (_, folder) in list.blocks() {

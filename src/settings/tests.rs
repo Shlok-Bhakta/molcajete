@@ -572,3 +572,15 @@ fn every_row_has_a_drawing_and_the_guide_shows_buttons() {
     assert!(guide.contains(&vec![Button::Select, Button::Start]));
     assert!(guide.iter().all(|buttons| !buttons.is_empty()));
 }
+
+#[test]
+fn a_charge_limit_that_is_not_working_says_so() {
+    let mut page = page();
+    if let Some(power) = &mut page.state.power {
+        power.battery = Some(stats::Battery { charge: 0.98, status: "Charging".into(), watts: None });
+    }
+    let row = page.rows_of(Section::Power).into_iter().find(|row| row.key == Key::ChargeLimit).unwrap();
+    // The chooser still shows the chosen limit; the small print says it is not kept.
+    assert!(matches!(row.kind, Kind::Choose { at: 1, .. }));
+    assert_eq!(row.sub.as_deref(), Some("Not working. Set to 60%, but it is still charging at 98%"));
+}

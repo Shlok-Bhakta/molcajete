@@ -1,9 +1,9 @@
 //! About this machine, its drives, and updates to the home screen.
 
-use std::{fs, path::PathBuf};
+use std::{fs, os::unix::fs::MetadataExt};
 
-use super::run;
-use crate::{steam, update};
+use super::{run, storage};
+use crate::update;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
@@ -25,9 +25,16 @@ pub struct Drive {
     pub size: u64,
     pub used: u64,
     pub free: u64,
+    /// Its `st_dev`, to match it with what was counted on it.
+    pub device: Option<u64>,
 }
 
 impl Drive {
+    /// Everything that is not free, as the bar shows it.
+    pub fn taken(&self) -> u64 {
+        self.size.saturating_sub(self.free)
+    }
+
     /// How full it looks: everything that is not free, as the words say
     /// ("free of"), so space kept back for root counts as taken.
     pub fn used_share(&self) -> f32 {
@@ -47,10 +54,10 @@ impl Drive {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Storage {
     pub drives: Vec<Drive>,
-    /// Bytes the installed Steam games take.
-    pub games: Option<u64>,
-    /// Bytes the home screen's own picture cache takes.
-    pub cache: Option<u64>,
+    /// What uses the space, as last counted.
+    pub breakdown: Option<storage::Breakdown>,
+    /// A new count is running.
+    pub counting: bool,
 }
 
 /// `/etc/os-release`: "NixOS 26.05 (Yarara)".
@@ -90,7 +97,7 @@ pub fn parse_df(text: &str) -> Vec<Drive> {
         if hidden || size < 2_000_000_000 {
             continue;
         }
-        drives.push(Drive { mount, size, used, free });
+        drives.push(Drive { mount, size, used, free, device: None });
     }
     drives
 }
@@ -150,58 +157,17 @@ fn gpu_from_drm() -> Option<String> {
     Some(format!("{} driver", link.file_name()?.to_string_lossy()))
 }
 
+/// The drives at once, and what uses them as last counted (counting again
+/// in the background when that is old).
 pub fn read_storage() -> Storage {
-    let drives = run::read("df", &["-B1", "--output=target,size,used,avail", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"])
+    let mut drives = run::read("df", &["-B1", "--output=target,size,used,avail", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"])
         .map(|out| parse_df(&out))
         .unwrap_or_default();
-    Storage { drives, games: steam_games_size(), cache: cache_size() }
-}
-
-/// What Steam says each installed game takes on disk, added up.
-fn steam_games_size() -> Option<u64> {
-    let root = steam::root()?;
-    let folders = steam::Vdf::parse(&fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default());
-    let mut paths: Vec<PathBuf> = vec![root.clone()];
-    if let Some(list) = folders.block("libraryfolders") {
-        for (_, folder) in list.blocks() {
-            if let Some(path) = folder.text("path").map(PathBuf::from)
-                && !paths.contains(&path)
-            {
-                paths.push(path);
-            }
-        }
+    for drive in &mut drives {
+        drive.device = fs::metadata(&drive.mount).ok().map(|meta| meta.dev());
     }
-    let mut total = 0;
-    let mut seen = std::collections::HashSet::new();
-    for folder in paths {
-        let Ok(entries) = fs::read_dir(folder.join("steamapps")) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.starts_with("appmanifest_") && name.ends_with(".acf")) || !seen.insert(name) {
-                continue;
-            }
-            let manifest = steam::Vdf::parse(&fs::read_to_string(entry.path()).unwrap_or_default());
-            total += manifest.block("AppState").map_or(0, |app| app.number("SizeOnDisk"));
-        }
-    }
-    Some(total)
-}
-
-fn cache_size() -> Option<u64> {
-    let cache = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete");
-    Some(folder_size(&cache, 4))
-}
-
-fn folder_size(path: &std::path::Path, depth: u32) -> u64 {
-    let Ok(entries) = fs::read_dir(path) else { return 0 };
-    entries
-        .flatten()
-        .map(|entry| match entry.metadata() {
-            Ok(meta) if meta.is_dir() && depth > 0 => folder_size(&entry.path(), depth - 1),
-            Ok(meta) if meta.is_file() => meta.len(),
-            _ => 0,
-        })
-        .sum()
+    let (breakdown, counting) = storage::current();
+    Storage { drives, breakdown, counting }
 }
 
 /// The updater's status in words.
@@ -251,7 +217,7 @@ mod tests {
                   /run/user/1000       1645000000     10000000   1635000000\n";
         let drives = parse_df(df);
         assert_eq!(drives.len(), 2);
-        assert_eq!(drives[0], Drive { mount: "/".into(), size: 988620103680, used: 496545038336, free: 441780490240 });
+        assert_eq!(drives[0], Drive { mount: "/".into(), size: 988620103680, used: 496545038336, free: 441780490240, device: None });
         assert_eq!(drives[0].label(), "This machine");
         assert_eq!(drive_words(&drives[0]), "442 GB free of 989 GB");
         assert!((drives[0].used_share() - 0.5531).abs() < 0.001);

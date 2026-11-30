@@ -443,6 +443,30 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     Ok(shelves)
 }
 
+/// Each library's name and the folders it reads from, for Settings >
+/// Storage. Jellyfin only tells an administrator's sign-in; others get an
+/// error. A stuck server gives up after a few seconds.
+pub fn library_folders(session: &Session) -> Result<Vec<(String, Vec<PathBuf>)>> {
+    let folders: Value = ureq::get(format!("{}/Library/VirtualFolders", server()))
+        .config()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .header("Authorization", authorization(Some(&session.token)))
+        .call()
+        .map_err(|error| error.to_string())?
+        .body_mut()
+        .read_json()
+        .map_err(|error| error.to_string())?;
+    Ok(list(&folders)
+        .iter()
+        .filter_map(|folder| {
+            let name = folder["Name"].as_str()?.to_string();
+            let places: Vec<PathBuf> = list(&folder["Locations"]).iter().filter_map(|place| place.as_str().map(PathBuf::from)).collect();
+            (!places.is_empty()).then_some((name, places))
+        })
+        .collect())
+}
+
 /// Whether Jellyfin can be asked about `term`. It matches everything for
 /// text with no letters or digits (punctuation alone), so that is not asked.
 pub fn searchable(term: &str) -> bool {

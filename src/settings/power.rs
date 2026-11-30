@@ -132,6 +132,23 @@ pub fn turn_off() -> Result<String, String> {
     run::change("systemctl", &["poweroff"], None)
 }
 
+/// How the charge limit is doing, for its row: the value, and the small
+/// print when there is something to say. The limit only stops charging; it
+/// never drains the battery, so a battery that was fuller before the limit
+/// was set stays there until it runs on battery.
+pub fn limit_words(limit: u8, battery: Option<&stats::Battery>) -> (String, Option<String>) {
+    let Some(battery) = battery else { return (format!("{limit}%"), None) };
+    let percent = (battery.charge * 100.).round() as u32;
+    if percent > limit as u32 && battery.status == "Charging" {
+        return ("Not working".into(), Some(format!("Set to {limit}%, but it is still charging at {percent}%")));
+    }
+    // On battery it is going down anyway; only on the charger does it hold.
+    if percent > limit as u32 && battery.status != "Discharging" {
+        return (format!("{limit}%"), Some(format!("Not charging. It stays at {percent}% until it runs on battery")));
+    }
+    (format!("{limit}%"), None)
+}
+
 /// "99%, plugged in, not charging".
 pub fn battery_words(battery: &stats::Battery, plugged_in: Option<bool>) -> String {
     let percent = (battery.charge * 100.).round() as u32;
@@ -164,6 +181,24 @@ mod tests {
     fn modes_one_per_line() {
         assert_eq!(parse_modes("eco\ncomfort\nturbo\n"), vec!["eco", "comfort", "turbo"]);
         assert!(parse_modes("").is_empty());
+    }
+
+    #[test]
+    fn charge_limit_in_words() {
+        let battery = |charge: f32, status: &str| stats::Battery { charge, status: status.into(), watts: None };
+        // Above the limit and holding: the limit works, it just does not drain.
+        assert_eq!(
+            limit_words(60, Some(&battery(0.98, "Not charging"))),
+            ("60%".into(), Some("Not charging. It stays at 98% until it runs on battery".into()))
+        );
+        // Above the limit and still charging: it is not being applied.
+        assert_eq!(
+            limit_words(60, Some(&battery(0.98, "Charging"))),
+            ("Not working".into(), Some("Set to 60%, but it is still charging at 98%".into()))
+        );
+        assert_eq!(limit_words(60, Some(&battery(0.55, "Charging"))), ("60%".into(), None));
+        assert_eq!(limit_words(60, Some(&battery(0.98, "Discharging"))), ("60%".into(), None));
+        assert_eq!(limit_words(60, None), ("60%".into(), None));
     }
 
     #[test]

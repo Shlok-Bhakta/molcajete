@@ -90,11 +90,24 @@ a device's battery stand quieter on the right.
 - **Picture:** resolution, refresh rate, scale and variable refresh. Each
   change is tried first and goes back by itself after 15 seconds unless A
   keeps it. The session's own display setup applies again when it restarts.
+  The HDR row says whether HDR is possible and, if not, what is missing: it
+  reads the TV's EDID for HDR10 or HLG and asks the compositor for colour
+  management (`wp_color_manager_v1`). On labwc 0.9 it is not available: the
+  TV and the NVIDIA driver can do HDR, but labwc cannot send it yet.
 - **Power:** the battery, where charging stops, the laptop's performance
   mode (MSI's msi-ec driver), sleep, restart and turn off (each asks first),
-  and restarting the home screen.
-- **Storage:** each drive's free space, the installed Steam games' size and
-  the home screen's picture cache.
+  and restarting the home screen. The charge limit row says when the battery
+  is not keeping to it: "Not working" if it is still charging above the
+  limit, and, if it was fuller before the limit was set, that it stays there
+  until it runs on battery (the limit stops charging; it never drains).
+- **Storage:** each drive's free space, with a bar split by what uses it:
+  each Jellyfin library (its folders come from the server), downloads
+  (`~/Downloads` and a `downloads` folder beside the libraries), Steam, the
+  home screen's picture cache, and "System and other" for the rest, so the
+  parts add up to the used space. Counting walks every file, which can take
+  a minute, so it runs in the background at low priority; the last count is
+  kept in `~/.local/state/molcajete/storage.json` and shown at once, and is
+  counted again when the page opens if it is more than ten minutes old.
 - **Activity:** live graphs of the last two minutes: processor, graphics,
   memory, temperatures, network and power, sampled once a second only while
   the page is open. Temperature, Network and Power also show their peak in
