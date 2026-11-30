@@ -3,11 +3,11 @@
 //! and the sleep timer while it runs. Small dim marks in thin lines, which
 //! drift with everything else.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{Div, div, hsla, prelude::*, px, rgb};
 
-use super::{GREEN, Home, OVERLAY, RED, SUBTEXT, YELLOW, clock, sleep};
+use super::{GREEN, Home, OVERLAY, RED, SUBTEXT, YELLOW, sleep};
 use crate::status::{self, Link, PadBattery};
 
 /// Four rising bars, as many lit as the signal is strong.
@@ -97,4 +97,35 @@ impl Home {
             .child(link_view(&self.status.link, k, false))
             .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()))
     }
+}
+
+/// Local wall-clock time as `7:42`.
+pub(super) fn clock() -> String {
+    clock_at(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+}
+
+/// The time of day at `seconds` after 1970 in the local zone, 12-hour. The C
+/// library applies the zone's rules to each moment, so a change to or from
+/// daylight saving time shows at once; `tzset` once a minute also picks up
+/// a new zone.
+pub(super) fn clock_at(seconds: i64) -> String {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static ZONE_READ: AtomicI64 = AtomicI64::new(i64::MIN);
+    let minute = seconds.div_euclid(60);
+    if ZONE_READ.swap(minute, Ordering::Relaxed) != minute {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        // Safe: glibc's tzset takes its own lock.
+        unsafe { tzset() };
+    }
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    let time = seconds as libc::time_t;
+    // Safe: localtime_r only writes the `tm` it is given.
+    let (hour, minute) = if unsafe { libc::localtime_r(&time, &mut local) }.is_null() {
+        (seconds.div_euclid(3600).rem_euclid(24), minute.rem_euclid(60))
+    } else {
+        (local.tm_hour as i64, local.tm_min as i64)
+    };
+    format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
 }

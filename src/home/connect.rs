@@ -179,3 +179,31 @@ impl Home {
         )
     }
 }
+
+/// A QR code drawn from squares: dark modules on a light card, since some
+/// phone cameras will not read light-on-dark codes. It is only up while
+/// signing in, so the light square is no burn-in risk.
+fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let quiet = 2;
+    let cells = width + quiet * 2;
+    let cell = size / cells as f32;
+    let u = |x: f32| px(x * k);
+    let rows = (0..width).map(|y| {
+        div().flex().children((0..width).map(|x| {
+            let dark = colors[y * width + x] == qrcode::Color::Dark;
+            div().w(u(cell)).h(u(cell)).bg(rgb(if dark { 0x11111b } else { TEXT }))
+        }))
+    });
+    Some(
+        div()
+            .flex_none()
+            .p(u(cell * quiet as f32))
+            .rounded(u(12.))
+            .bg(rgb(TEXT))
+            .child(div().flex().flex_col().children(rows))
+            .into_any_element(),
+    )
+}
