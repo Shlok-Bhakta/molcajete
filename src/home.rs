@@ -533,8 +533,14 @@ impl Home {
                 (_, false) => "Controller batteries low",
             };
             if video && let Some(handle) = self.player {
+                // Short, across from the video's title: the names would run
+                // into it.
+                let said = match low.as_slice() {
+                    [(pad, _)] => format!("{title} · {}% left", pad.percent),
+                    _ => title.to_string(),
+                };
                 let _ = handle.update(cx, |view, _, cx| {
-                    view.say(format!("{title} · {detail}"));
+                    view.say(said);
                     view.show();
                     cx.notify();
                 });
