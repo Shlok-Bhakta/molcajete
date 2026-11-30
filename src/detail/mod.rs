@@ -82,7 +82,7 @@ pub enum Update {
     /// as soon as it knew which.
     Season(u64, String),
     Episodes(u64, String, Vec<Episode>),
-    Still(u64, String, PathBuf),
+    Still(u64, String, Option<String>, PathBuf),
     Failed(u64, String),
 }
 
@@ -354,7 +354,7 @@ impl Detail {
                 Update::Art(..) => "art".to_string(),
                 Update::Season(_, season) => format!("season {season} asked"),
                 Update::Episodes(_, season, list) => format!("episodes {season} ({})", list.len()),
-                Update::Still(_, id, _) => format!("still {id}"),
+                Update::Still(_, id, ..) => format!("still {id}"),
                 Update::Failed(_, error) => format!("failed {error}"),
             };
             format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
@@ -415,8 +415,11 @@ impl Detail {
                 // Keep pictures already fetched for these episodes.
                 if let Some(old) = self.episodes.get(&season) {
                     for episode in &mut list {
+                        // Not one replaced on the server since (another tag).
                         if let Some(same) = old.iter().find(|other| other.media.id == episode.media.id)
                             && same.still.is_some()
+                            && episode.still.is_none()
+                            && same.media.still_tag == episode.media.still_tag
                         {
                             episode.still = same.still.clone();
                         }
@@ -429,9 +432,9 @@ impl Detail {
                     self.show_episodes(fresh);
                 }
             }
-            Update::Still(page, id, path) if page == self.page => {
+            Update::Still(page, id, tag, path) if page == self.page => {
                 for list in self.episodes.values_mut() {
-                    if let Some(episode) = list.iter_mut().find(|episode| episode.media.id == id) {
+                    if let Some(episode) = list.iter_mut().find(|episode| episode.media.id == id && episode.media.still_tag == tag) {
                         episode.still = Some(path.clone());
                     }
                 }
@@ -702,15 +705,15 @@ fn fetch_season(page: u64, session: Session, series: String, season: String, del
             Ok(episodes) => episodes,
             Err(error) => return send(Update::Failed(page, error)),
         };
-        let ids: Vec<String> = episodes.iter().map(|episode| episode.media.id.clone()).collect();
+        let wanted: Vec<jellyfin::Media> = episodes.iter().map(|episode| episode.media.clone()).collect();
         send(Update::Episodes(page, season, episodes));
-        let queue = std::sync::Mutex::new(ids.into_iter());
+        let queue = std::sync::Mutex::new(wanted.into_iter());
         std::thread::scope(|scope| {
             for _ in 0..STILL_FETCHERS {
                 scope.spawn(|| {
-                    while let Some(id) = queue.lock().ok().and_then(|mut queue| queue.next()) {
-                        if let Some(path) = jellyfin::still(&session, &id) {
-                            send(Update::Still(page, id, path));
+                    while let Some(episode) = queue.lock().ok().and_then(|mut queue| queue.next()) {
+                        if let Some(path) = jellyfin::still(&session, &episode) {
+                            send(Update::Still(page, episode.id, episode.still_tag, path));
                         }
                     }
                 });

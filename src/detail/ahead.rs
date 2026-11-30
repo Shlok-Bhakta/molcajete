@@ -51,7 +51,7 @@ pub fn read_ahead(session: &Session, media: &Media) {
             if let Some(episodes) = episodes {
                 let start = start_at(&episodes, Some(&details));
                 for episode in episodes.iter().skip(start.saturating_sub(1)).take(STILLS_AHEAD).filter(|episode| episode.still.is_none()) {
-                    jellyfin::still(&session, &episode.media.id);
+                    jellyfin::still(&session, &episode.media);
                 }
             }
         }

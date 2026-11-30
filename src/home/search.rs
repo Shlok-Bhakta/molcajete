@@ -270,7 +270,7 @@ impl Search {
     pub(super) fn apply_pictures(&mut self, pictures: &[browse::Picture]) {
         for item in &mut self.results {
             let Some(media) = item.media.as_mut() else { continue };
-            for picture in pictures.iter().filter(|picture| picture.id == media.id) {
+            for picture in pictures.iter().filter(|picture| picture.id == media.id && media.art.tile == picture.from) {
                 if picture.tile.is_some() {
                     media.tile = picture.tile.clone();
                     item.tile = picture.tile.clone();

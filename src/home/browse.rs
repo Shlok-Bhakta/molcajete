@@ -29,7 +29,7 @@ const BATCH_EVERY: Duration = Duration::from_millis(400);
 const HERO_RETRY: Duration = Duration::from_secs(30);
 
 /// Background pictures being downloaded, and ones whose download failed
-/// (with when), by item id. An item that got its picture is left out: its
+/// (with when), by item and picture (`hero_key`). One that got its picture is left out: its
 /// tile has the picture from then on.
 #[derive(Default)]
 struct HeroAsks(HashMap<String, Option<Instant>>);
@@ -57,6 +57,15 @@ impl HeroAsks {
     }
 }
 
+/// What a background fetch is for: the item and the picture it wants, so a
+/// changed picture (a new tag) is fetched even while the old one still is.
+fn hero_key(media: &Media) -> String {
+    match &media.art.hero {
+        Some((owner, kind, tag)) => format!("{} {owner} {kind} {}", media.id, tag.as_deref().unwrap_or("")),
+        None => media.id.clone(),
+    }
+}
+
 fn hero_asks() -> std::sync::MutexGuard<'static, HeroAsks> {
     static ASKS: OnceLock<Mutex<HeroAsks>> = OnceLock::new();
     ASKS.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -65,6 +74,11 @@ fn hero_asks() -> std::sync::MutexGuard<'static, HeroAsks> {
 /// A picture that arrived for a Jellyfin item.
 pub struct Picture {
     pub id: String,
+    /// The picture on the server it is: only a tile or background that
+    /// asked for that same one takes it. (The same item can show another
+    /// picture elsewhere, an episode its own still in search and its show's
+    /// on a shelf, and a newer read may have moved on to a changed one.)
+    pub from: Option<jellyfin::ImageRef>,
     pub tile: Option<PathBuf>,
     pub hero: Option<PathBuf>,
 }
@@ -116,7 +130,7 @@ pub(super) fn fetch_tiles(
                         let Some(media) = queue.lock().ok().and_then(|mut queue| queue.next()) else { return true };
                         let Some(tile) = jellyfin::fetch_tile(session, &media) else { continue };
                         let Ok(mut batch) = batch.lock() else { return true };
-                        batch.0.push(Picture { id: media.id, tile: Some(tile), hero: None });
+                        batch.0.push(Picture { id: media.id, from: media.art.tile, tile: Some(tile), hero: None });
                         if batch.1.elapsed() >= BATCH_EVERY {
                             batch.1 = Instant::now();
                             if !send(std::mem::take(&mut batch.0)) {
@@ -195,11 +209,15 @@ impl Home {
         for item in shelved {
             let Some(media) = item.media.as_mut() else { continue };
             for picture in pictures.iter().filter(|picture| picture.id == media.id) {
-                if let Some(tile) = &picture.tile {
+                if let Some(tile) = &picture.tile
+                    && media.art.tile == picture.from
+                {
                     item.tile = Some(tile.clone());
                     media.tile = Some(tile.clone());
                 }
-                if let Some(hero) = &picture.hero {
+                if let Some(hero) = &picture.hero
+                    && media.art.hero == picture.from
+                {
                     item.hero = Some(hero.clone());
                     media.hero = Some(hero.clone());
                 }
@@ -221,7 +239,7 @@ impl Home {
         let mut asked: Vec<jellyfin::Media> = Vec::new();
         for media in self.shelves.iter().flat_map(|shelf| shelf.items.iter()).filter_map(|item| item.media.as_ref()) {
             // The same item can sit on several shelves.
-            if media.hero.is_none() && media.art.hero.is_some() && !asked.iter().any(|one| one.id == media.id) {
+            if media.hero.is_none() && media.art.hero.is_some() && !asked.iter().any(|one| one.id == media.id && one.art.hero == media.art.hero) {
                 asked.push(media.clone());
             }
         }
@@ -237,14 +255,14 @@ impl Home {
                     return;
                 }
                 // Focus may have fetched it, or be fetching it, meanwhile.
-                if !hero_asks().ask(&media.id, Instant::now()) {
+                if !hero_asks().ask(&hero_key(&media), Instant::now()) {
                     continue;
                 }
                 fetched += 1;
                 let hero = jellyfin::fetch_hero(&session, &media);
-                hero_asks().finish(&media.id, hero.is_some(), Instant::now());
+                hero_asks().finish(&hero_key(&media), hero.is_some(), Instant::now());
                 if let Some(hero) = hero
-                    && events.unbounded_send(Event::Pictures(vec![Picture { id: media.id, tile: None, hero: Some(hero) }])).is_err()
+                    && events.unbounded_send(Event::Pictures(vec![Picture { id: media.id, from: media.art.hero, tile: None, hero: Some(hero) }])).is_err()
                 {
                     return;
                 }
@@ -264,16 +282,16 @@ impl Home {
         let Some(media) = item.media.as_ref().filter(|media| media.hero.is_none() && media.art.hero.is_some()) else {
             return;
         };
-        if !hero_asks().ask(&media.id, Instant::now()) {
+        if !hero_asks().ask(&hero_key(media), Instant::now()) {
             return;
         }
         let asked = media.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
             let hero = jellyfin::fetch_hero(&session, &asked);
-            hero_asks().finish(&asked.id, hero.is_some(), Instant::now());
+            hero_asks().finish(&hero_key(&asked), hero.is_some(), Instant::now());
             if let Some(hero) = hero {
-                let _ = events.unbounded_send(Event::Pictures(vec![Picture { id: asked.id, tile: None, hero: Some(hero) }]));
+                let _ = events.unbounded_send(Event::Pictures(vec![Picture { id: asked.id, from: asked.art.hero, tile: None, hero: Some(hero) }]));
             }
         });
     }

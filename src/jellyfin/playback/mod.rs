@@ -697,6 +697,7 @@ mod tests {
             line: String::new(),
             tile: None,
             hero: None,
+            still_tag: None,
             path: Some("/nonexistent".into()),
             resume_ticks: 0,
             progress: None,

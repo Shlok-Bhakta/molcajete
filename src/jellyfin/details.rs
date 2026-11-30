@@ -123,17 +123,17 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
     words(&details);
 
     // The logo and the backdrop download side by side.
-    let has_logo = item["ImageTags"]["Logo"].is_string();
-    let has_backdrop = item["BackdropImageTags"].as_array().is_some_and(|tags| !tags.is_empty());
+    let logo_tag = item["ImageTags"]["Logo"].as_str();
+    let backdrop_tag = item["BackdropImageTags"][0].as_str();
     let (logo, backdrop) = std::thread::scope(|scope| {
         let logo = scope.spawn(|| {
-            let path = has_logo.then(|| picture(&root, "Logo", 800, Some(token), true)).flatten()?;
+            let path = logo_tag.and_then(|tag| picture(&root, "Logo", Some(tag), 800, Some(token), true))?;
             let (aspect, light) = logo_look(&path)?;
             // A dark logo all but disappears on the black page; the title
             // is written out instead.
             light.then_some((path, aspect))
         });
-        let backdrop = has_backdrop.then(|| picture(&root, "Backdrop", 1920, Some(token), true)).flatten();
+        let backdrop = backdrop_tag.and_then(|tag| picture(&root, "Backdrop", Some(tag), 1920, Some(token), true));
         (logo.join().ok().flatten(), backdrop)
     });
     details.logo = logo;
@@ -324,7 +324,7 @@ pub fn has_cached_episodes(session: &Session, season_id: &str) -> bool {
 pub fn cached_episodes(session: &Session, season_id: &str) -> Option<Vec<Episode>> {
     let mut episodes = episodes_cache().get(&(session.user_id.clone(), season_id.to_string()))?;
     for episode in episodes.iter_mut().filter(|episode| episode.still.is_none()) {
-        episode.still = kept_still(&episode.media.id);
+        episode.still = kept_still(&episode.media);
     }
     Some(episodes)
 }
@@ -385,7 +385,7 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&{DETAIL_FIELDS}"), token)?;
     let mut episodes: Vec<Episode> = list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect();
     for episode in &mut episodes {
-        episode.still = kept_still(&episode.media.id);
+        episode.still = kept_still(&episode.media);
     }
     episodes_cache().insert(generation, (user.clone(), season_id.to_string()), episodes.clone());
     Ok(episodes)
@@ -406,18 +406,22 @@ pub fn next_episode(session: &Session, current: &Media) -> Option<Episode> {
     let items = list(&reply["Items"]);
     let after = items.iter().position(|item| item["Id"].as_str() == Some(current.id.as_str())).map_or(0, |at| at + 1);
     let mut next = episode(items.get(after)?, token)?;
-    next.still = still(session, &next.media.id).or_else(|| fetch_tile(session, &next.media));
+    next.still = still(session, &next.media).or_else(|| fetch_tile(session, &next.media));
     Some(next)
 }
 
 /// An episode's own picture, cut to 16:9 and kept like the other pictures.
-pub fn still(session: &Session, episode_id: &str) -> Option<PathBuf> {
-    picture(episode_id, "Primary", 480, Some(&session.token), true).and_then(|path| crate::library::tile_picture(&path))
+/// None when the server has none for it (no tag): not a copy kept from
+/// before it was taken away.
+pub fn still(session: &Session, episode: &Media) -> Option<PathBuf> {
+    let tag = episode.still_tag.as_deref()?;
+    picture(&episode.id, "Primary", Some(tag), 480, Some(&session.token), true).and_then(|path| crate::library::tile_picture(&path))
 }
 
 /// `still`, only if it has been downloaded before.
-pub(super) fn kept_still(episode_id: &str) -> Option<PathBuf> {
-    picture(episode_id, "Primary", 480, None, false).and_then(|path| crate::library::tile_picture(&path))
+pub(super) fn kept_still(episode: &Media) -> Option<PathBuf> {
+    let tag = episode.still_tag.as_deref()?;
+    picture(&episode.id, "Primary", Some(tag), 480, None, false).and_then(|path| crate::library::tile_picture(&path))
 }
 
 pub(super) fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {

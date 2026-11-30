@@ -353,6 +353,7 @@ impl Home {
             line: "Season 1, episode 7  ·  The Lighthouse Keeper".into(),
             tile: None,
             hero: None,
+            still_tag: None,
             path: None,
             resume_ticks: 0,
             progress: None,

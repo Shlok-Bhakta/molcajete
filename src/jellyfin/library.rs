@@ -16,6 +16,10 @@ pub struct Media {
     pub line: String,
     pub tile: Option<PathBuf>,
     pub hero: Option<PathBuf>,
+    /// The tag of its own primary picture (an episode's still), which
+    /// changes when the picture does.
+    #[serde(default)]
+    pub still_tag: Option<String>,
     /// The file on this machine, when Jellyfin knows it; played directly.
     pub path: Option<String>,
     pub resume_ticks: u64,
@@ -32,11 +36,15 @@ pub struct Media {
     pub art: Art,
 }
 
-/// The item and image type of a picture on the server: `(owner id, kind)`.
+/// A picture on the server: `(owner id, kind, tag)`. The tag changes when
+/// the picture does.
+pub type ImageRef = (String, &'static str, Option<String>);
+
+/// Where an item's pictures come from.
 #[derive(Clone, Debug, Default)]
 pub struct Art {
-    pub tile: Option<(String, &'static str)>,
-    pub hero: Option<(String, &'static str)>,
+    pub tile: Option<ImageRef>,
+    pub hero: Option<ImageRef>,
 }
 
 /// Jellyfin's seek preview pictures: sheets of small frames, one every
@@ -207,23 +215,23 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
     };
 
     // A wide picture for the tile, a big one behind the screen.
-    let has = |key: &str| item["ImageTags"][key].is_string();
-    let backdrop = if item["BackdropImageTags"].as_array().is_some_and(|tags| !tags.is_empty()) {
-        Some((id.clone(), "Backdrop"))
-    } else {
-        item["ParentBackdropItemId"].as_str().map(|parent| (parent.to_string(), "Backdrop"))
+    let tag = |value: &Value| value.as_str().map(String::from);
+    let own = |key: &str| tag(&item["ImageTags"][key]);
+    let backdrop = match tag(&item["BackdropImageTags"][0]) {
+        Some(own) => Some((id.clone(), "Backdrop", Some(own))),
+        None => item["ParentBackdropItemId"].as_str().map(|parent| (parent.to_string(), "Backdrop", tag(&item["ParentBackdropImageTags"][0]))),
     };
-    let thumb = if has("Thumb") {
-        Some((id.clone(), "Thumb"))
-    } else {
-        item["ParentThumbItemId"].as_str().map(|parent| (parent.to_string(), "Thumb"))
+    let thumb = match own("Thumb") {
+        Some(own) => Some((id.clone(), "Thumb", Some(own))),
+        None => item["ParentThumbItemId"].as_str().map(|parent| (parent.to_string(), "Thumb", tag(&item["ParentThumbImageTag"]))),
     };
     // Thumb is made for wide tiles; a backdrop is wide too; a primary
     // picture (a poster, for movies) is cut down to 16:9 as a last resort.
-    let primary = has("Primary").then(|| (id.clone(), "Primary"));
+    let still_tag = own("Primary");
+    let primary = still_tag.clone().map(|own| (id.clone(), "Primary", Some(own)));
     let art = Art { tile: thumb.or_else(|| backdrop.clone()).or(primary), hero: backdrop };
-    let tile = art.tile.as_ref().and_then(|(owner, kind)| tile(owner, kind, token, download));
-    let hero = art.hero.as_ref().and_then(|(owner, kind)| picture(owner, kind, 1920, token, download));
+    let tile = art.tile.as_ref().and_then(|picture| tile(picture, token, download));
+    let hero = art.hero.as_ref().and_then(|(owner, kind, tag)| self::picture(owner, kind, tag.as_deref(), 1920, token, download));
 
     let chapters = item["Chapters"]
         .as_array()
@@ -259,6 +267,7 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         line,
         tile,
         hero,
+        still_tag,
         path: item["Path"].as_str().map(String::from),
         resume_ticks,
         progress,
@@ -268,20 +277,19 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
     })
 }
 
-pub(super) fn tile(owner: &str, kind: &str, token: Option<&str>, download: bool) -> Option<PathBuf> {
-    crate::library::tile_picture(&picture(owner, kind, 720, token, download)?)
+pub(super) fn tile((owner, kind, tag): &ImageRef, token: Option<&str>, download: bool) -> Option<PathBuf> {
+    crate::library::tile_picture(&picture(owner, kind, tag.as_deref(), 720, token, download)?)
 }
 
 /// Downloads a tile picture left out when the item was read.
 pub fn fetch_tile(session: &Session, media: &Media) -> Option<PathBuf> {
-    let (owner, kind) = media.art.tile.as_ref()?;
-    tile(owner, kind, Some(&session.token), true)
+    tile(media.art.tile.as_ref()?, Some(&session.token), true)
 }
 
 /// Downloads a background picture left out when the item was read.
 pub fn fetch_hero(session: &Session, media: &Media) -> Option<PathBuf> {
-    let (owner, kind) = media.art.hero.as_ref()?;
-    picture(owner, kind, 1920, Some(&session.token), true)
+    let (owner, kind, tag) = media.art.hero.as_ref()?;
+    picture(owner, kind, tag.as_deref(), 1920, Some(&session.token), true)
 }
 
 /// What library and search listings ask for. Not chapters or preview
@@ -377,9 +385,10 @@ pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Ve
             if found.kind == "Episode" {
                 // Its own still rather than the show's picture, so a page of
                 // episodes is not one picture over and over.
-                if item["ImageTags"]["Primary"].is_string() {
-                    found.art.tile = Some((found.id.clone(), "Primary"));
-                    found.tile = tile(&found.id, "Primary", token, false);
+                if found.still_tag.is_some() {
+                    let still = (found.id.clone(), "Primary", found.still_tag.clone());
+                    found.tile = tile(&still, token, false);
+                    found.art.tile = Some(still);
                 }
                 let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
                     (Some(season), Some(number)) => format!("S{season}:E{number}  ·  "),
@@ -405,11 +414,26 @@ pub(super) fn encode(text: &str) -> String {
         .collect()
 }
 
+/// The file a picture is kept in: `<owner>-<tag>-<kind>-<width>.jpg`, or
+/// without the tag when there is none (or one unfit for a file name; they
+/// are hex).
+fn picture_name(owner: &str, kind: &str, tag: Option<&str>, width: u32) -> String {
+    match tag.filter(|tag| !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())) {
+        Some(tag) => format!("{owner}-{tag}-{kind}-{width}.jpg"),
+        None => format!("{owner}-{kind}-{width}.jpg"),
+    }
+}
+
 /// Downloads a picture once and returns where it is kept. With `download`
-/// false, only a picture already kept is returned.
-pub(super) fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: bool) -> Option<PathBuf> {
+/// false, only a picture already kept is returned. A picture's `tag`
+/// (Jellyfin's, from the item) is in its file name, so one changed on the
+/// server (a new episode's frame grab replaced by its real still, a poster
+/// picked) is downloaded again rather than kept for good. Older copies are
+/// left: the same picture can come with another tag from another list, and
+/// shelves remembered from last time may still show them.
+pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, token: Option<&str>, download: bool) -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/jellyfin");
-    let path = dir.join(format!("{owner}-{kind}-{width}.jpg"));
+    let path = dir.join(picture_name(owner, kind, tag, width));
     if path.exists() {
         return Some(path);
     }
@@ -434,4 +458,18 @@ pub(super) fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, 
     let bytes = bytes.ok()?;
     crate::library::write_atomic(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_name;
+
+    #[test]
+    fn a_picture_is_kept_under_its_tag() {
+        assert_eq!(picture_name("abc", "Backdrop", Some("4b76ce"), 1920), "abc-4b76ce-Backdrop-1920.jpg");
+        // Another tag, another file: a changed picture is fetched again.
+        assert_ne!(picture_name("abc", "Backdrop", Some("9f00aa"), 1920), picture_name("abc", "Backdrop", Some("4b76ce"), 1920));
+        assert_eq!(picture_name("abc", "Backdrop", None, 1920), "abc-Backdrop-1920.jpg");
+        assert_eq!(picture_name("abc", "Thumb", Some("../x"), 720), "abc-Thumb-720.jpg");
+    }
 }
