@@ -570,7 +570,53 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, Window, answer, front_note, only_home_left};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, known, only_home_left};
+
+    fn window(app_id: &str, title: &str, game: Option<&str>) -> Window {
+        Window { app_id: app_id.into(), title: title.into(), game: game.map(Into::into) }
+    }
+
+    #[test]
+    fn a_game_tile_finds_its_window_by_steam_id_and_brings_it_forward_by_its_own_name() {
+        // Terraria's window is named after its program, not steam_app_105600.
+        let tile = Match::app("steam_app_105600");
+        let terraria = window("Terraria.bin.x86_64", "Terraria", Some("steam_app_105600"));
+        assert!(tile.finds(&terraria));
+        assert_eq!(tile.front(std::slice::from_ref(&terraria)), Match::app("Terraria.bin.x86_64"));
+        // Nothing open yet: asked for by the tile's own name.
+        assert_eq!(tile.front(&[]), tile);
+        // A title narrows it down, and is kept.
+        let titled = Match::titled("google-chrome", "YouTube");
+        assert!(!titled.finds(&window("google-chrome", "New Tab", None)));
+        assert_eq!(titled.front(&[window("google-chrome", "YouTube", None)]), titled);
+    }
+
+    #[test]
+    fn only_a_steam_game_is_ended_by_its_processes() {
+        let stop = Match::app("steam_app_2379780").steam_stop().unwrap();
+        assert!(stop.contains("SteamAppId=2379780"));
+        assert!(stop.contains("kill -TERM") && stop.contains("kill -KILL"));
+        assert_eq!(Match::app("google-chrome").steam_stop(), None);
+        // Not a number: never pasted into the script.
+        assert_eq!(Match::app("steam_app_1;reboot").steam_stop(), None);
+    }
+
+    #[test]
+    fn wlrctl_picks_by_app_id_and_title_quoted() {
+        assert_eq!(Match::app("mpv").wlrctl("focus"), "wlrctl toplevel focus 'app_id:mpv'");
+        assert_eq!(
+            Match::titled("steamwebhelper", "Steam's \"Launching\"").wlrctl("minimize"),
+            "wlrctl toplevel minimize 'app_id:steamwebhelper' 'title:Steam'\\''s \"Launching\"'"
+        );
+    }
+
+    #[test]
+    fn known_apps_are_not_taken_for_games() {
+        for app in ["steam_app_10", HOME_APP_ID, "mpv", "steam", "steamwebhelper", BROWSER_APP_ID] {
+            assert!(known(app), "{app}");
+        }
+        assert!(!known("Terraria.bin.x86_64"));
+    }
 
     #[test]
     fn steams_hidden_pop_ups_do_not_keep_the_tv_black() {

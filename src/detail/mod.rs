@@ -721,3 +721,77 @@ fn fetch_season(page: u64, session: Session, series: String, season: String, del
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::jellyfin::{Details, Episode};
+
+    fn media(kind: &str, id: &str, series: Option<&str>) -> Media {
+        let mut item = json!({ "Id": id, "Type": kind, "Name": id });
+        if let Some(series) = series {
+            item["SeriesId"] = json!(series);
+        }
+        crate::jellyfin::media(&item, None, false).unwrap()
+    }
+
+    fn episode(id: &str, played: bool) -> Episode {
+        Episode {
+            media: media("Episode", id, Some("show")),
+            season_number: Some(1),
+            number: None,
+            name: id.into(),
+            overview: String::new(),
+            runtime_ticks: 0,
+            played,
+            still: None,
+        }
+    }
+
+    fn details(up_next: Option<Episode>) -> Details {
+        Details {
+            title: "Show".into(),
+            series: true,
+            overview: String::new(),
+            facts: Vec::new(),
+            rating: None,
+            logo: None,
+            backdrop: None,
+            seasons: Vec::new(),
+            up_next,
+            season_id: None,
+        }
+    }
+
+    #[test]
+    fn a_press_opens_a_page_for_a_show_or_season_and_plays_anything_else() {
+        assert!(opens_on_select(&media("Series", "s", None), "Continue watching"));
+        assert!(opens_on_select(&media("Season", "s1", Some("s")), "Shows"));
+        assert!(!opens_on_select(&media("Episode", "e", Some("s")), "Continue watching"));
+        // A movie only "recently added" is likelier to be looked at first.
+        assert!(opens_on_select(&media("Movie", "m", None), "Recently added"));
+        assert!(!opens_on_select(&media("Movie", "m", None), "Continue watching"));
+    }
+
+    #[test]
+    fn focus_starts_on_what_play_starts_else_the_first_unwatched() {
+        let list = [episode("e1", true), episode("e2", true), episode("e3", false), episode("e4", false)];
+        // What Play would start, even before an unwatched one.
+        assert_eq!(start_at(&list, Some(&details(Some(episode("e4", false))))), 3);
+        // Play starts something in another season: the first not watched.
+        assert_eq!(start_at(&list, Some(&details(Some(episode("x9", false))))), 2);
+        assert_eq!(start_at(&list, None), 2);
+        // All watched, or nothing yet: the first.
+        assert_eq!(start_at(&[episode("e1", true)], None), 0);
+        assert_eq!(start_at(&[], None), 0);
+    }
+
+    #[test]
+    fn a_tile_belongs_to_its_show() {
+        assert_eq!(series_of(&media("Series", "show", None)).as_deref(), Some("show"));
+        assert_eq!(series_of(&media("Episode", "e1", Some("show"))).as_deref(), Some("show"));
+        assert_eq!(series_of(&media("Movie", "m", None)), None);
+    }
+}
