@@ -125,6 +125,10 @@ pub fn activate(app_id: &str, title: Option<&str>, limit: Duration) -> Result<bo
         path if path.is_absolute() => path.to_path_buf(),
         name => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime folder")?).join(name),
     };
+    activate_via(&socket, app_id, title, limit)
+}
+
+fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, limit: Duration) -> Result<bool, String> {
     let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| error.to_string())?;
     // Kept to shut the connection from here if the compositor hangs: the
     // waiting thread then wakes, fails and drops it.
@@ -307,5 +311,27 @@ pub fn follow(tick: Duration, mut each: impl FnMut(&[Toplevel], bool) -> bool) -
                 Err(error) => return Err(error.to_string()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod activate_tests {
+    use super::*;
+
+    #[test]
+    fn a_compositor_that_never_answers_is_given_up_on_in_time() {
+        let dir = std::env::temp_dir().join(format!("molcajete-activate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("wayland-hung");
+        let _ = std::fs::remove_file(&socket);
+        // Accepts and then says nothing, as a compositor that hangs would.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let held = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        let started = Instant::now();
+        let answer = activate_via(&socket, "mpv", None, Duration::from_millis(300));
+        assert!(answer.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
