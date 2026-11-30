@@ -83,8 +83,10 @@ left and right change it.
   runs, the timer is off when it wakes.
 - **All settings** opens the Settings page, and **Sleep now** sleeps after a
   second A. Where the machine's configuration forbids sleep (logind's
-  `CanSuspend` is "no" or "na"), Sleep now says Off instead. When Sleep
-  now or the sleep timer cannot put the machine to sleep, a notice says why.
+  `CanSuspend` is "no" or "na"), Sleep now and the sleep timer say Off
+  instead and cannot be set; a timer set before that was known is called
+  off with a notice rather than stopping the video at its end. When Sleep now or the
+  sleep timer cannot put the machine to sleep, a notice says why.
 
 `MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
