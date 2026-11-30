@@ -848,6 +848,12 @@ pub fn stop_player() {
     }
 }
 
+/// Whether a video is starting or playing: true from the press that starts
+/// one until its mpv has exited (or it was stopped before mpv started).
+pub fn player_wanted() -> bool {
+    CURRENT_PLAYER.lock().is_ok_and(|current| current.is_some())
+}
+
 /// Whether `playback` still owns the player.
 fn owns(playback: u64) -> bool {
     CURRENT_PLAYER.lock().is_ok_and(|current| current.is_some_and(|(owner, _)| owner == playback))

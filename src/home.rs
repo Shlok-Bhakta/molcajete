@@ -22,7 +22,7 @@ use futures::{
     channel::mpsc::{UnboundedSender, unbounded},
 };
 use gpui::{
-    Bounds, Context, FocusHandle, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    Bounds, Context, FocusHandle, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
     WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
@@ -504,9 +504,11 @@ impl Home {
             focus: false,
             app_id: Some("molcajete-keyboard".into()),
             window_background: WindowBackgroundAppearance::Transparent,
+            // Laid out for 1920 wide and scaled to the screen, like the
+            // controls: a fixed 1920 left it half size on a 4K TV at scale 1.
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
-                size: size(px(1920.), px(keyboard::HEIGHT)),
+                size: keyboard_size(screen_size(cx)),
             })),
             // An overlay along the bottom that never takes keyboard focus, so
             // what it types goes to the app underneath.
@@ -1805,13 +1807,7 @@ impl Home {
 /// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
 /// box in the middle of a 4K screen at scale 1.)
 fn player_window_options(cx: &gpui::App) -> WindowOptions {
-    let screen = cx
-        .displays()
-        .iter()
-        .map(|display| display.bounds().size)
-        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
-        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
-        .unwrap_or(size(px(1920.), px(1080.)));
+    let screen = screen_size(cx);
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -1827,6 +1823,24 @@ fn player_window_options(cx: &gpui::App) -> WindowOptions {
         }),
         ..Default::default()
     }
+}
+
+/// The biggest screen's size in layout pixels: 3840x2160 for 4K at scale 1,
+/// 1920x1080 at scale 2. 1920x1080 if the compositor has not said yet.
+fn screen_size(cx: &gpui::App) -> Size<Pixels> {
+    cx.displays()
+        .iter()
+        .map(|display| display.bounds().size)
+        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
+        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
+        .unwrap_or(size(px(1920.), px(1080.)))
+}
+
+/// The keyboard overlay across a screen this big: the full width, and its
+/// 1080p height scaled by the same amount, so it keeps its shape.
+fn keyboard_size(screen: Size<Pixels>) -> Size<Pixels> {
+    let k = f32::from(screen.width) / 1920.;
+    size(screen.width, px(keyboard::HEIGHT * k))
 }
 
 /// Local wall-clock time as `7:42`.
@@ -1928,5 +1942,19 @@ mod clock_tests {
         // Noon and midnight read 12.
         assert_eq!(super::clock_at(1_793_563_200), "12:00");
         assert_eq!(super::clock_at(1_793_606_400 - 60), "11:59");
+    }
+}
+
+#[cfg(test)]
+mod keyboard_size_tests {
+    use gpui::{px, size};
+
+    #[test]
+    fn fills_the_width_and_keeps_its_shape() {
+        let height = crate::keyboard::HEIGHT;
+        // 4K at scale 1: twice the 1080p size, so the keys are not half size.
+        assert_eq!(super::keyboard_size(size(px(3840.), px(2160.))), size(px(3840.), px(height * 2.)));
+        // 1080p, or 4K at scale 2: as laid out.
+        assert_eq!(super::keyboard_size(size(px(1920.), px(1080.))), size(px(1920.), px(height)));
     }
 }
