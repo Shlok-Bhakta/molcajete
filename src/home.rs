@@ -874,20 +874,12 @@ fn next_shelf(shelf: usize, count: usize, up: bool, wrap: bool) -> usize {
     }
 }
 
+/// Starts an app or game from its shell command, for as long as it likes. A
+/// test copy only says what it would start. (Windows are acted on through
+/// `windows`, not from here.)
 fn launch(command: &str) {
-    let window_command = command.starts_with("wlrctl toplevel ");
-    // Window commands only reach the compositor this copy runs in, so a test
-    // copy keeps them; anything else is only logged.
-    if crate::dry_launch() && !window_command {
+    if crate::dry_launch() {
         return eprintln!("molcajete: would run: {command}");
-    }
-    // A window command answers at once; one that hangs is killed rather than
-    // left behind, one process and thread per press. Apps run for as long
-    // as they like.
-    if window_command {
-        let command = command.to_string();
-        std::thread::spawn(move || crate::tools::sh_within(&command, Duration::from_secs(2)));
-        return;
     }
     match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
         Ok(mut child) => {

@@ -1,8 +1,9 @@
 //! The compositor's windows, straight through the wlr foreign-toplevel
 //! protocol on a Wayland connection of its own: following the list as it
-//! changes (`follow`), bringing a window to the front (`activate`), and
-//! taking a window out of full screen, which `wlrctl` cannot do. Like
-//! `wlrctl`, it only reaches the compositor this copy runs in.
+//! changes (`follow`), asking a window to come forward, close, minimize or go
+//! full screen (`act`, what `wlrctl toplevel` does), and taking a window out
+//! of full screen, which `wlrctl` cannot do. It only reaches the compositor
+//! this copy runs in.
 
 use std::{
     os::fd::AsRawFd,
