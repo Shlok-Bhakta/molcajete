@@ -20,6 +20,11 @@ pub fn parse(text: &str) -> Vec<Pad> {
         let mut bus = "";
         let mut name = String::new();
         let mut joystick = false;
+        // Made by a program (uinput, right under /devices/virtual/input):
+        // Steam's mirror of a real pad while Steam Input is on, or a test
+        // pad. Not a controller of its own. A Bluetooth LE pad comes through
+        // uhid, under /devices/virtual/misc/uhid, and is a real one.
+        let mut made = false;
         for line in block.lines() {
             if let Some(rest) = line.strip_prefix("I: ") {
                 bus = rest.split_whitespace().find_map(|field| field.strip_prefix("Bus=")).unwrap_or("");
@@ -27,9 +32,13 @@ pub fn parse(text: &str) -> Vec<Pad> {
                 name = rest.trim().trim_matches('"').to_string();
             } else if let Some(rest) = line.strip_prefix("H: Handlers=") {
                 joystick = rest.split_whitespace().any(|handler| handler.starts_with("js"));
+            } else if let Some(rest) = line.strip_prefix("S: Sysfs=") {
+                made = rest.trim().starts_with("/devices/virtual/input/");
             }
         }
-        if !joystick || name.is_empty() {
+        // Only a USB one, as the mirrors say they are: an old parallel-port
+        // pad (bus 15) has no parent device and sits there too.
+        if !joystick || (made && bus == "0003") || name.is_empty() {
             continue;
         }
         let link = match bus {
@@ -90,6 +99,7 @@ B: ABS=3003f\n\
 \n\
 I: Bus=0005 Vendor=045e Product=0b13 Version=0511\n\
 N: Name=\"Xbox Wireless Controller\"\n\
+S: Sysfs=/devices/virtual/misc/uhid/0005:045E:0B13.0009/input/input41\n\
 H: Handlers=event30 js1 \n\
 \n\
 I: Bus=0003 Vendor=045e Product=028e Version=0114\n\
@@ -98,7 +108,17 @@ H: Handlers=event31 js2 \n\
 \n\
 I: Bus=0006 Vendor=0000 Product=0000 Version=0000\n\
 N: Name=\"molcajete phone pad\"\n\
-H: Handlers=event40 js3 \n";
+H: Handlers=event40 js3 \n\
+\n\
+I: Bus=0003 Vendor=045e Product=028e Version=0001\n\
+N: Name=\"Microsoft X-Box 360 pad 0\"\n\
+S: Sysfs=/devices/virtual/input/input125\n\
+H: Handlers=event25 js4 \n\
+\n\
+I: Bus=0015 Vendor=0001 Product=0001 Version=0100\n\
+N: Name=\"NES pad\"\n\
+S: Sysfs=/devices/virtual/input/input7\n\
+H: Handlers=event7 js5 \n";
 
     #[test]
     fn only_joysticks_are_controllers() {
@@ -109,6 +129,7 @@ H: Handlers=event40 js3 \n";
                 Pad { name: "8BitDo Ultimate 2C Wireless Controller".into(), link: "Wireless receiver" },
                 Pad { name: "Xbox Wireless Controller".into(), link: "Bluetooth" },
                 Pad { name: "Microsoft X-Box 360 pad".into(), link: "USB" },
+                Pad { name: "NES pad".into(), link: "Plugged in" },
             ]
         );
         assert!(parse("").is_empty());
