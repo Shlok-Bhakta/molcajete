@@ -809,6 +809,8 @@ impl Home {
     /// Continue watching, Next up and an open details page change after
     /// something has been watched.
     fn reload_watch_data(&mut self) {
+        // Pages kept from earlier would offer the old position for a moment.
+        jellyfin::forget_details();
         if let Some(page) = &self.detail {
             page.refresh();
         }

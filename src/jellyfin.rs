@@ -7,6 +7,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process::Command,
+    sync::{Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -36,8 +37,40 @@ fn authorization(token: Option<&str>) -> String {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// One connection pool for every request, so the server is not dialled
+/// again for each list and picture. Every request gives up rather than
+/// hang: a server that does not pick up within `CONNECT` is down, and no
+/// answer may take longer than `ANSWER` (pictures get `PICTURE`, since
+/// Jellyfin may resize a big one the first time it is asked for).
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT))
+            .timeout_global(Some(ANSWER))
+            // The details page and the picture fetchers ask several things at once.
+            .max_idle_connections_per_host(8)
+            .build()
+            .into()
+    })
+}
+
+const CONNECT: Duration = Duration::from_secs(2);
+const ANSWER: Duration = Duration::from_secs(10);
+const PICTURE: Duration = Duration::from_secs(30);
+/// A whole library in one answer can be long.
+const LIBRARY: Duration = Duration::from_secs(30);
+
 fn get(path: &str, token: Option<&str>) -> Result<Value> {
-    ureq::get(format!("{}{path}", server()))
+    get_within(path, token, ANSWER)
+}
+
+fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value> {
+    agent()
+        .get(format!("{}{path}", server()))
+        .config()
+        .timeout_global(Some(limit))
+        .build()
         .header("Authorization", authorization(token))
         .call()
         .map_err(|error| error.to_string())?
@@ -46,8 +79,25 @@ fn get(path: &str, token: Option<&str>) -> Result<Value> {
         .map_err(|error| error.to_string())
 }
 
+/// Starts `get` on its own thread, so several requests can be out at once.
+/// The answer is read with `answer` when it is wanted, and is simply
+/// dropped if it never is.
+fn ask(path: String, token: &str) -> mpsc::Receiver<Result<Value>> {
+    let (send, reply) = mpsc::channel();
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        let _ = send.send(get(&path, Some(&token)));
+    });
+    reply
+}
+
+fn answer(asked: mpsc::Receiver<Result<Value>>) -> Result<Value> {
+    asked.recv().unwrap_or_else(|_| Err("the request was lost".into()))
+}
+
 fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
-    let mut response = ureq::post(format!("{}{path}", server()))
+    let mut response = agent()
+        .post(format!("{}{path}", server()))
         // Playback reports must not hang a player's thread on a stuck server.
         .config()
         .timeout_global(Some(Duration::from_secs(5)))
@@ -356,6 +406,12 @@ pub fn fetch_hero(session: &Session, media: &Media) -> Option<PathBuf> {
     picture(owner, kind, 1920, Some(&session.token), true)
 }
 
+/// What library and search listings ask for. Not chapters or preview
+/// pictures: the server looks those up item by item, and nothing on these
+/// lists is played straight from them. A tile opens its details page, whose
+/// own reading of the item has both (see `Detail::up_next`).
+const LISTED_FIELDS: &str = "fields=Path,ParentId";
+
 /// Every series and movie in each of the user's libraries, sorted by name,
 /// one shelf per library. Pictures already in the cache are filled in; the
 /// rest are left for `fetch_tile`, so this returns in a moment even for a
@@ -371,12 +427,13 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
             continue;
         }
         let (Some(id), Some(name)) = (view["Id"].as_str(), view["Name"].as_str()) else { continue };
-        let items = get(
+        let items = get_within(
             &format!(
                 "/Items?userId={user}&parentId={id}&recursive=true&includeItemTypes=Series,Movie\
-                 &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&fields=Path,ParentId,Chapters,Trickplay"
+                 &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&{LISTED_FIELDS}"
             ),
             token,
+            LIBRARY,
         )?;
         let items: Vec<Media> = list(&items["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
         if !items.is_empty() {
@@ -405,7 +462,7 @@ pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
     let reply = get(
         &format!(
             "/Items?userId={user}&searchTerm={}&recursive=true&includeItemTypes=Series,Movie,Episode\
-             &limit=40&fields=Path,ParentId,Chapters,Trickplay",
+             &limit=40&{LISTED_FIELDS}",
             encode(term)
         ),
         token,
@@ -457,7 +514,11 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         return None;
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let bytes = ureq::get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
+    let bytes = agent()
+        .get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
+        .config()
+        .timeout_global(Some(PICTURE))
+        .build()
         .header("Authorization", authorization(token))
         .call()
         .ok()?
@@ -540,41 +601,97 @@ impl Episode {
 const DETAIL_FIELDS: &str = "Fields=Overview,Path,ParentId,Chapters,Trickplay,Genres";
 
 /// Reads what the details page shows for `opened`, a tile from the home
-/// screen. An episode or season opens its show. Downloads the backdrop and
-/// logo the first time; call it off the interface thread.
-pub fn details(session: &Session, opened: &Media) -> Result<Details> {
+/// screen. An episode or season opens its show. Call it off the interface
+/// thread.
+///
+/// Everything the words and buttons need is asked for at once (the tile
+/// says whether it is a show), and `words` hears them as soon as they are
+/// all in, without the logo and backdrop, so Play works before any picture
+/// has come. The returned details have the pictures too, downloaded the
+/// first time, and are kept for `cached_details`.
+pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details)) -> Result<Details> {
     let user = &session.user_id;
-    let token = Some(session.token.as_str());
+    let token = session.token.as_str();
     let root = match opened.kind.as_str() {
         "Episode" | "Season" => opened.series_id.clone().unwrap_or_else(|| opened.id.clone()),
         _ => opened.id.clone(),
     };
-    let item = get(&format!("/Items/{root}?userId={user}"), token)?;
+    let item = ask(format!("/Items/{root}?userId={user}"), token);
+    let show_asks = || (ask(format!("/Shows/{root}/Seasons?userId={user}"), token), ask_up_next(session, &root, opened));
+    let mut show = matches!(opened.kind.as_str(), "Series" | "Season" | "Episode").then(show_asks);
+    let item = answer(item)?;
     let series = item["Type"] == "Series";
+    if series && show.is_none() {
+        // The tile did not say it was a show after all.
+        show = Some(show_asks());
+    }
 
-    let seasons: Vec<Season> = if series {
-        list(&get(&format!("/Shows/{root}/Seasons?userId={user}"), token)?["Items"])
-            .iter()
-            .filter_map(|season| {
-                Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let (seasons, up_next) = match show.filter(|_| series) {
+        Some((seasons, up_next)) => {
+            let seasons = list(&answer(seasons)?["Items"])
+                .iter()
+                .filter_map(|season| {
+                    Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
+                })
+                .collect();
+            // The first of the asks, best first, that found an episode. A
+            // better one that comes back empty means waiting for the next;
+            // once one is found the slower ones are not waited for.
+            let up_next = up_next.into_iter().find_map(|(reply, listed)| {
+                let reply = answer(reply).ok()?;
+                let item = if listed { list(&reply["Items"]).into_iter().next()? } else { reply };
+                episode(&item, Some(token))
+            });
+            (seasons, up_next)
+        }
+        None => (Vec::new(), episode(&item, Some(token))),
     };
+    let mut details = describe(&item, opened, seasons, up_next);
+    words(&details);
 
-    let up_next = if !series {
-        episode(&item, token)
-    } else if opened.kind == "Episode" {
-        get(&format!("/Items/{}?userId={user}", opened.id), token).ok().and_then(|item| episode(&item, token))
-    } else {
-        // The episode in progress, else the next one, else the first.
-        let first = |path: String| get(&path, token).ok().and_then(|reply| list(&reply["Items"]).first().cloned());
-        first(format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"))
-            .or_else(|| first(format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}")))
-            .or_else(|| first(format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}")))
-            .and_then(|item| episode(&item, token))
-    };
+    // The logo and the backdrop download side by side.
+    let has_logo = item["ImageTags"]["Logo"].is_string();
+    let has_backdrop = item["BackdropImageTags"].as_array().is_some_and(|tags| !tags.is_empty());
+    let (logo, backdrop) = std::thread::scope(|scope| {
+        let logo = scope.spawn(|| {
+            let path = has_logo.then(|| picture(&root, "Logo", 800, Some(token), true)).flatten()?;
+            let (aspect, light) = logo_look(&path)?;
+            // A dark logo all but disappears on the black page; the title
+            // is written out instead.
+            light.then_some((path, aspect))
+        });
+        let backdrop = has_backdrop.then(|| picture(&root, "Backdrop", 1920, Some(token), true)).flatten();
+        (logo.join().ok().flatten(), backdrop)
+    });
+    details.logo = logo;
+    details.backdrop = backdrop;
+    remember_details(session, opened, &details);
+    Ok(details)
+}
+
+/// The requests for what Play starts on a show's page, best first, each
+/// with whether its answer is a list (rather than the item itself). All are
+/// sent at once; `details` uses the first that finds an episode.
+fn ask_up_next(session: &Session, root: &str, opened: &Media) -> Vec<(mpsc::Receiver<Result<Value>>, bool)> {
+    let (user, token) = (&session.user_id, session.token.as_str());
+    if opened.kind == "Episode" {
+        return vec![(ask(format!("/Items/{}?userId={user}", opened.id), token), false)];
+    }
+    // The episode in progress, else the next one, else the first.
+    [
+        format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"),
+        format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}"),
+        format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}"),
+    ]
+    .into_iter()
+    .map(|path| (ask(path, token), true))
+    .collect()
+}
+
+/// The words of the details page for `item` (the show or the movie), with
+/// its seasons and what Play starts. The pictures are left for `details`.
+fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<Episode>) -> Details {
+    let series = item["Type"] == "Series";
     let season_id = if opened.kind == "Season" {
         Some(opened.id.clone())
     } else {
@@ -600,34 +717,43 @@ pub fn details(session: &Session, opened: &Media) -> Result<Details> {
         facts.push(genres.join(", "));
     }
 
-    let logo = item["ImageTags"]["Logo"]
-        .is_string()
-        .then(|| picture(&root, "Logo", 800, token, true))
-        .flatten()
-        .and_then(|path| {
-            let (aspect, light) = logo_look(&path)?;
-            // A dark logo all but disappears on the black page; the title
-            // is written out instead.
-            light.then_some((path, aspect))
-        });
-    let backdrop = item["BackdropImageTags"]
-        .as_array()
-        .is_some_and(|tags| !tags.is_empty())
-        .then(|| picture(&root, "Backdrop", 1920, token, true))
-        .flatten();
-
-    Ok(Details {
+    Details {
         title: item["Name"].as_str().unwrap_or(&opened.title).to_string(),
         series,
         overview: plain(item["Overview"].as_str().unwrap_or("")),
         facts,
         rating: item["OfficialRating"].as_str().map(String::from),
-        logo,
-        backdrop,
+        logo: None,
+        backdrop: None,
         seasons,
         up_next,
         season_id,
-    })
+    }
+}
+
+type DetailsCache = std::collections::HashMap<(String, String), Details>;
+
+/// The details last read for each tile opened, by user and tile, so a page
+/// opened again shows at once while it is read again behind it.
+fn details_cache() -> std::sync::MutexGuard<'static, DetailsCache> {
+    static CACHE: OnceLock<Mutex<DetailsCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn remember_details(session: &Session, opened: &Media, details: &Details) {
+    details_cache().insert((session.user_id.clone(), opened.id.clone()), details.clone());
+}
+
+/// The details read the last time `opened` was opened, if it has been
+/// since anything was last watched.
+pub fn cached_details(session: &Session, opened: &Media) -> Option<Details> {
+    details_cache().get(&(session.user_id.clone(), opened.id.clone())).cloned()
+}
+
+/// Forgets every page read so far, once something has been watched: what
+/// Play starts, and from where, may have changed.
+pub fn forget_details() {
+    details_cache().clear();
 }
 
 /// A logo's width over its height, and whether it is light enough to read
@@ -903,7 +1029,11 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
         return Some(frame);
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let bytes = ureq::get(format!("{}/Videos/{id}/Trickplay/{}/{sheet}.jpg", server(), trickplay.width))
+    let bytes = agent()
+        .get(format!("{}/Videos/{id}/Trickplay/{}/{sheet}.jpg", server(), trickplay.width))
+        .config()
+        .timeout_global(Some(PICTURE))
+        .build()
         .header("Authorization", authorization(Some(&session.token)))
         .call()
         .ok()?
@@ -1155,6 +1285,69 @@ pub fn player_command(command: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An item as a tile reads it, without pictures or the server.
+    fn from_tile(item: Value) -> Media {
+        media(&item, None, false).unwrap()
+    }
+
+    #[test]
+    fn describes_a_show() {
+        let item = json!({
+            "Id": "show", "Type": "Series", "Name": "The Show", "ProductionYear": 2008,
+            "EndDate": "2013-09-29T00:00:00.0000000Z", "Status": "Ended", "OfficialRating": "TV-14",
+            "Genres": ["Drama", "Crime", "Thriller", "Western"], "Overview": "<p>A teacher</p>turns.",
+        });
+        let seasons = ["Specials", "Season 1", "Season 2"]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| Season { id: format!("s{at}"), name: name.to_string() })
+            .collect::<Vec<_>>();
+        let next = episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "s2" }), None);
+
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series", "Name": "The Show" }));
+        let details = describe(&item, &opened, seasons.clone(), next.clone());
+        assert!(details.series);
+        assert_eq!(details.facts, ["2008–2013", "2 seasons", "Drama, Crime, Thriller"]);
+        assert_eq!(details.overview, "A teacher turns.");
+        assert_eq!(details.rating.as_deref(), Some("TV-14"));
+        // The season of what Play starts is shown first...
+        assert_eq!(details.season_id.as_deref(), Some("s2"));
+        assert!(details.logo.is_none() && details.backdrop.is_none());
+
+        // ...unless a season was opened, or there is nothing to play.
+        let opened = from_tile(json!({ "Id": "s1", "Type": "Season", "SeriesId": "show" }));
+        assert_eq!(describe(&item, &opened, seasons.clone(), next).season_id.as_deref(), Some("s1"));
+        assert_eq!(describe(&item, &opened, seasons.clone(), None).season_id.as_deref(), Some("s1"));
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series" }));
+        assert_eq!(describe(&item, &opened, seasons, None).season_id.as_deref(), Some("s0"));
+    }
+
+    #[test]
+    fn describes_a_movie() {
+        let item = json!({ "Id": "m", "Type": "Movie", "ProductionYear": 1999, "RunTimeTicks": 81_600_000_000u64 });
+        let opened = from_tile(json!({ "Id": "m", "Type": "Movie", "Name": "From the tile" }));
+        let details = describe(&item, &opened, Vec::new(), episode(&item, None));
+        assert!(!details.series);
+        assert_eq!(details.title, "From the tile");
+        assert_eq!(details.facts, ["1999", "2h 16m"]);
+        assert_eq!(details.up_next.map(|next| next.media.id).as_deref(), Some("m"));
+        assert_eq!(details.season_id, None);
+    }
+
+    #[test]
+    fn keeps_pages_until_something_is_watched() {
+        let session = Session { token: "none".into(), user_id: "cache-test".into() };
+        let other = Session { token: "none".into(), user_id: "someone else".into() };
+        let opened = from_tile(json!({ "Id": "cached", "Type": "Movie" }));
+        let item = json!({ "Id": "cached", "Type": "Movie", "Name": "Kept" });
+        assert!(cached_details(&session, &opened).is_none());
+        remember_details(&session, &opened, &describe(&item, &opened, Vec::new(), None));
+        assert_eq!(cached_details(&session, &opened).map(|details| details.title).as_deref(), Some("Kept"));
+        assert!(cached_details(&other, &opened).is_none());
+        forget_details();
+        assert!(cached_details(&session, &opened).is_none());
+    }
 
     #[test]
     fn a_test_copy_never_starts_mpv() {

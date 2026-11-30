@@ -56,6 +56,9 @@ const TAB_STEP: f32 = TAB_W + 12.;
 /// Tabs shown in full; the next one is dimmed to say there are more.
 const TABS_SHOWN: usize = 7;
 
+/// How many episode pictures download at once.
+const STILL_FETCHERS: usize = 4;
+
 /// Where the seasons row sits with the buttons focused (0) and with the
 /// episodes focused (1), and how far below it the episode tiles start.
 const SEASONS_TOP: (f32, f32) = (668., 318.);
@@ -64,7 +67,10 @@ const TILES_BELOW: (f32, f32) = (72., 262.);
 /// News for an open page from its background threads. Each carries the
 /// page number it was asked for, so answers for a closed page are dropped.
 pub enum Update {
+    /// The words and buttons, without the pictures.
     Details(u64, Details),
+    /// The logo and the backdrop, which come after the words.
+    Art(u64, Option<(PathBuf, f32)>, Option<PathBuf>),
     Episodes(u64, String, Vec<Episode>),
     Still(u64, String, PathBuf),
     Failed(u64, String),
@@ -110,8 +116,13 @@ pub struct Detail {
     send: Arc<dyn Fn(Update) + Send + Sync>,
     opened: Media,
     details: Option<Details>,
-    /// When the details arrived, for fading them in.
+    /// When the details arrived, and when their logo and backdrop did, for
+    /// fading them in.
     arrived_at: Option<Instant>,
+    art_at: Option<Instant>,
+    /// The season whose episodes were asked for as the page opened, before
+    /// the details said which season to show.
+    early_season: Option<String>,
     /// How far the episode row has faded in after it changed (episodes
     /// arriving, another season chosen), and the season row it replaced
     /// (its id, scroll and focused episode) fading out underneath.
@@ -148,13 +159,16 @@ pub struct Detail {
 impl Detail {
     pub fn open(session: Session, opened: Media, send: impl Fn(Update) + Send + Sync + 'static) -> Detail {
         let now = Instant::now();
-        let page = Detail {
+        let cached = jellyfin::cached_details(&session, &opened);
+        let mut page = Detail {
             page: PAGES.fetch_add(1, Ordering::Relaxed),
             session,
             send: Arc::new(send),
             opened,
             details: None,
             arrived_at: None,
+            art_at: None,
+            early_season: None,
             row_shown: Tween::new(1., motion::ENTER),
             leaving_row: None,
             info_key: None,
@@ -175,6 +189,27 @@ impl Detail {
             tiles_scroll: Tween::new(0., motion::SLIDE),
             tabs_scroll: Tween::new(0., motion::SLIDE),
         };
+        match cached {
+            // Opened before: shown at once as it was, and read again behind it.
+            Some(details) => {
+                let (logo, backdrop) = (details.logo.clone(), details.backdrop.clone());
+                page.update(Update::Details(page.page, details));
+                page.update(Update::Art(page.page, logo, backdrop));
+            }
+            // An episode or a season says which season to show, so its
+            // episodes are asked for alongside the details.
+            None => {
+                let season = match page.opened.kind.as_str() {
+                    "Season" => Some(page.opened.id.clone()),
+                    "Episode" => page.opened.season_id.clone(),
+                    _ => None,
+                };
+                if let Some(season) = season {
+                    page.load_season(season.clone(), Duration::ZERO);
+                    page.early_season = Some(season);
+                }
+            }
+        }
         page.load_details(Duration::ZERO);
         page
     }
@@ -222,8 +257,10 @@ impl Detail {
         let (page, session, opened, send) = (self.page, self.session.clone(), self.opened.clone(), self.send.clone());
         std::thread::spawn(move || {
             std::thread::sleep(delay);
-            send(match jellyfin::details(&session, &opened) {
-                Ok(details) => Update::Details(page, details),
+            // The words first, so Play works while the pictures download.
+            let words = |details: &Details| send(Update::Details(page, details.clone()));
+            send(match jellyfin::details(&session, &opened, words) {
+                Ok(details) => Update::Art(page, details.logo, details.backdrop),
                 Err(error) => Update::Failed(page, error),
             });
         });
@@ -240,11 +277,20 @@ impl Detail {
             };
             let ids: Vec<String> = episodes.iter().map(|episode| episode.media.id.clone()).collect();
             send(Update::Episodes(page, season, episodes));
-            for id in ids {
-                if let Some(path) = jellyfin::still(&session, &id) {
-                    send(Update::Still(page, id, path));
+            // A few at a time, in order along the row: each picture is a
+            // round trip to the server.
+            let queue = std::sync::Mutex::new(ids.into_iter());
+            std::thread::scope(|scope| {
+                for _ in 0..STILL_FETCHERS {
+                    scope.spawn(|| {
+                        while let Some(id) = queue.lock().ok().and_then(|mut queue| queue.next()) {
+                            if let Some(path) = jellyfin::still(&session, &id) {
+                                send(Update::Still(page, id, path));
+                            }
+                        }
+                    });
                 }
-            }
+            });
         });
     }
 
@@ -272,8 +318,13 @@ impl Detail {
 
     pub fn update(&mut self, update: Update) {
         match update {
-            Update::Details(page, details) if page == self.page => {
+            Update::Details(page, mut details) if page == self.page => {
                 let first = self.details.is_none();
+                // The pictures come separately (`Art`); keep those shown.
+                if let Some(old) = &self.details {
+                    details.logo = old.logo.clone();
+                    details.backdrop = old.backdrop.clone();
+                }
                 if first {
                     self.arrived_at = Some(Instant::now());
                     self.season = details
@@ -291,10 +342,24 @@ impl Detail {
                 self.failed = None;
                 self.details = Some(details);
                 if first && let Some(season) = self.season_id() {
-                    self.load_season(season, Duration::ZERO);
+                    if self.episodes.contains_key(&season) {
+                        // Asked for as the page opened, and already in.
+                        self.show_episodes(true);
+                    } else if self.early_season.as_ref() != Some(&season) {
+                        self.load_season(season, Duration::ZERO);
+                    }
                 }
                 self.button = self.button.min(self.buttons().len().saturating_sub(1));
                 self.tabs_scroll.set(self.tabs_offset());
+            }
+            Update::Art(page, logo, backdrop) if page == self.page => {
+                if let Some(details) = &mut self.details {
+                    if details.logo != logo || details.backdrop != backdrop {
+                        self.art_at = Some(Instant::now());
+                    }
+                    details.logo = logo;
+                    details.backdrop = backdrop;
+                }
             }
             Update::Episodes(page, season, mut list) if page == self.page => {
                 // Keep pictures already fetched for these episodes.
@@ -308,17 +373,8 @@ impl Detail {
                 let current = self.season_id().as_deref() == Some(season.as_str());
                 let fresh = !self.episodes.contains_key(&season);
                 self.episodes.insert(season, list);
-                if current && fresh {
-                    self.row_shown.jump(0.);
-                    self.row_shown.set(1.);
-                }
                 if current {
-                    if !self.placed {
-                        self.episode = self.start_episode();
-                        self.placed = true;
-                    }
-                    self.episode = self.episode.min(self.current_episodes().len().saturating_sub(1));
-                    self.tiles_scroll.set(self.tiles_offset());
+                    self.show_episodes(fresh);
                 }
             }
             Update::Still(page, id, path) if page == self.page => {
@@ -333,6 +389,21 @@ impl Detail {
         }
     }
 
+    /// Puts in the chosen season's episodes once they are in: the row fades
+    /// in when they are `fresh`, and focus is placed the first time.
+    fn show_episodes(&mut self, fresh: bool) {
+        if fresh {
+            self.row_shown.jump(0.);
+            self.row_shown.set(1.);
+        }
+        if !self.placed {
+            self.episode = self.start_episode();
+            self.placed = true;
+        }
+        self.episode = self.episode.min(self.current_episodes().len().saturating_sub(1));
+        self.tiles_scroll.set(self.tiles_offset());
+    }
+
     /// Where focus starts in a season's episodes: the one Play would start,
     /// else the first not yet watched, else the first.
     fn start_episode(&self) -> usize {
@@ -345,10 +416,16 @@ impl Detail {
     }
 
     /// What Play and Resume start, with how much of it is left when known.
+    /// Before the details are in, a movie or episode tile plays itself, but
+    /// only when it came with its chapters or preview pictures: library and
+    /// search tiles are read without them (they are slow to list), and the
+    /// details' own reading of the item, a moment later, has them.
     fn up_next(&self) -> Option<(Media, Option<&Episode>)> {
         match &self.details {
             Some(details) => details.up_next.as_ref().map(|next| (next.media.clone(), Some(next))),
-            None => matches!(self.opened.kind.as_str(), "Movie" | "Episode").then(|| (self.opened.clone(), None)),
+            None => (matches!(self.opened.kind.as_str(), "Movie" | "Episode")
+                && (!self.opened.chapters.is_empty() || self.opened.trickplay.is_some()))
+            .then(|| (self.opened.clone(), None)),
         }
     }
 
@@ -572,8 +649,10 @@ impl Detail {
             return Some(div().absolute().top_0().left_0().size_full().bg(black.opacity(under)).into_any_element());
         }
         let arrived = self.arrived_at.map_or(1., |at| ease(at, motion::ENTER));
+        let art_shown = self.art_shown();
         let animating = transition
             || arrived < 1.
+            || art_shown < 1.
             || self.row_shown.moving()
             || self.info_at.elapsed() < MOVE_INFO
             || self.leaving_row.as_ref().is_some_and(|(_, _, _, shown)| shown.moving())
@@ -600,11 +679,11 @@ impl Detail {
             .h(u(1112.))
             // The page's own picture fades in over the tile's, and one layer
             // of black over both dims them.
-            .children(self.opened.hero.clone().filter(|hero| arrived < 1. && backdrop.as_ref() != Some(hero)).map(|path| {
+            .children(self.opened.hero.clone().filter(|hero| art_shown < 1. && backdrop.as_ref() != Some(hero)).map(|path| {
                 img(path).absolute().size_full().object_fit(ObjectFit::Cover)
             }))
             .children(backdrop.map(|path| {
-                let fade = if self.opened.hero.as_ref() == Some(&path) { 1. } else { arrived };
+                let fade = if self.opened.hero.as_ref() == Some(&path) { 1. } else { art_shown };
                 img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(fade)
             }))
             .child(div().absolute().size_full().bg(black.opacity(0.1 + 0.4 * lift)))
@@ -642,6 +721,12 @@ impl Detail {
         Some(page.into_any_element())
     }
 
+    /// How far the logo and backdrop have faded in since they arrived, which
+    /// is after the words.
+    fn art_shown(&self) -> f32 {
+        self.art_at.map_or(1., |at| ease(at, motion::ENTER))
+    }
+
     /// Logo or title, facts, overview and buttons.
     fn header(&self, k: f32, dx: f32, dy: f32, lift: f32, arrived: f32) -> AnyElement {
         let u = |x: f32| px(x * k);
@@ -652,7 +737,7 @@ impl Detail {
         let title: AnyElement = match details.and_then(|details| details.logo.clone()) {
             Some((logo, aspect)) => {
                 let w = (190. * aspect).min(640.) * scale;
-                img(logo).w(u(w)).h(u(w / aspect)).object_fit(ObjectFit::Contain).opacity(arrived).into_any_element()
+                img(logo).w(u(w)).h(u(w / aspect)).object_fit(ObjectFit::Contain).opacity(self.art_shown()).into_any_element()
             }
             None => div()
                 .max_w(u(1200.))
