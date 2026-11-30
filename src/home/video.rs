@@ -84,6 +84,9 @@ impl Home {
         self.playback = None;
         if let Some(handle) = self.player.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
+            // The controls window's pictures and drawing were freed with it:
+            // about 20 MB the allocator would otherwise keep.
+            crate::pictures::give_back_memory();
         }
     }
 
