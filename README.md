@@ -69,14 +69,19 @@ left and right change it.
 
 - **Volume** in steps of 5, and **Mute**. Turning the volume up unmutes.
 - **Sound to:** where the sound goes, when there is more than one output,
-  such as the TV and a Bluetooth headset that is connected.
+  such as the TV and a Bluetooth headset that is connected. The sound is
+  read again every few seconds while the panel is up, so a headset that
+  connects meanwhile shows up.
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and any button then gives it 15 more minutes. When it runs
   out, a playing video is stopped first, so Jellyfin keeps its place, and
-  the machine sleeps.
+  the machine sleeps. If the machine sleeps another way while the timer
+  runs, the timer is off when it wakes.
 - **All settings** opens the Settings page, and **Sleep now** sleeps after a
-  second A.
+  second A. Where the machine's configuration forbids sleep (logind's
+  `CanSuspend` is "no" or "na"), Sleep now says Off instead. When Sleep
+  now or the sleep timer cannot put the machine to sleep, a notice says why.
 
 `MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
@@ -96,10 +101,13 @@ a device's battery stand quieter on the right.
 
 - **Network:** the cable (A shows its address and can disconnect or
   reconnect it), the Wi-Fi switch, and the networks in range, strongest
-  first. A on a new network asks for its password on the on-screen keyboard;
-  on a saved one it offers Connect or Forget; on the one in use, Disconnect
-  or Forget. "Look for networks again" rescans, and "Join a hidden network"
-  asks for a name and a password. Turning off the only connection asks first.
+  first. A on a new secured network asks for its password on the on-screen
+  keyboard (8 to 63 characters, or the key as 64 hex digits), and a new open
+  one joins straight away; on a saved one it offers Connect or Forget; on
+  the one in use, Disconnect or Forget. A new 802.1X (enterprise) or WEP
+  network says to set it up from a computer instead. "Look for networks
+  again" rescans, and "Join a hidden network" asks for a name and a
+  password. Turning off the only connection asks first.
 - **Bluetooth:** the switch, the paired devices (connect, disconnect,
   forget), and "Look for devices", which lists what is nearby for 30 seconds;
   A on one pairs, trusts and connects it.
