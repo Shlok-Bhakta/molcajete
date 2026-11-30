@@ -60,8 +60,8 @@ left and right change it.
 
 `MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
-with that many seconds left, for screenshots. A test copy
-(`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
+with that many seconds left (in a test copy only), for screenshots. A test
+copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
 
 ## Settings
 

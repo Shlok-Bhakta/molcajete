@@ -192,6 +192,8 @@ pub struct Home {
     /// The network and the controllers' batteries, for the corner (corner.rs).
     status: status::Status,
     low_batteries: status::LowWatch,
+    /// Set while a video stops before sleeping, until when to wait for it.
+    sleep_after_stop: Option<Instant>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -310,6 +312,12 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
+                    // In the sleep timer's last minute, a press where it
+                    // can be seen only keeps the machine up, the home
+                    // button included.
+                    if (this.screen.home_in_front() || this.screen.player_in_front()) && this.snooze(cx) {
+                        return;
+                    }
                     // Steam borrows the controllers while it is in front:
                     // Big Picture and Steam games handle the home button
                     // themselves. Select + Start always comes back.
@@ -443,6 +451,7 @@ impl Home {
             sleep: sleep::SleepTimer::default(),
             status: status::Status::default(),
             low_batteries: status::LowWatch::default(),
+            sleep_after_stop: None,
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
@@ -456,7 +465,10 @@ impl Home {
             });
         }
         // For screenshots: the sleep timer running with this many seconds left.
-        if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok()) {
+        // Only in a test copy, which never really sleeps.
+        if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok())
+            && crate::dry_launch()
+        {
             home.sleep.set_left(Duration::from_secs(left), Instant::now());
         }
         // For screenshots: open the keyboard at start. Use with
@@ -737,7 +749,13 @@ impl Home {
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
             // Reloading watch data is right whichever playback stopped.
-            Event::Player(_, PlayerEvent::Stopped) => self.reload_watch_data(),
+            Event::Player(_, PlayerEvent::Stopped) => {
+                // The last position has reached Jellyfin: now it can sleep.
+                if self.sleep_after_stop.take().is_some() {
+                    quick::suspend();
+                }
+                self.reload_watch_data()
+            }
             Event::Player(playback, _) if self.playback != Some(playback) => {}
             Event::Player(_, PlayerEvent::Exited { finished }) => {
                 // A file played to its end goes on to the next episode,
@@ -1250,12 +1268,18 @@ impl Home {
 
     /// The corner's news, and a notice for a controller running low.
     fn on_status(&mut self, status: status::Status) {
-        for (pad, band) in self.low_batteries.check(&status.pads) {
-            let detail = format!("{} · {}% left", pad.name, pad.percent);
-            match band {
-                status::Band::Critical => self.notify("Controller nearly empty", detail, RED),
-                _ => self.notify("Controller battery low", detail, YELLOW),
-            }
+        // One notice for every controller that ran low since the last read.
+        let low = self.low_batteries.check(&status.pads);
+        if !low.is_empty() {
+            let critical = low.iter().any(|(_, band)| *band == status::Band::Critical);
+            let detail = low.iter().map(|(pad, _)| format!("{} · {}% left", pad.name, pad.percent)).collect::<Vec<_>>().join(", ");
+            let title = match (low.len(), critical) {
+                (1, true) => "Controller nearly empty",
+                (1, false) => "Controller battery low",
+                (_, true) => "Controllers nearly empty",
+                (_, false) => "Controller batteries low",
+            };
+            self.notify(title, detail, if critical { RED } else { YELLOW });
         }
         self.status = status;
     }
@@ -1263,6 +1287,11 @@ impl Home {
     /// The sleep timer, a few times a second: the last minute's notice,
     /// then sleep.
     fn sleep_tick(&mut self, cx: &mut Context<Self>) {
+        // The video's stop never came back: sleep anyway.
+        if self.sleep_after_stop.is_some_and(|until| Instant::now() >= until) {
+            self.sleep_after_stop = None;
+            quick::suspend();
+        }
         match self.sleep.tick(Instant::now()) {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {

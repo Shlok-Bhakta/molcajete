@@ -32,6 +32,8 @@ const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 /// One press of left or right on the volume.
 const VOLUME_STEP: f32 = 0.05;
 pub(super) const WIDTH: f32 = 680.;
+/// The longest a stopping video can hold off sleep.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -174,8 +176,11 @@ impl Home {
             }
         };
         // Just changed here: keep the volume as set, the read may be older.
+        // Not when the sound went elsewhere: the new output has its own.
+        let output = |audio: &audio::Audio| audio.outputs.iter().find(|output| output.default).map(|output| output.id);
         if let (Some(old), Some(at)) = (&quick.audio, quick.volume_changed)
             && at.elapsed() < VOLUME_SETTLE
+            && output(old) == output(&audio)
         {
             audio.volume = old.volume;
             audio.muted = old.muted;
@@ -241,6 +246,8 @@ impl Home {
                             && !audio.outputs.is_empty()
                         {
                             let id = switch_output(&mut audio.outputs, step);
+                            // The new output's own volume comes back with the read.
+                            quick.volume_changed = None;
                             let events = self.events.clone();
                             std::thread::spawn(move || {
                                 let _ = audio::set_default(id);
@@ -286,20 +293,15 @@ impl Home {
     /// Stops the video, so Jellyfin keeps its place and nothing plays on
     /// after waking, then sleeps.
     pub(super) fn go_to_sleep(&mut self, cx: &mut Context<Self>) {
-        let playing = self.player.is_some();
-        if playing {
+        if self.player.is_some() {
+            // Sleeps once its last position has reached Jellyfin (the
+            // playback's Stopped), or after `STOP_WAIT` if that never comes.
+            self.sleep_after_stop = Some(Instant::now() + STOP_WAIT);
             crate::jellyfin::stop_player();
+            self.close_player(cx);
+        } else {
+            suspend();
         }
-        self.close_player(cx);
-        std::thread::spawn(move || {
-            // Time for mpv to stop and the last position to reach Jellyfin.
-            if playing {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            if let Err(error) = power::sleep() {
-                eprintln!("molcajete: could not sleep: {error}");
-            }
-        });
     }
 
     pub(super) fn quick_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
@@ -447,6 +449,15 @@ impl Home {
             )
             .child(div().flex_none().child(right))
     }
+}
+
+/// Puts the machine to sleep, off the interface thread.
+pub(super) fn suspend() {
+    std::thread::spawn(|| {
+        if let Err(error) = power::sleep() {
+            eprintln!("molcajete: could not sleep: {error}");
+        }
+    });
 }
 
 /// One step of the volume from `volume`, landing on a multiple of the step.

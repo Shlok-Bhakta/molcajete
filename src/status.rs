@@ -37,6 +37,8 @@ pub enum Link {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PadBattery {
+    /// Tells two of the same controller apart: its battery's device path.
+    pub id: String,
     pub name: String,
     /// 0 to 100. Drivers that only say "Low" or "High" get a rough number.
     pub percent: u8,
@@ -131,6 +133,7 @@ pub fn match_pads(joysticks: &[Joystick], supplies: &[Supply]) -> Vec<PadBattery
         let Some(pad) = joysticks.iter().find(|pad| pad.sysfs.starts_with(&supply.device)) else { continue };
         let Some(percent) = supply.percent() else { continue };
         pads.push(PadBattery {
+            id: supply.device.display().to_string(),
             name: pad.name.clone(),
             percent,
             charging: matches!(supply.status.as_str(), "Charging" | "Full"),
@@ -171,7 +174,7 @@ fn preview_pads() -> Option<Vec<PadBattery>> {
             .filter_map(|pair| {
                 let (name, percent) = pair.rsplit_once(':')?;
                 let charging = percent.ends_with('+');
-                Some(PadBattery { name: name.trim().to_string(), percent: percent.trim_end_matches('+').trim().parse().ok()?, charging })
+                Some(PadBattery { id: name.trim().to_string(), name: name.trim().to_string(), percent: percent.trim_end_matches('+').trim().parse().ok()?, charging })
             })
             .collect(),
     )
@@ -249,7 +252,7 @@ impl LowWatch {
         let mut warn = Vec::new();
         for pad in pads {
             let now = band(pad);
-            let warned = self.warned.entry(pad.name.clone()).or_insert(Band::Fine);
+            let warned = self.warned.entry(pad.id.clone()).or_insert(Band::Fine);
             if pad.charging || pad.percent >= RECHARGED {
                 *warned = Band::Fine;
             } else if now > *warned {
@@ -333,7 +336,12 @@ H: Handlers=event40 js3 \n";
         ];
         assert_eq!(
             match_pads(&pads, &supplies),
-            vec![PadBattery { name: "Sony Interactive Entertainment DualSense Wireless Controller".into(), percent: 12, charging: false }]
+            vec![PadBattery {
+                id: "/sys/devices/virtual/misc/uhid/0005:054C:0CE6.0007".into(),
+                name: "Sony Interactive Entertainment DualSense Wireless Controller".into(),
+                percent: 12,
+                charging: false
+            }]
         );
     }
 
@@ -352,7 +360,7 @@ H: Handlers=event40 js3 \n";
     }
 
     fn pad(percent: u8, charging: bool) -> PadBattery {
-        PadBattery { name: "Xbox Wireless Controller".into(), percent, charging }
+        PadBattery { id: "one".into(), name: "Xbox Wireless Controller".into(), percent, charging }
     }
 
     #[test]
@@ -377,6 +385,16 @@ H: Handlers=event40 js3 \n";
         // A reading that bobs back over the line does not say it twice.
         assert!(watch.check(&[pad(16, false)]).is_empty());
         assert!(watch.check(&[pad(15, false)]).is_empty());
+    }
+
+    #[test]
+    fn two_of_the_same_pad_are_watched_apart() {
+        let mut watch = LowWatch::default();
+        let other = |percent| PadBattery { id: "two".into(), ..pad(percent, false) };
+        // The full one does not clear the low one's warning each read.
+        assert_eq!(watch.check(&[pad(10, false), other(90)]).len(), 1);
+        assert!(watch.check(&[pad(10, false), other(90)]).is_empty());
+        assert_eq!(watch.check(&[pad(10, false), other(12)]), vec![(other(12), Band::Low)]);
     }
 
     #[test]
