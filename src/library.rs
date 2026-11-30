@@ -507,56 +507,55 @@ pub fn settings_tile() -> Item {
 /// lavender lines like the magnifier's, written to the cache as an SVG so it
 /// is drawn like the app icons. Written again whenever the drawing changes.
 fn gear() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/settings-gear.svg");
     let svg = String::from_utf8_lossy(crate::icons::Icon::Gear.svg())
         .replace("currentColor", "#b4befe")
         .replace(r#"stroke-width="2""#, r#"stroke-width="1.9""#);
-    if fs::read_to_string(&path).ok().as_deref() != Some(svg.as_str()) {
-        fs::create_dir_all(path.parent()?).ok()?;
-        write_atomic(&path, |temp| fs::write(temp, svg.as_bytes())).ok()?;
-    }
-    Some(path)
+    drawn_icon("settings-gear.svg", &svg)
+}
+
+/// A drawn icon as a file, so it is drawn like the app icons: in
+/// `~/.cache/molcajete`, written again whenever it changes. Where that
+/// cannot be written (a full disk, a read-only cache) it goes in the
+/// runtime folder, kept in memory, rather than the tile losing its icon.
+fn drawn_icon(name: &str, svg: &str) -> Option<PathBuf> {
+    let cache = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/molcajete"));
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("molcajete-icons"));
+    cache.into_iter().chain(runtime).find_map(|dir| {
+        let path = dir.join(name);
+        if fs::read_to_string(&path).ok().as_deref() != Some(svg) {
+            fs::create_dir_all(&dir).ok()?;
+            write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+        }
+        Some(path)
+    })
 }
 
 /// Nine small rounded squares for the All apps tile, drawn like the gear.
 fn grid() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/apps.svg");
-    if !path.exists() {
-        fs::create_dir_all(path.parent()?).ok()?;
-        let squares: String = (0..9)
-            .map(|at| format!(r#"<rect x="{}" y="{}" width="12" height="12" rx="3"/>"#, 8 + at % 3 * 18, 8 + at / 3 * 18))
-            .collect();
-        let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4">{squares}</g></svg>"##
-        );
-        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
-    }
-    Some(path)
+    let squares: String = (0..9)
+        .map(|at| format!(r#"<rect x="{}" y="{}" width="12" height="12" rx="3"/>"#, 8 + at % 3 * 18, 8 + at / 3 * 18))
+        .collect();
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4">{squares}</g></svg>"##
+    );
+    drawn_icon("apps.svg", &svg)
 }
 
 /// A play button for the YouTube tile, in the thin lines of the Search and
 /// Settings tiles' icons (rose, for YouTube), written to the cache as an SVG
 /// so it is drawn like the app icons. Written again whenever it changes.
 fn play_icon() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/youtube-play.svg");
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#f38ba8" stroke-width="3.5" stroke-linejoin="round"><rect x="5" y="13" width="54" height="38" rx="11"/><path d="M27 23 L41 32 L27 41 Z"/></g></svg>"##;
-    if fs::read_to_string(&path).ok().as_deref() != Some(svg) {
-        fs::create_dir_all(path.parent()?).ok()?;
-        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
-    }
-    Some(path)
+    drawn_icon("youtube-play.svg", svg)
 }
 
 /// A magnifying glass for the search tiles and the search field, written once to the cache as an
 /// SVG so it is drawn like the app icons. Thin lavender lines only.
 pub fn magnifier() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/search.svg");
-    if !path.exists() {
-        fs::create_dir_all(path.parent()?).ok()?;
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="27" cy="27" r="16"/><path d="M39 39 L54 54"/></g></svg>"##;
-        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
-    }
-    Some(path)
+    drawn_icon(
+        "search.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="27" cy="27" r="16"/><path d="M39 39 L54 54"/></g></svg>"##,
+    )
 }
 
 /// A shelf of things from Jellyfin. A whole library's shelf starts with
