@@ -100,11 +100,14 @@ fn answer(asked: mpsc::Receiver<Result<Value>>) -> Result<Value> {
 }
 
 fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
+    post_within(path, token, body, Duration::from_secs(5))
+}
+
+fn post_within(path: &str, token: Option<&str>, body: Value, limit: Duration) -> Result<Value> {
     let mut response = agent()
         .post(format!("{}{path}", server()))
-        // Playback reports must not hang a player's thread on a stuck server.
         .config()
-        .timeout_global(Some(Duration::from_secs(5)))
+        .timeout_global(Some(limit))
         .build()
         .header("Authorization", authorization(token))
         .send_json(body)
@@ -1086,8 +1089,8 @@ fn reporter(
     item: String,
     session: Session,
     on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>,
-) -> std::sync::mpsc::Sender<(&'static str, f64, bool)> {
-    let (send, reports) = std::sync::mpsc::channel::<(&'static str, f64, bool)>();
+) -> std::sync::mpsc::Sender<Report> {
+    let (send, reports) = std::sync::mpsc::channel::<Report>();
     let previous = {
         let mut state = REPORT_ORDER.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::replace(&mut state.0, playback)
@@ -1100,18 +1103,71 @@ fn reporter(
                 state = changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         }
-        for (path, position, paused) in reports {
+        let mut waiting: Vec<Report> = Vec::new();
+        loop {
+            if waiting.is_empty() {
+                match reports.recv() {
+                    Ok(report) => waiting.push(report),
+                    Err(_) => break,
+                }
+            }
+            // Whatever piled up while the last one was out (a slow server):
+            // only what is still news goes, looked at again before each.
+            waiting.extend(reports.try_iter());
+            waiting = still_news(waiting);
+            let (path, position, paused) = waiting.remove(0);
             let ticks = (position * 10_000_000.) as u64;
             let body = json!({ "ItemId": item, "PositionTicks": ticks, "IsPaused": paused, "CanSeek": true, "PlayMethod": "DirectPlay" });
-            if let Err(error) = post(path, Some(&session.token), body) {
-                eprintln!("molcajete: could not report playback: {error}");
-            }
+            send_report(path, &session.token, body);
         }
         order.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).1 = playback;
         changed.notify_all();
         on_event(playback, PlayerEvent::Stopped);
     });
     send
+}
+
+/// A report to Jellyfin: the endpoint, the position in seconds and whether
+/// it is paused.
+type Report = (&'static str, f64, bool);
+
+const PLAYING: &str = "/Sessions/Playing";
+const PROGRESS: &str = "/Sessions/Playing/Progress";
+const STOPPED: &str = "/Sessions/Playing/Stopped";
+
+/// How long a report may take. Jellyfin paged out to swap can take 10 s or
+/// more to answer the first request, and a report cut off is lost.
+const REPORT_WAIT: Duration = Duration::from_secs(30);
+/// Pauses between tries of a report that must arrive: the start, and above
+/// all the stop with the final position, which "Continue watching" and
+/// "Next up" are made from.
+const REPORT_RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15)];
+
+/// Of the reports waiting to go, those still worth sending, in order: a
+/// progress report is stale once any later report is waiting (the stop
+/// carries the final position anyway).
+fn still_news(waiting: Vec<Report>) -> Vec<Report> {
+    let last = waiting.len().saturating_sub(1);
+    waiting.into_iter().enumerate().filter(|(at, (path, _, _))| *path != PROGRESS || *at == last).map(|(_, report)| report).collect()
+}
+
+/// Sends one report. A progress report is tried once, since another comes
+/// soon; the start and the stop are tried again after `REPORT_RETRIES`.
+fn send_report(path: &'static str, token: &str, body: Value) {
+    let retries: &[Duration] = if path == PROGRESS { &[] } else { &REPORT_RETRIES };
+    let mut pauses = retries.iter();
+    loop {
+        match post_within(path, Some(token), body.clone(), REPORT_WAIT) {
+            Ok(_) => return,
+            Err(error) => match pauses.next() {
+                Some(pause) => {
+                    eprintln!("molcajete: could not report playback ({path}), trying again: {error}");
+                    std::thread::sleep(*pause);
+                }
+                None => return eprintln!("molcajete: could not report playback ({path}): {error}"),
+            },
+        }
+    }
 }
 
 /// Waits for the player slot and takes it. False when it stayed busy (the old
@@ -1433,7 +1489,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             std::thread::sleep(EXIT_POLL);
         };
         let (mut position, mut paused) = (start as f64, false);
-        report("/Sessions/Playing", position, paused);
+        report(PLAYING, position, paused);
         if let Some(mut stream) = stream {
             let _ = stream.write_all(
                 b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n\
@@ -1499,7 +1555,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                     }
                 }
                 if last.elapsed() >= Duration::from_secs(10) {
-                    report("/Sessions/Playing/Progress", position, paused);
+                    report(PROGRESS, position, paused);
                     last = Instant::now();
                 }
             }
@@ -1507,7 +1563,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         drop(read_done);
         let _ = on_exit.recv();
         // The reporter sends `Stopped` once this, the final report, is done.
-        report("/Sessions/Playing/Stopped", position, paused);
+        report(STOPPED, position, paused);
     });
     playback
 }
@@ -1713,6 +1769,15 @@ mod tests {
         freer.join().unwrap();
         free_player_slot();
         assert_eq!(*PLAYER_BUSY.0.lock().unwrap(), Slot::default());
+    }
+
+    #[test]
+    fn reports_that_piled_up_send_only_what_is_still_news() {
+        let progress = |at: f64| (PROGRESS, at, false);
+        assert_eq!(still_news(vec![progress(10.), progress(20.), progress(30.)]), [progress(30.)]);
+        assert_eq!(still_news(vec![(PLAYING, 0., false), progress(10.), (STOPPED, 15., true)]), [(PLAYING, 0., false), (STOPPED, 15., true)]);
+        assert_eq!(still_news(vec![(PLAYING, 0., false)]), [(PLAYING, 0., false)]);
+        assert!(still_news(Vec::new()).is_empty());
     }
 
     #[test]
