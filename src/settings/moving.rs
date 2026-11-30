@@ -308,6 +308,8 @@ impl Settings {
             );
         } else if wifi.enterprise() {
             self.say("This network needs a user name and a certificate. Set it up from a computer.", true);
+        } else if wifi.wep() {
+            self.say("This network uses old WEP security. Set it up from a computer.", true);
         } else if wifi.secured() {
             return self.ask_text(TextFor::Password { ssid, hidden: false });
         } else {

@@ -219,6 +219,26 @@ fn a_wifi_key_typed_as_64_hex_digits_joins() {
 }
 
 #[test]
+fn a_wep_network_says_why_instead_of_asking_for_a_password() {
+    let mut page = page();
+    if let Some(Ok(network)) = &mut page.state.network {
+        network.networks.push(network::Wifi { ssid: "Old router".into(), signal: 70, security: "WEP".into(), in_use: false, saved: None });
+    }
+    page.update(Update::Stats);
+    press(&mut page, &[Nav::Right]);
+    for _ in 0..20 {
+        if focused(&page) == Some(Key::Wifi("Old router".into())) {
+            break;
+        }
+        page.nav(Nav::Down, false);
+    }
+    assert_eq!(focused(&page), Some(Key::Wifi("Old router".into())));
+    assert_eq!(press(&mut page, &[Nav::Select]), Outcome::Stay);
+    assert!(!page.typing());
+    assert!(page.note.as_ref().is_some_and(|(text, error, _)| *error && text.contains("WEP")));
+}
+
+#[test]
 fn the_text_box_moves_between_its_field_and_buttons() {
     let mut page = page();
     press(&mut page, &[Nav::Right, Nav::Down, Nav::Down, Nav::Down, Nav::Select]);
