@@ -337,6 +337,12 @@ fn hidden_network_asks_for_a_name_then_a_password() {
     // No name yet: it stays.
     assert_eq!(page.nav(Nav::Select, true), Outcome::Stay);
     assert!(matches!(&page.popup, Some(Popup::Text { purpose: TextFor::HiddenName, error: Some(_), .. })));
+    // Longer than any Wi-Fi name can be (17 letters, 34 bytes): it says so
+    // and stays.
+    page.type_text(Some(&"é".repeat(17)));
+    assert_eq!(page.nav(Nav::Select, true), Outcome::Stay);
+    assert!(matches!(&page.popup, Some(Popup::Text { purpose: TextFor::HiddenName, error: Some(error), .. }) if error == "Network names are at most 32 letters"));
+    page.clear_text();
     page.type_text(Some("Secret Lair"));
     // The keyboard stays up for the password.
     assert_eq!(page.nav(Nav::Select, true), Outcome::Stay);
