@@ -90,15 +90,24 @@ impl Pictures {
             }
         }
         // The decoded pictures were large blocks the allocator would keep
-        // for the next ones: hand them back. It takes a few milliseconds, so
-        // not on the interface thread, and one at a time.
-        static TRIMMING: AtomicBool = AtomicBool::new(false);
-        if evicted && !TRIMMING.swap(true, Ordering::AcqRel) {
-            std::thread::spawn(|| {
-                unsafe { libc::malloc_trim(0) };
-                TRIMMING.store(false, Ordering::Release);
-            });
+        // for the next ones: hand them back.
+        if evicted {
+            give_back_memory();
         }
+    }
+}
+
+/// Hands memory the allocator is keeping for later back to the system: after
+/// large blocks were freed (decoded pictures, a closed window). It takes a
+/// few milliseconds, so not on the interface thread, and one at a time.
+pub fn give_back_memory() {
+    static TRIMMING: AtomicBool = AtomicBool::new(false);
+    if !TRIMMING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            // SAFETY: malloc_trim only returns free memory to the system.
+            unsafe { libc::malloc_trim(0) };
+            TRIMMING.store(false, Ordering::Release);
+        });
     }
 }
 
