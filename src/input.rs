@@ -414,16 +414,28 @@ fn read_pads(
     // A test copy driven by a made-up pad reads no real ones.
     let mut gilrs = match preview {
         Some(_) => None,
-        None => match Gilrs::new() {
-            Ok(gilrs) => {
-                pad_files();
-                Some(gilrs)
+        // Reading controllers can fail to start (udev not ready yet, say):
+        // tried again, more slowly each time, rather than leaving the TV
+        // without a controller until the next restart.
+        None => {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                match Gilrs::new() {
+                    Ok(gilrs) => {
+                        pad_files();
+                        break Some(gilrs);
+                    }
+                    Err(error) => {
+                        eprintln!("molcajete: controllers unavailable: {error}; trying again in {} s", wait.as_secs());
+                        if send.is_closed() {
+                            return;
+                        }
+                        std::thread::sleep(wait);
+                        wait = (wait * 2).min(Duration::from_secs(60));
+                    }
+                }
             }
-            Err(error) => {
-                eprintln!("molcajete: controllers unavailable: {error}");
-                return;
-            }
-        },
+        }
     };
     let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
     let mut pads: HashMap<PadId, Pad> = HashMap::new();
