@@ -301,13 +301,16 @@ impl Search {
 
 /// How well a name matches typed text, best first, or `None` when it does
 /// not: 0 when the name starts with it, 1 when every typed word starts a
-/// word of the name, 2 when every typed word is somewhere in it. Case and
-/// punctuation do not count ("baldurs" finds "Baldur's Gate 3").
+/// word of the name, 2 when every typed word is somewhere in it. Case,
+/// punctuation and the common Latin accents do not count ("baldurs" finds
+/// "Baldur's Gate 3", "pokemon" finds "Pokémon").
 fn rank(name: &str, typed: &str) -> Option<u8> {
     let plain = |text: &str| -> String {
         let kept: String = text
             .chars()
-            .filter_map(|c| if c.is_alphanumeric() { Some(c.to_lowercase().next().unwrap_or(c)) } else if c.is_whitespace() || c == '-' || c == ':' { Some(' ') } else { None })
+            .flat_map(|c| c.to_lowercase())
+            .flat_map(unaccented)
+            .filter_map(|c| if c.is_alphanumeric() { Some(c) } else if c.is_whitespace() || c == '-' || c == ':' { Some(' ') } else { None })
             .collect();
         kept.split_whitespace().collect::<Vec<_>>().join(" ")
     };
@@ -326,6 +329,36 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// A lower-case letter without its accent, as someone typing a name without
+/// accents would write it: é is e, ō is o, ß is ss, æ is ae. Others as they
+/// are.
+fn unaccented(c: char) -> impl Iterator<Item = char> {
+    let plain: &str = match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'ç' | 'ć' | 'č' => "c",
+        'ď' | 'đ' | 'ð' => "d",
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
+        'ğ' => "g",
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => "i",
+        'ł' => "l",
+        'ñ' | 'ń' | 'ň' => "n",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => "o",
+        'ř' => "r",
+        'ś' | 'š' | 'ş' | 'ș' => "s",
+        'ť' | 'ţ' | 'ț' => "t",
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' => "u",
+        'ý' | 'ÿ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        'þ' => "th",
+        _ => "",
+    };
+    let one = plain.is_empty().then_some(c);
+    one.into_iter().chain(plain.chars())
 }
 
 /// Adds typed text to the query, unless it would make it too long.
@@ -719,6 +752,12 @@ mod tests {
         assert_eq!(rank("Mini Motorways", "motor mini"), Some(1));
         assert_eq!(rank("Terraria", "rar"), Some(2));
         assert_eq!(rank("Terraria", "celeste"), None);
+        // Accents, either way round.
+        assert_eq!(rank("Pokémon Legends: Arceus", "pokemon"), Some(0));
+        assert_eq!(rank("Ōkami HD", "okami"), Some(0));
+        assert_eq!(rank("Pokemon Snap", "pokémon"), Some(0));
+        assert_eq!(rank("Brütal Legend", "brutal leg"), Some(0));
+        assert_eq!(rank("Die Straße", "strasse"), Some(1));
         assert_eq!(rank("Celeste", "  "), None);
         assert_eq!(rank("Half-Life: Alyx", "life alyx"), Some(1));
     }
