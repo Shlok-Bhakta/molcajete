@@ -593,6 +593,12 @@ impl Home {
             self.notify("Sleep timer off", "This machine's settings don't allow sleep", LAVENDER);
             return;
         }
+        // A press in a game with a button that means nothing here (a
+        // shoulder button, a trigger) never reached `on_pad`'s snooze: it
+        // counts too.
+        if self.sleep.pressed_since_warning(crate::input::last_press()) {
+            self.snooze(cx);
+        }
         match self.sleep.tick(Instant::now()) {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {

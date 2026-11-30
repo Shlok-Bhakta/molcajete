@@ -30,6 +30,8 @@ pub struct SleepTimer {
     /// Which of `CHOICES` was picked last.
     choice: usize,
     warned: bool,
+    /// When the last minute's notice went up.
+    warned_at: Option<Instant>,
     /// When it last looked for a sleep (see `woke`), on both clocks.
     looked: Option<(Instant, Duration)>,
 }
@@ -39,6 +41,7 @@ impl SleepTimer {
     pub fn choose(&mut self, choice: usize, now: Instant) {
         self.choice = choice.min(CHOICES.len() - 1);
         self.warned = false;
+        self.warned_at = None;
         // A sleep before this does not count against it.
         self.looked = None;
         self.ends = match CHOICES[self.choice] {
@@ -51,6 +54,7 @@ impl SleepTimer {
     pub fn set_left(&mut self, left: Duration, now: Instant) {
         self.choice = CHOICES.iter().position(|&m| u64::from(m) * 60 >= left.as_secs()).unwrap_or(CHOICES.len() - 1).max(1);
         self.warned = false;
+        self.warned_at = None;
         self.looked = None;
         self.ends = Some(now + left);
     }
@@ -68,6 +72,13 @@ impl SleepTimer {
         self.ends.is_some() && self.warned
     }
 
+    /// Whether a controller button was pressed (`pressed`: any button,
+    /// shoulders and triggers too, which move nothing on the home screen and
+    /// so never reach `snooze` from a press) since the notice went up.
+    pub fn pressed_since_warning(&self, pressed: Option<Instant>) -> bool {
+        self.warning() && self.warned_at.zip(pressed).is_some_and(|(warned, pressed)| pressed > warned)
+    }
+
     /// A button pressed in the last minute: a quarter of an hour more.
     /// True when it did that, so the press does nothing else.
     pub fn snooze(&mut self, now: Instant) -> bool {
@@ -76,6 +87,7 @@ impl SleepTimer {
         }
         self.ends = Some(now + SNOOZE);
         self.warned = false;
+        self.warned_at = None;
         true
     }
 
@@ -90,6 +102,7 @@ impl SleepTimer {
         {
             self.ends = None;
             self.warned = false;
+            self.warned_at = None;
         }
     }
 
@@ -99,10 +112,12 @@ impl SleepTimer {
         if left.is_zero() {
             self.ends = None;
             self.warned = false;
+            self.warned_at = None;
             return Step::Sleep;
         }
         if left <= WARN && !self.warned {
             self.warned = true;
+            self.warned_at = Some(now);
             return Step::Warn;
         }
         Step::Nothing
@@ -142,6 +157,22 @@ pub fn choice_words(choice: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_press_after_the_notice_counts_and_none_before() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::default();
+        timer.set_left(secs(90), start);
+        // Before the notice: nothing to snooze.
+        assert!(!timer.pressed_since_warning(Some(start + secs(10))));
+        assert_eq!(timer.tick(start + secs(40)), Step::Warn);
+        // A press from before the notice went up does not count; one after does.
+        assert!(!timer.pressed_since_warning(Some(start + secs(39))));
+        assert!(!timer.pressed_since_warning(None));
+        assert!(timer.pressed_since_warning(Some(start + secs(41))));
+        assert!(timer.snooze(start + secs(41)));
+        assert!(!timer.pressed_since_warning(Some(start + secs(42))));
+    }
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)

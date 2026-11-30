@@ -61,6 +61,15 @@ enum PadId {
     Preview,
 }
 
+/// When a controller button that maps to no move was last pressed (a
+/// shoulder button, a trigger): the sleep timer's last minute counts those
+/// too, though they reach no screen of the home screen's (`Home::sleep_tick`).
+static LAST_PRESS: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub fn last_press() -> Option<Instant> {
+    *LAST_PRESS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// What a pad did: the part of gilrs' events this file uses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ev {
@@ -611,6 +620,14 @@ fn read_pads(
                 }
                 _ => None,
             };
+            // A press that means nothing here (a shoulder button, a trigger,
+            // a stick click) still keeps the sleep timer from sleeping; the
+            // rest snooze it on their way (`Home::on_pad`), in order. Start
+            // and Select are halves of gestures that act on release or with
+            // another button, and go that way too.
+            if nav.is_none() && matches!(event, Ev::Pressed(button) if !matches!(button, Button::Start | Button::Select)) {
+                *LAST_PRESS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now);
+            }
             if let Some(nav) = nav {
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
