@@ -55,7 +55,10 @@ machine. Everything under "Planned" is not written yet.
   network (Wi-Fi bars, "Wired" or "Offline"), the charge of each wireless
   controller that reports one, and the sleep timer while it runs. The
   network and batteries are read every 20 seconds. A controller at 15% or
-  less gets a notice once, and again at 5%; charging it resets that.
+  less gets a notice once, and again at 5%; charging it resets that, and an
+  update's restart does not say it again. It is said where it can be seen:
+  on the home screen, or in a video's controls. Over a game, the browser or
+  YouTube it waits, and is said at the next read after coming back.
   `MOLCAJETE_PREVIEW_PADS="Xbox Wireless Controller:12,DualSense:80+"` makes
   up controllers for screenshots (`+` means charging).
 
@@ -164,6 +167,9 @@ followed by one shelf per library (Shows, Movies...) with every series and
 movie in it, sorted by name. After a restart (every update) these shelves
 show at once as they were last time, kept per user in
 `~/.cache/molcajete/shelves-*.json`, and the server's answer replaces them.
+Pictures are downloaded once into `~/.cache/molcajete/jellyfin`, each under
+the tag Jellyfin gives it, which changes with the picture: one changed on
+the server (a new episode's real still, another poster) is downloaded again.
 
 Search belongs to each part of the home screen rather than the whole of it.
 The first tile of each library's shelf (**Search Shows**, **Search
