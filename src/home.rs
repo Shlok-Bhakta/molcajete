@@ -331,7 +331,14 @@ impl Home {
         // Also between frames: a window that is not drawing (behind a game)
         // still hears that the screen changed (a scale tried in Settings).
         cx.observe_window_bounds(window, |this, window, _| {
-            this.full_screen = window.is_fullscreen().then(|| window.viewport_size());
+            let now = window.is_fullscreen().then(|| window.viewport_size());
+            // Logged, so a mode or scale change (a TV that renegotiated its
+            // link, say) can be checked against what the home screen laid
+            // out for.
+            if now != this.full_screen && std::env::var_os("MOLCAJETE_DEBUG").is_some() {
+                eprintln!("molcajete: screen now {now:?} at scale {}", window.scale_factor());
+            }
+            this.full_screen = now;
         })
         .detach();
 
