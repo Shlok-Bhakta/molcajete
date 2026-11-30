@@ -176,9 +176,57 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    /// Whether the server still accepts this sign-in.
-    pub fn valid(&self) -> bool {
-        get(&format!("/Users/{}", self.user_id), Some(&self.token)).is_ok()
+    /// Whether the server still accepts this sign-in, or could not be
+    /// asked (not started yet, or too slow to answer).
+    pub fn check(&self) -> SignIn {
+        let answer = agent()
+            .get(format!("{}/Users/{}", server(), self.user_id))
+            .header("Authorization", authorization(Some(&self.token)))
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(code) => Some(code),
+                _ => None,
+            })
+            // Only Jellyfin's own answer about this user counts: a proxy's
+            // page in front of a stopped server says nothing.
+            .and_then(|mut response| response.body_mut().read_json::<Value>().map_err(|_| None))
+            .and_then(|user| if user["Id"].as_str().is_some_and(|id| !id.is_empty()) { Ok(()) } else { Err(None) });
+        sign_in(answer)
+    }
+}
+
+/// What the server said about a saved sign-in.
+#[derive(Debug, PartialEq)]
+pub enum SignIn {
+    Valid,
+    /// It answered no: the sign-in was revoked.
+    Expired,
+    /// It did not answer, or answered with an error of its own.
+    Unreachable,
+}
+
+/// `Err(Some(status))` for an HTTP error, `Err(None)` for no answer at all.
+fn sign_in(answer: std::result::Result<(), Option<u16>>) -> SignIn {
+    match answer {
+        Ok(()) => SignIn::Valid,
+        // Not 404: a proxy says that while the server behind it is down.
+        Err(Some(401 | 403)) => SignIn::Expired,
+        Err(_) => SignIn::Unreachable,
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::{SignIn, sign_in};
+
+    #[test]
+    fn a_server_that_does_not_answer_is_not_an_expired_sign_in() {
+        assert_eq!(sign_in(Ok(())), SignIn::Valid);
+        assert_eq!(sign_in(Err(Some(401))), SignIn::Expired);
+        assert_eq!(sign_in(Err(Some(403))), SignIn::Expired);
+        assert_eq!(sign_in(Err(Some(503))), SignIn::Unreachable);
+        assert_eq!(sign_in(Err(Some(404))), SignIn::Unreachable);
+        assert_eq!(sign_in(Err(None)), SignIn::Unreachable);
     }
 }
 
