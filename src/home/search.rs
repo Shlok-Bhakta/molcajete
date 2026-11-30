@@ -139,6 +139,9 @@ pub struct Search {
 /// are matched again instead, against what is installed now.
 static LAST: Mutex<BTreeMap<String, (String, Option<Vec<Item>>)>> = Mutex::new(BTreeMap::new());
 
+/// How many search pages have been opened, for their question numbers.
+static PAGES: AtomicU64 = AtomicU64::new(0);
+
 /// One row of the grid: the results in it, and the heading over it when it
 /// starts a group.
 struct Line {
@@ -176,7 +179,9 @@ impl Search {
             changed: Instant::now(),
             drawn: Cell::new(0),
             grew: Cell::new((0, Instant::now())),
-            asked: Arc::new(AtomicU64::new(0)),
+            // Numbered apart from every earlier page's questions, so a late
+            // answer to one can never pass for an answer on another.
+            asked: Arc::new(AtomicU64::new(PAGES.fetch_add(1, Ordering::Relaxed) << 32)),
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
         }
     }

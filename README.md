@@ -13,20 +13,21 @@ launches things. Everything under "Planned" is not written yet.
 ## What it does today
 
 - Starts the Home row like an app launcher: Steam Big Picture first, then
-  Jellyfin and the browser, then up to four of the other apps installed on
-  the machine (players, games and network apps before the rest), **All
-  apps** and **Settings** last. The installed apps are read from the
-  `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`, with each app's
-  icon from its icon theme. Hidden entries (`NoDisplay`, `Hidden`, other
-  desktops' `OnlyShowIn`), terminals and terminal programs, settings panels,
-  system tools and monitors, Steam's own game shortcuts and players that
-  only open a file (mpv) are left out. **All apps** (or Start on the Home
-  row) opens a grid of every app, A to Z; typing narrows it down.
-- Shows the installed Steam games, read from Steam's own files: **Jump back in** has the games played
-  last, newest first ("Played 2 days ago · 115 h"); **Downloads** appears
-  while Steam is downloading, updating or has an update waiting, with a bar
-  on each tile ("Updating · 340 MB of 1.2 GB"), and a notice says when one
-  is ready; **Games** has them all, A to Z, after the Jellyfin libraries.
+  Jellyfin and the browser, then up to four other installed players, games
+  and web apps, **All apps** and **Settings** last. The installed apps are
+  read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
+  with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
+  `Hidden`, other desktops' `OnlyShowIn`), terminals and terminal programs,
+  settings panels, system tools and monitors, Steam's own game shortcuts and
+  mpv (which only plays a file it is given) are left out; other apps are
+  only under All apps. **All apps** (or Start on the Home row) opens a grid
+  of every app, A to Z; typing narrows it down.
+- Shows the installed Steam games, read from Steam's own files: **Jump
+  back in** has the games played last, newest first ("Played 2 days ago ·
+  115 h"); **Downloads** appears while Steam is downloading, updating or
+  has an update waiting, with a bar on each tile ("Updating · 340 MB of
+  1.2 GB"), and a notice says when one is ready; **Games** has them all, A
+  to Z, after the Jellyfin libraries, behind its **Search Games** tile.
   Tools such as Proton and the Steam Linux Runtime are left out.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - The focused item's art fills the screen and fades into true black.

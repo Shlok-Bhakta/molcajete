@@ -3,7 +3,8 @@
 //! the All apps page. Only apps worth opening from a sofa with a controller
 //! are kept: hidden entries, terminals and terminal programs, settings
 //! panels, system tools, Steam's own game shortcuts (the games are on the
-//! Games shelf already) and players that only open a file are left out.
+//! Games shelf already) and mpv, which only plays a file it is given, are
+//! left out.
 
 use std::{
     collections::HashSet,
@@ -34,6 +35,9 @@ pub struct App {
 /// settings panels, system tools and monitors, terminals and programs that
 /// only run in one.
 const LEFT_OUT: &[&str] = &["Settings", "System", "TerminalEmulator", "Monitor", "ConsoleOnly", "PackageManager"];
+
+/// Players that do nothing until handed a file, by desktop file id.
+const FILE_ONLY: &[&str] = &["mpv", "umpv", "io.mpv.Mpv"];
 
 /// Where the data folders are, most important first: the user's own
 /// (`XDG_DATA_HOME`), then `XDG_DATA_DIRS`.
@@ -173,20 +177,20 @@ pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) ->
     if exec.contains("steam://rungameid/") {
         return None;
     }
-    // A player that only plays what it is given (mpv, say) opens to an empty
-    // window that wants a file dropped on it.
-    let wants_file = ["%f", "%F", "%u", "%U"].iter().any(|code| exec.contains(code));
-    if wants_file && categories.iter().any(|category| category == "Player") {
+    // mpv only plays what it is given: alone it opens to an empty window
+    // that wants a file dropped on it.
+    if FILE_ONLY.contains(&id) {
         return None;
     }
     let name = get("Name").filter(|name| !name.is_empty())?.to_string();
+    let icon = get("Icon").filter(|icon| !icon.is_empty()).map(String::from);
     let about = get("Comment").or(get("GenericName")).unwrap_or("").to_string();
     Some(App {
         id: id.to_string(),
         name,
         about,
-        command: command(exec),
-        icon: get("Icon").filter(|icon| !icon.is_empty()).map(String::from),
+        command: command(exec, &name, icon.as_deref()),
+        icon,
         app_id: get("StartupWMClass").filter(|class| !class.is_empty()).unwrap_or(id).to_string(),
         categories,
     })
@@ -218,24 +222,31 @@ fn unescape(value: &str) -> String {
     out
 }
 
-/// An `Exec` line as a shell command: the field codes for files, URLs and
-/// the like are taken out (nothing is being opened with the app), `%%` is
-/// a plain `%`.
-fn command(exec: &str) -> String {
+/// An `Exec` line as a shell command. The codes for files and URLs are
+/// taken out (nothing is being opened with the app), `%c` is the app's
+/// name, `%i` its icon, and `%%` a plain `%`.
+fn command(exec: &str, name: &str, icon: Option<&str>) -> String {
+    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let mut out = String::with_capacity(exec.len());
-    let mut chars = exec.chars().peekable();
+    let mut chars = exec.chars();
     while let Some(c) = chars.next() {
-        if c == '%' {
-            match chars.next() {
-                Some('%') => out.push('%'),
-                // Every other code stands for something not given here.
-                Some(_) | None => {}
-            }
-        } else {
+        if c != '%' {
             out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => out.push('%'),
+            Some('c') => out.push_str(&quote(name)),
+            Some('i') => {
+                if let Some(icon) = icon {
+                    out.push_str(&format!("--icon {}", quote(icon)));
+                }
+            }
+            // Files, URLs, and the desktop file's own place, which is not kept.
+            Some(_) | None => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    out.trim().to_string()
 }
 
 /// Finds an icon by the name a desktop file gives it (or a path), in the
@@ -338,10 +349,14 @@ mod tests {
     }
 
     #[test]
-    fn players_that_need_a_file_are_left_out() {
+    fn mpv_is_left_out_but_other_players_stay() {
         let mpv = "[Desktop Entry]\nType=Application\nName=mpv\nExec=mpv --player-operation-mode=pseudo-gui -- %U\n\
                    Categories=AudioVideo;Audio;Video;Player;TV;\n";
-        assert!(read(mpv).is_none());
+        assert!(parse("mpv", mpv, &[], |_| true).is_none());
+        // VLC opens to its own window with no file too.
+        let vlc = "[Desktop Entry]\nType=Application\nName=VLC media player\nExec=/usr/bin/vlc --started-from-file %U\n\
+                   Categories=AudioVideo;Player;Recorder;\n";
+        assert_eq!(parse("vlc", vlc, &[], |_| true).unwrap().command, "/usr/bin/vlc --started-from-file");
         // Jellyfin's own client is a player too, but opens to its library.
         let jellyfin = "[Desktop Entry]\nType=Application\nName=Jellyfin\nExec=jellyfin-desktop\n\
                         Categories=AudioVideo;Video;Player;TV;\n";
@@ -354,12 +369,17 @@ mod tests {
 
     #[test]
     fn field_codes_and_escapes() {
-        assert_eq!(command("app --name %c --icon %i %k %%done"), "app --name --icon %done");
-        assert_eq!(command(r#"env WINEPREFIX="/home/a/.wine" wine start %f"#), r#"env WINEPREFIX="/home/a/.wine" wine start"#);
+        assert_eq!(command("app --name %c %i %k %%done", "It's", Some("app")), r"app --name 'It'\''s' --icon 'app'  %done");
+        assert_eq!(command("app %i", "App", None), "app");
+        assert_eq!(command(r#"run "two  spaces" %U"#, "App", None), r#"run "two  spaces""#);
+        assert_eq!(
+            command(r#"env WINEPREFIX="/home/a/.wine" wine start %f"#, "App", None),
+            r#"env WINEPREFIX="/home/a/.wine" wine start"#
+        );
         assert_eq!(unescape(r"two\swords\\x\q"), r"two words\x\q");
         // As a Wine shortcut has it: the shell then reads `\\` as one backslash.
         let wine = r#"env WINEPREFIX="/p" wine C:\\\\ProgramData\\\\Start\\ Menu\\\\GG.lnk"#;
-        assert_eq!(command(&unescape(wine)), r#"env WINEPREFIX="/p" wine C:\\ProgramData\\Start\ Menu\\GG.lnk"#);
+        assert_eq!(command(&unescape(wine), "GG", None), r#"env WINEPREFIX="/p" wine C:\\ProgramData\\Start\ Menu\\GG.lnk"#);
     }
 
     #[test]
