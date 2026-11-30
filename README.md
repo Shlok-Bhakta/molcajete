@@ -171,8 +171,12 @@ position back so Jellyfin's own apps stay in step. Series and other movies
 open their details page. While it plays: A pauses, left and right scrub (10
 second steps, growing to 30 and then 60 seconds while held), up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
-the controls and then stops. The timeline shows the time left and when the
-video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
+the controls and then stops. The audio and subtitles picked with X are kept
+for the show: its next episodes start in the same language, with the same
+kind of subtitles, and subtitles turned off stay off, also after a restart
+(`~/.local/state/molcajete/tracks.json`). Tracks are matched by language and
+name, so files that number them differently still get the right one. The
+timeline shows the time left and when the video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
 up for a few seconds: A skips it, B dismisses it. When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
 a card shows the next episode and starts it after 10 seconds, or at the end of
@@ -211,6 +215,10 @@ To work on it:
 nix develop
 cargo run -- --windowed
 ```
+
+A test copy started with `MOLCAJETE_NO_CONTROLLERS=1` leaves the real
+controllers alone and plays real videos; `MOLCAJETE_PREVIEW_PAD` (see the
+browser, below) then drives it, also while mpv is in front.
 
 | Input | Action |
 |---|---|
