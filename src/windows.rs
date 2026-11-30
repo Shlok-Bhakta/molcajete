@@ -7,8 +7,11 @@
 use std::{
     path::PathBuf,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -211,8 +214,19 @@ impl Watcher {
     /// stopped listening.
     fn see(&mut self, mut snapshot: Snapshot) -> Option<Snapshot> {
         self.games.name(&mut snapshot);
-        if self.last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
-            note_front(snapshot.home_in_front());
+        {
+            // Held while noting, so a hand-off starting meanwhile cannot be
+            // written over.
+            let mut handoff = HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let pending = handoff.is_some_and(|until| Instant::now() < until);
+            if let Some(home) = front_note(snapshot.home_in_front(), pending) {
+                // Steam's "Launching..." and its other pop-ups come before the
+                // game itself: still on its way.
+                if !home && !snapshot.active.as_ref().is_some_and(is_steam_clutter) {
+                    *handoff = None;
+                }
+                note_front(home);
+            }
         }
         // Sent before any tidying, so the home screen hears about a new
         // window (mpv starting) as soon as possible.
@@ -261,12 +275,47 @@ fn front_file() -> Option<PathBuf> {
     Some(PathBuf::from(runtime).join(format!("molcajete-front-{display}")))
 }
 
+/// What the front file says now: 0 not written yet, 1 home, 2 other.
+static NOTED: AtomicU8 = AtomicU8::new(0);
+
+/// Written only when it changes: the window watcher asks every look.
 fn note_front(home: bool) {
     if QUITTING.load(Ordering::Relaxed) {
         return;
     }
+    let value = if home { 1 } else { 2 };
+    if NOTED.swap(value, Ordering::Relaxed) == value {
+        return;
+    }
     if let Some(path) = front_file() {
         let _ = std::fs::write(path, if home { "home\n" } else { "other\n" });
+    }
+}
+
+/// Until when something the home screen started (or brought forward) has to
+/// take the TV, if it is on its way. Long enough for a Steam game to start.
+static HANDOFF: Mutex<Option<Instant>> = Mutex::new(None);
+const HANDOFF_WAIT: Duration = Duration::from_secs(60);
+
+/// Whether something the home screen started is still on its way to the TV.
+pub fn handoff_pending() -> bool {
+    HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some_and(|until| Instant::now() < until)
+}
+
+/// One of Steam's own windows that is hidden whenever it shows up.
+fn is_steam_clutter(window: &Window) -> bool {
+    window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str())
+}
+
+/// What to note about the front from one look at the screen: something else
+/// in front is noted at once (the hand-off is done); the home screen in front
+/// only once nothing it started is still on its way (it never came, or came
+/// and went), so a slow game is not taken over by a copy started meanwhile.
+fn front_note(home_in_front: bool, handoff_pending: bool) -> Option<bool> {
+    match (home_in_front, handoff_pending) {
+        (false, _) => Some(false),
+        (true, false) => Some(true),
+        (true, true) => None,
     }
 }
 
@@ -275,9 +324,25 @@ pub fn home_was_in_front() -> bool {
     front_file().and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|text| text.trim() == "home")
 }
 
-/// Called just before quitting on purpose: stops noting what is in front.
+/// Called just before quitting on purpose (an update, or Settings' restart),
+/// which only happens with the home screen in front: notes that, so the next
+/// copy takes the screen, unless something just started is still on its way
+/// to the TV. Then stops noting what is in front.
 pub fn quitting() {
+    let handoff = HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !handoff.is_some_and(|until| Instant::now() < until) {
+        note_front(true);
+    }
     QUITTING.store(true, Ordering::Relaxed);
+}
+
+/// Called as the home screen starts something (a game, an app) or brings it
+/// forward: the TV is that window's from now, though it may take a while to
+/// appear. A copy started after a crash in between then leaves it alone.
+pub fn handing_over() {
+    let mut handoff = HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *handoff = Some(Instant::now() + HANDOFF_WAIT);
+    note_front(false);
 }
 
 /// The window that has focus right now, asked once.
@@ -297,7 +362,7 @@ fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
         let _ = Command::new("sh").arg("-c").arg(command).status();
     };
     for window in visible.unwrap_or_default() {
-        if window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str()) {
+        if is_steam_clutter(window) {
             run(Match::titled(&window.app_id, &window.title).wlrctl("minimize"));
         }
     }
@@ -410,7 +475,15 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::answer;
+    use super::{answer, front_note};
+
+    #[test]
+    fn the_home_screen_is_noted_in_front_only_once_nothing_it_started_is_on_its_way() {
+        assert_eq!(front_note(false, true), Some(false));
+        assert_eq!(front_note(false, false), Some(false));
+        assert_eq!(front_note(true, true), None);
+        assert_eq!(front_note(true, false), Some(true));
+    }
 
     #[test]
     fn a_crashed_wlrctl_is_no_answer_not_an_empty_screen() {

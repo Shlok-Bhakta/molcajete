@@ -285,14 +285,19 @@ impl Home {
         // front, it steps back at once and hands the focus back. But when the
         // copy before was in front itself, the window behind it only got the
         // focus because that copy closed: then the home screen takes it back.
+        // That holds even when nothing has the focus yet as it starts: the
+        // compositor may hand it to the window behind a moment later.
         let mut stay_home = None;
-        if let Some(other) = windows::active_now().filter(|active| active.app_id != windows::HOME_APP_ID) {
-            if windows::home_was_in_front() {
-                stay_home = Some(Instant::now() + STAY_HOME_AT_START);
-            } else {
-                window.minimize_window();
-                launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+        let other = windows::active_now().filter(|active| active.app_id != windows::HOME_APP_ID);
+        match at_start(windows::home_was_in_front(), other.is_some()) {
+            AtStart::TakeTheScreen => stay_home = Some(Instant::now() + STAY_HOME_AT_START),
+            AtStart::StepBack => {
+                if let Some(other) = other {
+                    window.minimize_window();
+                    launch(&windows::Match::titled(&other.app_id, &other.title).wlrctl("focus"));
+                }
             }
+            AtStart::Stay => {}
         }
 
         let mut screen = windows::watch();
@@ -497,6 +502,9 @@ impl Home {
                         && this.settings.is_none()
                         && this.quick.is_none()
                         && this.screen.home_in_front()
+                        // Not while something just started is on its way:
+                        // the new copy would take the TV from it.
+                        && !windows::handoff_pending()
                         && this.last_input.elapsed() >= RESTART_AFTER_IDLE
                         && this.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3))
                 });
@@ -1590,6 +1598,7 @@ impl Home {
     /// screen presses its remote's keys), so they stay grabbed; let go, its
     /// Chrome would see them too while it opens.
     fn hand_over(&mut self, find: Option<&windows::Match>) {
+        windows::handing_over();
         self.stay_home = None;
         self.leave_steam = None;
         self.game_from_home = None;
@@ -2476,6 +2485,26 @@ fn ask_number() -> u64 {
 }
 
 /// Starts a command and forgets about it. A thread waits so it leaves no zombie.
+/// What a starting home screen does about the window in front.
+#[derive(Debug, PartialEq)]
+enum AtStart {
+    /// The copy before was in front: keep the screen for a few seconds, also
+    /// against a window the compositor focuses after this one starts.
+    TakeTheScreen,
+    /// Something else was in front (a game, Big Picture): give it back.
+    StepBack,
+    /// Nothing else is open.
+    Stay,
+}
+
+fn at_start(home_was_in_front: bool, other_in_front: bool) -> AtStart {
+    match (home_was_in_front, other_in_front) {
+        (true, _) => AtStart::TakeTheScreen,
+        (false, true) => AtStart::StepBack,
+        (false, false) => AtStart::Stay,
+    }
+}
+
 /// The shelf a move up or down lands on, out of `count`, wrapping around the
 /// ends when `wrap` is set.
 fn next_shelf(shelf: usize, count: usize, up: bool, wrap: bool) -> usize {
@@ -2508,6 +2537,15 @@ fn launch(command: &str) {
 
 #[cfg(test)]
 mod clock_tests {
+    #[test]
+    fn a_restarted_home_screen_keeps_the_screen_even_before_anything_has_focus() {
+        use super::{AtStart, at_start};
+        assert_eq!(at_start(true, true), AtStart::TakeTheScreen);
+        assert_eq!(at_start(true, false), AtStart::TakeTheScreen);
+        assert_eq!(at_start(false, true), AtStart::StepBack);
+        assert_eq!(at_start(false, false), AtStart::Stay);
+    }
+
     #[test]
     fn shelves_wrap_on_a_fresh_press_only() {
         use super::next_shelf;
