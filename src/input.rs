@@ -126,9 +126,12 @@ impl Ev {
 /// For tests in a hidden session: a made-up pad, driven by lines written to
 /// the named pipe in `MOLCAJETE_PREVIEW_PAD` (see `Ev::parse`). Only in a
 /// test copy, which then reads no real pads at all, so neither the real
-/// session nor anyone else testing on the machine is touched.
+/// session nor anyone else testing on the machine is touched. A copy that
+/// plays real videos (`MOLCAJETE_NO_CONTROLLERS` without the dry switch)
+/// can have one too: presses reach it while mpv is in front.
 fn preview_pad() -> Option<std::sync::mpsc::Receiver<Ev>> {
-    let path = std::env::var_os("MOLCAJETE_PREVIEW_PAD").filter(|_| crate::dry_launch())?;
+    let test_copy = crate::dry_launch() || std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some();
+    let path = std::env::var_os("MOLCAJETE_PREVIEW_PAD").filter(|_| test_copy)?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("preview pad".into())

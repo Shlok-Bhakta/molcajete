@@ -3,6 +3,7 @@
 //! Run with `--windowed` to get a 1280x720 window instead of full screen.
 
 mod apps;
+mod choices;
 mod cursor;
 mod detail;
 mod grab;

@@ -1330,7 +1330,11 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             .filter(|path| std::path::Path::new(path).exists())
             .unwrap_or_else(|| format!("{}/Videos/{}/stream?static=true&api_key={}", server(), media.id, session.token));
         let start = media.resume_ticks / 10_000_000;
+        // The tracks last picked for this show, if any (choices.rs).
+        let choice = media.series_id.as_deref().filter(|_| media.kind == "Episode").and_then(crate::choices::for_series);
+        let picks = choice.as_ref().map(crate::choices::options).unwrap_or_default();
         let child = Command::new("mpv")
+            .args(picks.iter().map(|(option, value)| format!("--{option}={value}")))
             .args([
                 "--fs",
                 "--force-window=immediate",
@@ -1443,6 +1447,10 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             // goes out only once it has a real one, which is how the controls
             // know the video is actually playing.
             let mut playing = false;
+            // The saved tracks are fixed up once the file is playing and its
+            // tracks are known, with commands written on the same socket.
+            let mut writer = choice.is_some().then(|| stream.try_clone().ok()).flatten();
+            let mut file_tracks: Vec<Track> = Vec::new();
             for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 if event["event"] == "end-file" && event["reason"] == "eof" {
@@ -1468,11 +1476,22 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                             // Empty once the file is closed; nothing to show then.
                             let tracks = tracks(&event["data"]);
                             if !tracks.is_empty() {
+                                file_tracks = tracks.clone();
                                 on_event(playback, PlayerEvent::Tracks(tracks));
                             }
-                            continue;
                         }
                         _ => {}
+                    }
+                    if playing
+                        && !file_tracks.is_empty()
+                        && let (Some(choice), Some(mut out)) = (choice.as_ref(), writer.take())
+                    {
+                        for command in crate::choices::commands(choice, &file_tracks) {
+                            let _ = out.write_all(format!("{}\n", json!({ "command": command })).as_bytes());
+                        }
+                    }
+                    if event["id"].as_u64() == Some(4) {
+                        continue;
                     }
                     if playing && told.elapsed() >= Duration::from_millis(250) {
                         on_event(playback, PlayerEvent::Position { position, duration, paused });

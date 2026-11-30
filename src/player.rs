@@ -19,9 +19,9 @@ use gpui::{
     AnyElement, Context, ObjectFit, PathBuilder, Window, canvas, div, hsla, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb,
 };
-use serde_json::{Value, json};
 
 use crate::{
+    choices::Pick,
     icons::{self, Button},
     input::Nav,
     jellyfin::{Episode, Media, Track},
@@ -723,9 +723,9 @@ impl PlayerView {
         }
     }
 
-    /// A press while the panel is open. Returns the mpv command that picks a
-    /// track, when one was chosen.
-    pub fn tracks_nav(&mut self, nav: Nav) -> Option<Value> {
+    /// A press while the panel is open. Returns the track picked (or
+    /// subtitles off), when one was.
+    pub fn tracks_nav(&mut self, nav: Nav) -> Option<Pick> {
         let lengths = [self.column(0).len(), self.column(1).len()];
         let panel = self.panel.as_mut()?;
         panel.touched = Instant::now();
@@ -740,17 +740,13 @@ impl PlayerView {
             }
             Nav::Select => {
                 let (column, row) = (panel.column, panel.row[panel.column]);
-                let chosen = self.column(column).get(row).copied()?.map(|track| track.id);
+                let chosen = self.column(column).get(row).copied()?.cloned();
                 let audio = column == 0;
                 // Tick it now; mpv's own track list follows a moment later.
                 for track in self.tracks.iter_mut().filter(|track| track.audio == audio) {
-                    track.selected = Some(track.id) == chosen;
+                    track.selected = chosen.as_ref().map(|chosen| chosen.id) == Some(track.id);
                 }
-                let property = if audio { "aid" } else { "sid" };
-                return match chosen {
-                    Some(id) => Some(json!(["set_property", property, id])),
-                    None => Some(json!(["set_property", property, "no"])),
-                };
+                return Some(Pick { audio, track: chosen });
             }
             _ => {}
         }
@@ -779,37 +775,63 @@ pub fn is_ending(name: &str) -> bool {
     named(name, &["ending", "credits", "ed", "end credits", "closing credits", "outro"])
 }
 
-fn language(code: &str) -> Option<&'static str> {
-    Some(match code.to_lowercase().as_str() {
-        "eng" | "en" => "English",
-        "jpn" | "ja" => "Japanese",
-        "spa" | "es" => "Spanish",
-        "fre" | "fra" | "fr" => "French",
-        "ger" | "deu" | "de" => "German",
-        "ita" | "it" => "Italian",
-        "por" | "pt" => "Portuguese",
-        "rus" | "ru" => "Russian",
-        "chi" | "zho" | "zh" => "Chinese",
-        "kor" | "ko" => "Korean",
-        "ara" | "ar" => "Arabic",
-        "hin" | "hi" => "Hindi",
-        "dut" | "nld" | "nl" => "Dutch",
-        "swe" | "sv" => "Swedish",
-        "nor" | "nob" | "no" => "Norwegian",
-        "dan" | "da" => "Danish",
-        "fin" | "fi" => "Finnish",
-        "pol" | "pl" => "Polish",
-        "tur" | "tr" => "Turkish",
-        "gre" | "ell" | "el" => "Greek",
-        "heb" | "he" => "Hebrew",
-        "tha" | "th" => "Thai",
-        "vie" | "vi" => "Vietnamese",
-        "ind" | "id" => "Indonesian",
-        "cze" | "ces" | "cs" => "Czech",
-        "hun" | "hu" => "Hungarian",
-        "ukr" | "uk" => "Ukrainian",
-        _ => return None,
-    })
+/// Language codes as files carry them (ISO 639-1, and 639-2 in both its
+/// spellings), with the language's name.
+const LANGUAGES: &[(&[&str], &str)] = &[
+    (&["eng", "en"], "English"),
+    (&["jpn", "ja"], "Japanese"),
+    (&["spa", "es"], "Spanish"),
+    (&["fre", "fra", "fr"], "French"),
+    (&["ger", "deu", "de"], "German"),
+    (&["ita", "it"], "Italian"),
+    (&["por", "pt"], "Portuguese"),
+    (&["rus", "ru"], "Russian"),
+    (&["chi", "zho", "zh"], "Chinese"),
+    (&["kor", "ko"], "Korean"),
+    (&["ara", "ar"], "Arabic"),
+    (&["hin", "hi"], "Hindi"),
+    (&["dut", "nld", "nl"], "Dutch"),
+    (&["swe", "sv"], "Swedish"),
+    (&["nor", "no"], "Norwegian"),
+    (&["nob", "nb"], "Norwegian Bokmål"),
+    (&["dan", "da"], "Danish"),
+    (&["fin", "fi"], "Finnish"),
+    (&["pol", "pl"], "Polish"),
+    (&["tur", "tr"], "Turkish"),
+    (&["gre", "ell", "el"], "Greek"),
+    (&["heb", "he"], "Hebrew"),
+    (&["tha", "th"], "Thai"),
+    (&["vie", "vi"], "Vietnamese"),
+    (&["ind", "id"], "Indonesian"),
+    (&["cze", "ces", "cs"], "Czech"),
+    (&["hun", "hu"], "Hungarian"),
+    (&["ukr", "uk"], "Ukrainian"),
+    // The rest of the languages with two ISO 639-2 codes.
+    (&["alb", "sqi", "sq"], "Albanian"),
+    (&["arm", "hye", "hy"], "Armenian"),
+    (&["baq", "eus", "eu"], "Basque"),
+    (&["bur", "mya", "my"], "Burmese"),
+    (&["geo", "kat", "ka"], "Georgian"),
+    (&["ice", "isl", "is"], "Icelandic"),
+    (&["mac", "mkd", "mk"], "Macedonian"),
+    (&["mao", "mri", "mi"], "Maori"),
+    (&["may", "msa", "ms"], "Malay"),
+    (&["per", "fas", "fa"], "Persian"),
+    (&["rum", "ron", "ro"], "Romanian"),
+    (&["slo", "slk", "sk"], "Slovak"),
+    (&["tib", "bod", "bo"], "Tibetan"),
+    (&["wel", "cym", "cy"], "Welsh"),
+];
+
+/// Every code for the language `code` is in, when it is a known one.
+pub fn language_codes(code: &str) -> Option<&'static [&'static str]> {
+    let code = code.to_lowercase();
+    LANGUAGES.iter().find(|(codes, _)| codes.contains(&code.as_str())).map(|(codes, _)| *codes)
+}
+
+pub fn language(code: &str) -> Option<&'static str> {
+    let code = code.to_lowercase();
+    LANGUAGES.iter().find(|(codes, _)| codes.contains(&code.as_str())).map(|(_, name)| *name)
 }
 
 /// How a track is named on screen: "English · 5.1", "Spanish · Latin America".

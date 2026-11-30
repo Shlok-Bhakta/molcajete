@@ -1023,8 +1023,15 @@ impl Home {
             // The tracks panel takes every press while it is open.
             if view.tracks_open() {
                 match view.tracks_nav(nav) {
-                    Some(command) => {
-                        jellyfin::player_command(command);
+                    Some(pick) => {
+                        jellyfin::player_command(pick.command());
+                        // The show's next episodes start with it too.
+                        if !demo
+                            && view.media.kind == "Episode"
+                            && let Some(series) = &view.media.series_id
+                        {
+                            crate::choices::remember(series, &pick);
+                        }
                         sound::play(Sound::Select);
                     }
                     None if matches!(nav, Nav::Back | Nav::Secondary) => sound::play(Sound::Back),
