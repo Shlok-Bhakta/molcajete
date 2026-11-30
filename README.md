@@ -77,7 +77,9 @@ left and right change it.
   connects meanwhile shows up.
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
   when it will sleep. A minute before, a notice says so (over a playing
-  video too), and any button then gives it 15 more minutes. When it runs
+  video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
+  more minutes, also in a game or another app, where the notice cannot be
+  seen. When it runs
   out, a playing video is stopped first, so Jellyfin keeps its place, and
   the machine sleeps. If the machine sleeps another way while the timer
   runs, the timer is off when it wakes.
@@ -169,6 +171,9 @@ followed by one shelf per library (Shows, Movies...) with every series and
 movie in it, sorted by name. After a restart (every update) these shelves
 show at once as they were last time, kept per user in
 `~/.cache/molcajete/shelves-*.json`, and the server's answer replaces them.
+Until the server answers (Jellyfin still starting after a boot, say),
+choosing a tile on one of them, or Start there for its search, says
+Jellyfin isn't answering yet and asks it again at once.
 Pictures are downloaded once into `~/.cache/molcajete/jellyfin`, each under
 the tag Jellyfin gives it, which changes with the picture: one changed on
 the server (a new episode's real still, another poster) is downloaded again.
@@ -178,7 +183,9 @@ The first tile of each library's shelf (**Search Shows**, **Search
 Movies**) and of the Games shelf (**Search Games**), or the Start (menu)
 button anywhere on a shelf, opens that shelf's search with the on-screen
 keyboard up, titled with what it searches. Search Games matches the
-installed games as you type; a library's search asks Jellyfin about that
+installed games as you type (case, apostrophes and the common accents do
+not count: "baldurs" finds Baldur's Gate, "pokemon" finds Pokémon); a
+library's search asks Jellyfin about that
 library alone, and Start on Continue watching, Next up or Recently added
 searches all of Jellyfin. Shows and movies come first, then episodes. B
 puts the keyboard away, then goes from the results back to the text field,
