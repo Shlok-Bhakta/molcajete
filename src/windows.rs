@@ -1,7 +1,8 @@
-//! What is open on screen. A thread asks the compositor for its window list
-//! (through `wlrctl`, over the wlr foreign-toplevel protocol) a few times a
-//! second, so the home screen knows which games are running, what is in
-//! front, and can hide Steam's own windows when they pop up.
+//! What is open on screen. A thread follows the compositor's window list
+//! (over the wlr foreign-toplevel protocol, toplevel.rs), so the home screen
+//! knows at once which games are running and what is in front, and can hide
+//! Steam's own windows when they pop up. Without the protocol it asks
+//! `wlrctl` a few times a second instead.
 
 use std::{
     path::PathBuf,
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -144,51 +145,106 @@ const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "St
 /// their own menus), it is put back.
 const KEEP_FULLSCREEN: [&str; 4] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv", crate::youtube::APP_ID];
 
+/// How often the window list is looked at anyway, for what no window event
+/// announces: a game's name found later, and the screen left empty.
+const TICK: Duration = Duration::from_millis(400);
+
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();
     std::thread::Builder::new()
         .name("windows".into())
         .spawn(move || {
-            let mut last = None;
-            let mut bare = 0;
-            let mut games = Games::default();
+            let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default() };
+            // Told by the compositor the moment anything changes, so coming
+            // back to the home screen, or a game opening, is seen at once.
+            // Without the protocol, or if it fails, the list is asked for
+            // with `wlrctl` a few times a second instead.
+            let followed = crate::toplevel::follow(TICK, |windows, tick| {
+                let all: Vec<Window> = windows.iter().map(window).collect();
+                let active = windows.iter().find(|toplevel| toplevel.active).map(window);
+                let visible: Vec<Window> = windows.iter().filter(|toplevel| !toplevel.minimized).map(window).collect();
+                let windowed: Vec<Window> =
+                    windows.iter().filter(|toplevel| !toplevel.minimized && !toplevel.fullscreen).map(window).collect();
+                let Some(snapshot) = watcher.see(Snapshot { windows: all, active }) else { return false };
+                tidy(Some(&visible), Some(&windowed));
+                watcher.check_bare(&snapshot, || Some(visible), tick);
+                true
+            });
+            if let Err(error) = followed {
+                eprintln!("molcajete: following windows with wlrctl instead: {error}");
+            }
+            if watcher.send.is_closed() {
+                return;
+            }
             loop {
-                if let Some(mut snapshot) = snapshot() {
-                    games.name(&mut snapshot);
-                    if last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
-                        note_front(snapshot.home_in_front());
-                    }
-                    // Sent before the tidying below, so the home screen hears
-                    // about a new window (mpv starting) as soon as possible.
-                    if last.as_ref() != Some(&snapshot) {
-                        if send.unbounded_send(snapshot.clone()).is_err() {
-                            return;
-                        }
-                        last = Some(snapshot.clone());
-                    }
-                    tidy();
-                    // Nothing has the focus and nothing but the home screen is
-                    // open, as when Steam quits while the home screen is
-                    // minimized (it steps back that way when it starts behind
-                    // a game). The TV would stay black: bring it back. Seen
-                    // twice in a row, so a window that is just changing hands
-                    // is left alone, and never while a video is starting or
-                    // playing: between two episodes there is a moment with no
-                    // mpv window, and the home screen must not take the TV.
-                    let lone = snapshot.active.is_none()
-                        && snapshot.windows.iter().all(|window| window.app_id == HOME_APP_ID)
-                        && !crate::jellyfin::player_wanted()
-                        && list(&["state:unminimized"]).is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
-                    bare = if lone { bare + 1 } else { 0 };
-                    if bare == 2 {
-                        let _ = Command::new("sh").arg("-c").arg(Match::app(HOME_APP_ID).wlrctl("focus")).status();
-                    }
+                if let Some(snapshot) = snapshot() {
+                    let Some(snapshot) = watcher.see(snapshot) else { return };
+                    // Steam's pop-ups first, then full screen, each from a
+                    // fresh look.
+                    tidy(list(&["state:unminimized"]).as_deref(), None);
+                    tidy(None, list(&["state:unfullscreen", "state:unminimized"]).as_deref());
+                    watcher.check_bare(&snapshot, || list(&["state:unminimized"]), true);
                 }
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(TICK);
             }
         })
         .expect("spawn window thread");
     receive
+}
+
+fn window(toplevel: &crate::toplevel::Toplevel) -> Window {
+    Window { app_id: toplevel.app_id.clone(), title: toplevel.title.clone(), game: None }
+}
+
+/// What the window thread keeps between looks at the screen.
+struct Watcher {
+    send: UnboundedSender<Snapshot>,
+    last: Option<Snapshot>,
+    /// How many ticks in a row the screen has been seen empty.
+    bare: u32,
+    games: Games,
+}
+
+impl Watcher {
+    /// Takes in one look at the screen and sends it on if it changed.
+    /// Returns it with its games named, or None once the home screen has
+    /// stopped listening.
+    fn see(&mut self, mut snapshot: Snapshot) -> Option<Snapshot> {
+        self.games.name(&mut snapshot);
+        if self.last.as_ref().is_none_or(|last: &Snapshot| last.home_in_front() != snapshot.home_in_front()) {
+            note_front(snapshot.home_in_front());
+        }
+        // Sent before any tidying, so the home screen hears about a new
+        // window (mpv starting) as soon as possible.
+        if self.last.as_ref() != Some(&snapshot) {
+            self.send.unbounded_send(snapshot.clone()).ok()?;
+            self.last = Some(snapshot.clone());
+        }
+        Some(snapshot)
+    }
+
+    /// Nothing has the focus and nothing but the home screen is open (of
+    /// `visible`, the windows not minimized), as when Steam quits while the
+    /// home screen is minimized (it steps back that way when it starts
+    /// behind a game). The TV would stay black: bring it back. Seen on two
+    /// ticks in a row, so a window that is just changing hands is left
+    /// alone, and never while a video is starting or playing: between two
+    /// episodes there is a moment with no mpv window, and the home screen
+    /// must not take the TV.
+    fn check_bare(&mut self, snapshot: &Snapshot, visible: impl FnOnce() -> Option<Vec<Window>>, tick: bool) {
+        let lone = snapshot.active.is_none()
+            && snapshot.windows.iter().all(|window| window.app_id == HOME_APP_ID)
+            && !crate::jellyfin::player_wanted()
+            && visible().is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
+        if !lone {
+            self.bare = 0;
+        } else if tick {
+            self.bare += 1;
+            if self.bare == 2 {
+                let _ = Command::new("sh").arg("-c").arg(Match::app(HOME_APP_ID).wlrctl("focus")).status();
+            }
+        }
+    }
 }
 
 /// Set once this copy is on its way out, so its last look at the screen
@@ -236,23 +292,19 @@ fn snapshot() -> Option<Snapshot> {
 }
 
 /// Hides Steam's pop-ups and keeps full-screen apps full screen.
-fn tidy() {
+fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
     let run = |command: String| {
         let _ = Command::new("sh").arg("-c").arg(command).status();
     };
-    if let Some(visible) = list(&["state:unminimized"]) {
-        for window in visible {
-            if window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str()) {
-                run(Match::titled(&window.app_id, &window.title).wlrctl("minimize"));
-            }
+    for window in visible.unwrap_or_default() {
+        if window.app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&window.title.as_str()) {
+            run(Match::titled(&window.app_id, &window.title).wlrctl("minimize"));
         }
     }
-    if let Some(windowed) = list(&["state:unfullscreen", "state:unminimized"]) {
-        for window in windowed {
-            let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
-            if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars {
-                run(Match::app(&window.app_id).wlrctl("fullscreen"));
-            }
+    for window in windowed.unwrap_or_default() {
+        let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
+        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars {
+            run(Match::app(&window.app_id).wlrctl("fullscreen"));
         }
     }
 }
