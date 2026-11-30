@@ -58,8 +58,12 @@ impl Home {
         self.repeating = repeat;
         // In the sleep timer's last minute, a press where it
         // can be seen only keeps the machine up, the home
-        // button included.
-        if (self.screen.home_in_front() || self.screen.player_in_front()) && self.snooze(cx) {
+        // button included. Anywhere else (a game, the browser),
+        // where its warning cannot be seen, a press keeps the
+        // machine up too, and still goes where it was going:
+        // someone is playing, and is not to be put to sleep.
+        let seen = self.screen.home_in_front() || self.screen.player_in_front();
+        if self.snooze(cx) && seen {
             return;
         }
         // The B presses that stopped a video (mashed while it was
