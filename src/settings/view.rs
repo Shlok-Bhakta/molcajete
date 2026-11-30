@@ -274,7 +274,7 @@ impl Settings {
                 Some(Kind::Choose { .. } | Kind::Slider(_)) => vec![(&[Button::LeftRight][..], "change"), BACK],
                 // The cable's details open with A.
                 Some(Kind::Info(_)) if rows[self.row].key == super::Key::Cable => vec![(&[Button::A][..], "details"), BACK],
-                Some(Kind::Info(_) | Kind::Bar { .. }) => vec![BACK],
+                Some(Kind::Info(_) | Kind::Bar { .. } | Kind::Swatch { .. }) => vec![BACK],
                 _ => vec![(&[Button::A][..], "choose"), BACK],
             }
         } else if self.section() == Section::Activity {
@@ -551,12 +551,19 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
                 }))
                 .child(div().text_size(u(30.)).text_color(if *on { rgb(hue).into() } else { color(TEXT, 0.45) }).child(*tag))
                 .into_any_element(),
-            Kind::Bar { value, used } => div()
+            Kind::Bar { value, used, parts } => div()
                 .flex()
                 .items_center()
                 .gap(u(24.))
                 .child(div().text_size(u(30.)).text_color(color(TEXT, 0.6)).child(value.clone()))
-                .child(meter(*used, hue, focused, k))
+                .child(if parts.is_empty() { meter(*used, hue, focused, k) } else { split_meter(parts, focused, k) })
+                .into_any_element(),
+            Kind::Swatch { value, color: hue } => div()
+                .flex()
+                .items_center()
+                .gap(u(18.))
+                .child(div().size(u(14.)).rounded(u(7.)).bg(color(*hue, 0.75)))
+                .child(div().text_size(u(34.)).text_color(color(TEXT, 0.55)).child(value.clone()))
                 .into_any_element(),
             Kind::Pads(_) | Kind::Graphs | Kind::Heading => div().into_any_element(),
         }
@@ -615,6 +622,20 @@ fn meter(value: f32, hue: u32, focused: bool, k: f32) -> Div {
         .bg(color(TEXT, 0.14))
         .overflow_hidden()
         .child(div().h_full().w(u(300. * value.clamp(0., 1.))).rounded(u(6.)).bg(color(hue, if focused { 0.95 } else { 0.6 })))
+}
+
+/// A drive's bar split into what fills it, each part in its own colour,
+/// with a sliver of black between them.
+fn split_meter(parts: &[(f32, u32)], focused: bool, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    const WIDE: f32 = 300.;
+    const GAP: f32 = 3.;
+    div().w(u(WIDE)).h(u(12.)).rounded(u(6.)).bg(color(TEXT, 0.14)).overflow_hidden().flex().children(parts.iter().filter_map(|(share, hue)| {
+        let wide = WIDE * share.clamp(0., 1.);
+        (wide >= 1.).then(|| {
+            div().flex_none().h_full().w(u(wide)).border_r(u(GAP.min(wide / 2.))).border_color(gpui::black()).bg(color(*hue, if focused { 0.95 } else { 0.6 }))
+        })
+    }))
 }
 
 /// The Wi-Fi fan, its arcs lit as far as the signal is strong (0 to 4

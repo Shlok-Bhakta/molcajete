@@ -29,6 +29,7 @@ pub mod power;
 pub mod prefs;
 mod run;
 pub mod stats;
+pub mod storage;
 pub mod system;
 mod view;
 
@@ -181,6 +182,7 @@ pub enum Key {
     Rate,
     Scale,
     AdaptiveSync,
+    Hdr,
     Battery,
     ChargeLimit,
     Performance,
@@ -189,8 +191,10 @@ pub enum Key {
     TurnOff,
     RestartHome,
     Drive(String),
-    Games,
-    Cache,
+    /// One thing that uses a drive's space: its name and the drive.
+    Part(String, u64),
+    /// The rest of a drive's used space, by its mount.
+    Other(String),
     Graphs,
     Heading(&'static str),
     Info(&'static str),
@@ -217,8 +221,11 @@ pub enum Kind {
     Wifi { bars: u8, lock: bool, tag: Option<&'static str> },
     /// A Bluetooth device: its state, and its battery when it says.
     Device { tag: &'static str, on: bool, battery: Option<u8> },
-    /// A drive: words and how full it is, 0 to 1.
-    Bar { value: String, used: f32 },
+    /// A drive: words and how full it is, 0 to 1, and what fills it: each
+    /// part's share of the drive and its colour (empty for one plain bar).
+    Bar { value: String, used: f32, parts: Vec<(f32, u32)> },
+    /// A value with a coloured dot, matching a part of the bar above.
+    Swatch { value: String, color: u32 },
     /// The controllers, as cards. Takes no focus.
     Pads(Vec<controllers::Pad>),
     /// The Activity graphs. Take no focus.
@@ -983,6 +990,9 @@ impl Settings {
                     .inner(),
             );
         }
+        if let Some(hdr) = &output.hdr {
+            rows.push(Row::new(Key::Hdr, "HDR", Kind::Info("Not available".into())).sub(hdr.words()).icon(Icon::Image).inner());
+        }
         rows
     }
 
@@ -996,20 +1006,30 @@ impl Settings {
             let icon = Icon::battery(percent, battery.status == "Charging");
             rows.push(Row::new(Key::Battery, "Battery", Kind::Info(power::battery_words(battery, power.plugged_in))).icon(icon));
         }
-        // Without permission to change them, the limit and the mode are just shown.
-        if let (Some(limit), None) = (power.charge_limit, &power.charge_limit_file) {
+        // Without permission to change them, the limit and the mode are just
+        // shown. Either way the row says when the battery is not keeping to it.
+        if let Some(limit) = power.charge_limit {
+            let (value, problem) = power::limit_words(limit, power.battery.as_ref());
+            let row = if power.charge_limit_file.is_none() {
+                Row::new(Key::ChargeLimit, "Stops charging at", Kind::Info(value.clone())).sub("Set in the system's configuration")
+            } else {
+                let options: Vec<String> = power::CHARGE_LIMITS.iter().map(|limit| format!("{limit}%")).collect();
+                let at = power::CHARGE_LIMITS.iter().position(|option| *option == limit).unwrap_or(1);
+                Row::new(Key::ChargeLimit, "Stop charging at", Kind::Choose { options, at }).sub("Lower is kinder to a battery that never leaves")
+            };
+            // A chooser shows the chosen limit, so a limit that is not
+            // working says so in the small print.
+            let chooser = matches!(row.kind, Kind::Choose { .. });
+            let row = match problem {
+                Some(problem) if chooser && value == "Not working" => row.sub(format!("Not working. {problem}")),
+                Some(problem) => row.sub(problem),
+                None => row,
+            };
+            rows.push(under_battery(row.icon(Icon::Plug)));
+        } else if power.battery.is_some() {
             rows.push(under_battery(
-                Row::new(Key::ChargeLimit, "Stops charging at", Kind::Info(format!("{limit}%")))
-                    .sub("Set in the system's configuration")
-                    .icon(Icon::Plug),
-            ));
-        }
-        if let (Some(limit), Some(_)) = (power.charge_limit, &power.charge_limit_file) {
-            let options: Vec<String> = power::CHARGE_LIMITS.iter().map(|limit| format!("{limit}%")).collect();
-            let at = power::CHARGE_LIMITS.iter().position(|option| *option == limit).unwrap_or(1);
-            rows.push(under_battery(
-                Row::new(Key::ChargeLimit, "Stop charging at", Kind::Choose { options, at })
-                    .sub("Lower is kinder to a battery that never leaves")
+                Row::new(Key::ChargeLimit, "Charge limit", Kind::Info("Not available".into()))
+                    .sub("The battery's driver doesn't offer one")
                     .icon(Icon::Plug),
             ));
         }
@@ -1047,22 +1067,65 @@ impl Settings {
 
     fn storage_rows(&self) -> Vec<Row> {
         let Some(storage) = &self.state.storage else { return Self::reading("the drives") };
-        let mut rows: Vec<Row> = storage
-            .drives
-            .iter()
-            .map(|drive| {
-                Row::new(Key::Drive(drive.mount.clone()), drive.label(), Kind::Bar { value: system::drive_words(drive), used: drive.used_share() })
-                    .icon(Icon::HardDrive)
-            })
-            .collect();
-        if storage.games.is_some() || storage.cache.is_some() {
+        let mut rows = Vec::new();
+        for (index, drive) in storage.drives.iter().enumerate() {
+            let parts = match (&storage.breakdown, drive.device) {
+                (Some(breakdown), Some(device)) => breakdown.on(device),
+                _ => Vec::new(),
+            };
+            let share = |bytes: u64| if drive.size == 0 { 0. } else { (bytes as f64 / drive.size as f64) as f32 };
+            let mut libraries = 0;
+            let colors: Vec<u32> = parts
+                .iter()
+                .map(|part| {
+                    let color = storage::color(part.what, libraries);
+                    libraries += usize::from(part.what == storage::What::Library);
+                    color
+                })
+                .collect();
+            let counted: u64 = parts.iter().map(|part| part.bytes).sum();
+            let other = drive.taken().saturating_sub(counted);
+            let mut bar: Vec<(f32, u32)> = parts.iter().zip(&colors).map(|(part, color)| (share(part.bytes), *color)).collect();
+            if !bar.is_empty() {
+                bar.push((share(other), storage::OTHER));
+            }
+            let mut row = Row::new(
+                Key::Drive(drive.mount.clone()),
+                drive.label(),
+                Kind::Bar { value: system::drive_words(drive), used: drive.used_share(), parts: bar },
+            )
+            .icon(Icon::HardDrive);
+            // The first drive says when a count is under way.
+            if index == 0 && storage.counting {
+                row = row.sub(if parts.is_empty() { "Counting what uses the space…" } else { "Counting again…" });
+            }
+            rows.push(row);
+            if parts.is_empty() {
+                continue;
+            }
             rows.push(Row::new(Key::Heading("Using space"), "What takes the space", Kind::Heading));
-        }
-        if let Some(games) = storage.games {
-            rows.push(Row::new(Key::Games, "Steam games", Kind::Info(stats::bytes_short(games as f64))).icon(Icon::Gamepad));
-        }
-        if let Some(cache) = storage.cache {
-            rows.push(Row::new(Key::Cache, "Pictures kept by the home screen", Kind::Info(stats::bytes_short(cache as f64))).icon(Icon::Image));
+            for (part, color) in parts.iter().zip(&colors) {
+                let (sub, icon) = match part.what {
+                    storage::What::Library => (format!("Jellyfin library, {}", part.folders.join(", ")), Icon::Tv),
+                    storage::What::Downloads => (part.folders.join(", "), Icon::Download),
+                    storage::What::Steam => ("Games, their Proton folders and Steam itself".into(), Icon::Gamepad),
+                    storage::What::Pictures => (String::new(), Icon::Image),
+                };
+                rows.push(
+                    Row::new(
+                        Key::Part(part.name.clone(), part.device),
+                        part.name.clone(),
+                        Kind::Swatch { value: stats::bytes_short(part.bytes as f64), color: *color },
+                    )
+                    .sub(sub)
+                    .icon(icon),
+                );
+            }
+            rows.push(
+                Row::new(Key::Other(drive.mount.clone()), "System and other", Kind::Swatch { value: stats::bytes_short(other as f64), color: storage::OTHER })
+                    .sub("Apps, the system, and room Linux keeps back")
+                    .icon(Icon::Chip),
+            );
         }
         if rows.is_empty() {
             rows.push(Row::new(Key::Info("no-drives"), "No drives found", Kind::Info(String::new())).icon(Icon::HardDrive));
@@ -1959,8 +2022,14 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
     let live = || alive.load(Ordering::Relaxed);
     // Each Wi-Fi profile's network name, read once while this page is open.
     let mut ssids = std::collections::HashMap::new();
+    let mut counts = storage::rounds();
     while alive.load(Ordering::Relaxed) {
         let mut wanted = refresh.swap(0, Ordering::Relaxed);
+        // A count of what uses the drives finished: show it.
+        if storage::rounds() != counts {
+            counts = storage::rounds();
+            wanted |= part::STORAGE;
+        }
         // Every few seconds, the section in front; the network and
         // Bluetooth more often while something is happening there.
         let section = SECTIONS[shown.load(Ordering::Relaxed).min(SECTIONS.len() - 1)];

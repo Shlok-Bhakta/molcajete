@@ -60,6 +60,115 @@ pub struct Output {
     pub scale: f64,
     #[serde(default)]
     pub adaptive_sync: Option<bool>,
+    /// Whether HDR can be had on this screen (not from wlr-randr: read
+    /// separately).
+    #[serde(skip)]
+    pub hdr: Option<Hdr>,
+}
+
+/// Whether HDR is possible, and if not, what is missing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hdr {
+    /// The screen does not say it takes HDR10 or HLG.
+    NoScreen,
+    /// The compositor (named) has no colour management, so it cannot send
+    /// an HDR picture: labwc 0.9 on wlroots 0.19 is like this.
+    NoCompositor(String),
+    /// The compositor has colour management, but there is no common way to
+    /// ask it to switch the screen to HDR.
+    CompositorOnly(String),
+    /// The compositor could not be asked.
+    Unknown,
+}
+
+impl Hdr {
+    /// One short line for the row.
+    pub fn words(&self) -> String {
+        match self {
+            Hdr::NoScreen => "This screen doesn't support HDR".into(),
+            Hdr::NoCompositor(name) => format!("Needs a compositor with HDR. {name} doesn't have it yet"),
+            Hdr::CompositorOnly(name) => format!("{name} has colour management, but HDR can't be turned on from here"),
+            Hdr::Unknown => "Couldn't ask the compositor whether it can".into(),
+        }
+    }
+}
+
+/// Whether an EDID says the screen takes an HDR signal: a CTA-861 extension
+/// with an HDR Static Metadata block listing SMPTE ST 2084 (HDR10) or
+/// Hybrid Log-Gamma.
+pub fn edid_hdr(edid: &[u8]) -> bool {
+    edid.as_chunks::<128>().0.iter().skip(1).filter(|block| block[0] == 0x02).any(|block| {
+        let end = (block[2] as usize).clamp(4, 127);
+        let mut at = 4;
+        while at < end {
+            let (tag, len) = (block[at] >> 5, (block[at] & 0x1f) as usize);
+            // Extended tag 6: HDR Static Metadata. Its first byte is the
+            // transfer functions: bit 2 is ST 2084, bit 3 is HLG.
+            if tag == 7 && len >= 2 && at + 2 < block.len() && block[at + 1] == 6 && block[at + 2] & 0b1100 != 0 {
+                return true;
+            }
+            at += 1 + len;
+        }
+        false
+    })
+}
+
+/// The screen's EDID, from the kernel's connector of that name.
+fn edid(output: &str) -> Option<Vec<u8>> {
+    let cards = std::fs::read_dir("/sys/class/drm").ok()?;
+    cards
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().split_once('-').is_some_and(|(_, name)| name == output))
+        .find_map(|entry| std::fs::read(entry.path().join("edid")).ok().filter(|edid| !edid.is_empty()))
+}
+
+/// Whether the compositor offers colour management (`wp_color_manager_v1`),
+/// which it needs to send HDR. Asked until it answers once: the compositor
+/// does not change while the home screen runs.
+fn color_management() -> Option<bool> {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(answer) = ANSWER.get() {
+        return Some(*answer);
+    }
+    let answer = (|| {
+        use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
+        struct Globals(Vec<String>);
+        impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
+            fn event(state: &mut Self, _: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+                if let wl_registry::Event::Global { interface, .. } = event {
+                    state.0.push(interface);
+                }
+            }
+        }
+        let connection = Connection::connect_to_env().ok()?;
+        let mut queue = connection.new_event_queue();
+        let _registry = connection.display().get_registry(&queue.handle(), ());
+        let mut globals = Globals(Vec::new());
+        queue.roundtrip(&mut globals).ok()?;
+        Some(globals.0.iter().any(|name| name == "wp_color_manager_v1"))
+    })()?;
+    Some(*ANSWER.get_or_init(|| answer))
+}
+
+/// The compositor's name, as the session says: "labwc".
+fn compositor() -> String {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .and_then(|names| names.split(':').next().map(str::to_string))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "The compositor".into())
+}
+
+/// Whether HDR is possible on `output`, and if not, why.
+pub fn hdr(output: &str) -> Hdr {
+    if edid(output).is_some_and(|edid| !edid_hdr(&edid)) {
+        return Hdr::NoScreen;
+    }
+    match color_management() {
+        Some(true) => Hdr::CompositorOnly(compositor()),
+        Some(false) => Hdr::NoCompositor(compositor()),
+        None => Hdr::Unknown,
+    }
 }
 
 /// A string that may be null.
@@ -168,7 +277,10 @@ pub const SCALES: [f64; 5] = [1., 1.25, 1.5, 1.75, 2.];
 /// The screen that is on: the first enabled output.
 pub fn read() -> Result<Option<Output>, String> {
     let outputs = parse(&run::read("wlr-randr", &["--json"])?)?;
-    Ok(outputs.into_iter().find(|output| output.enabled))
+    Ok(outputs.into_iter().find(|output| output.enabled).map(|mut output| {
+        output.hdr = Some(hdr(&output.name));
+        output
+    }))
 }
 
 /// The arguments that apply `setup` to `output`.
@@ -275,6 +387,29 @@ mod tests {
         assert_eq!(scale_words(2.), "2×");
         assert_eq!(scale_words(1.5), "1.5×");
         assert_eq!(scale_words(1.25), "1.25×");
+    }
+
+    /// The Samsung S85F's EDID, as guac reads it over HDMI.
+    const S85F: &[u8] = include_bytes!("testdata/s85f.edid");
+
+    #[test]
+    fn hdr_from_edid() {
+        assert!(edid_hdr(S85F));
+        // The same screen without its HDR block's ST 2084 and HLG bits.
+        let mut sdr = S85F.to_vec();
+        let block = &mut sdr[128..256];
+        let mut at = 4;
+        while at < block[2] as usize {
+            let len = (block[at] & 0x1f) as usize;
+            if block[at] >> 5 == 7 && block[at + 1] == 6 {
+                block[at + 2] &= !0b1100;
+            }
+            at += 1 + len;
+        }
+        assert!(!edid_hdr(&sdr));
+        assert!(!edid_hdr(&S85F[..128]));
+        assert!(!edid_hdr(&[]));
+        assert_eq!(Hdr::NoCompositor("labwc".into()).words(), "Needs a compositor with HDR. labwc doesn't have it yet");
     }
 
     #[test]
