@@ -37,6 +37,12 @@ impl Wifi {
         self.security.contains("802.1X")
     }
 
+    /// WEP, the old security from before WPA. Its keys are not WPA passwords
+    /// and it is joined differently, so it is not offered here.
+    pub fn wep(&self) -> bool {
+        self.security.contains("WEP")
+    }
+
     /// WPA3 and nothing older: joins with SAE instead of a WPA2 key.
     pub fn wpa3_only(&self) -> bool {
         self.security.contains("WPA3") && !self.security.contains("WPA2") && !self.security.contains("WPA1")
