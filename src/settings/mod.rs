@@ -76,8 +76,9 @@ static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1
 
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
-/// The longest Wi-Fi password (WPA allows 63).
-const MAX_TEXT: usize = 63;
+/// The longest Wi-Fi password: WPA takes 8 to 63 letters, or the key itself
+/// as 64 hex digits.
+const MAX_TEXT: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {

@@ -352,6 +352,13 @@ pub fn device_down(device: &str) -> Result<String, String> {
     run::change("nmcli", &["dev", "disconnect", device], None)
 }
 
+/// Whether WPA takes `password`: 8 to 63 characters, or the key itself as 64
+/// hex digits.
+pub fn password_fits(password: &str) -> bool {
+    let count = password.chars().count();
+    (8..=63).contains(&count) || (count == 64 && password.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// What to give NetworkManager on standard input for a password. Its
 /// reader undoes backslash escapes and drops spaces at either end, so
 /// backslashes and spaces are escaped to arrive as typed.
