@@ -208,9 +208,14 @@ pub const BROWSER_ZOOM: f32 = 1.5;
 /// The browser, a comfortable size on a TV. It starts filling the screen and
 /// is put in full screen by the compositor (windows.rs keeps it there):
 /// started in full screen itself, Chrome now and then keeps laying pages out
-/// at its default window width, with black bars either side.
+/// at its default window width, with black bars either side. After a power
+/// cut it opens without its "Restore pages?" bubble, which only a pointer can
+/// dismiss.
 fn browser_command() -> String {
-    format!("google-chrome-stable --start-maximized --ozone-platform=wayland --force-device-scale-factor={BROWSER_ZOOM}")
+    format!(
+        "google-chrome-stable --start-maximized --ozone-platform=wayland --force-device-scale-factor={BROWSER_ZOOM} \
+         --hide-crash-restore-bubble"
+    )
 }
 
 /// A shell command that opens a `steam://` link in Big Picture.
