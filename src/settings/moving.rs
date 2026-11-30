@@ -608,8 +608,8 @@ impl Settings {
             TextFor::Password { ssid, hidden } => {
                 let password = text.clone();
                 // An open hidden network has no password.
-                if !(hidden && password.is_empty()) && password.chars().count() < 8 {
-                    *error = Some("Wi-Fi passwords are at least 8 letters".into());
+                if !(hidden && password.is_empty()) && !network::password_fits(&password) {
+                    *error = Some("Wi-Fi passwords are 8 to 63 letters, or 64 hex digits".into());
                     sound::play(Sound::Error);
                     return Outcome::Stay;
                 }

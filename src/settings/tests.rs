@@ -201,6 +201,24 @@ fn a_new_secured_network_asks_for_its_password_on_the_keyboard() {
 }
 
 #[test]
+fn a_wifi_key_typed_as_64_hex_digits_joins() {
+    let mut page = page();
+    press(&mut page, &[Nav::Right, Nav::Down, Nav::Down, Nav::Down]);
+    assert_eq!(press(&mut page, &[Nav::Select]), Outcome::OpenKeyboard);
+    // 64 letters that are not all hex digits are too long.
+    page.type_text(Some(&"g".repeat(64)));
+    assert_eq!(page.nav(Nav::Select, true), Outcome::Stay);
+    assert!(matches!(&page.popup, Some(Popup::Text { error: Some(_), .. })));
+    page.clear_text();
+    page.type_text(Some(&"0123456789abcdef".repeat(4)));
+    assert_eq!(page.nav(Nav::Select, true), Outcome::CloseKeyboard);
+    let row = page.rows().into_iter().find(|row| row.key == Key::Wifi("Upstairs".into())).unwrap();
+    assert_eq!(row.busy.as_deref(), Some("Joining…"));
+    assert!(network::password_fits("hunter2!") && !network::password_fits("hunter2"));
+    assert!(!network::password_fits(&"a".repeat(65)));
+}
+
+#[test]
 fn the_text_box_moves_between_its_field_and_buttons() {
     let mut page = page();
     press(&mut page, &[Nav::Right, Nav::Down, Nav::Down, Nav::Down, Nav::Select]);
