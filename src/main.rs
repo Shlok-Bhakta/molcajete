@@ -19,6 +19,7 @@ mod settings;
 mod sound;
 mod status;
 mod steam;
+mod timing;
 mod toplevel;
 mod update;
 mod windows;
@@ -48,10 +49,12 @@ fn main() {
     // Safe: nothing else is running yet.
     unsafe { std::env::remove_var("LD_LIBRARY_PATH") };
 
+    timing::note(|| "start".into());
     let windowed = std::env::args().any(|arg| arg == "--windowed");
     settings::prefs::apply();
 
     application().run(move |cx: &mut App| {
+        timing::note(|| "app running".into());
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(
                 include_bytes!("../assets/fonts/PatrickHand-Regular.ttf").as_slice(),
@@ -83,8 +86,12 @@ fn main() {
             }),
             ..Default::default()
         };
+        timing::note(|| "opening the window".into());
         cx.open_window(options, |window, cx| {
-            cx.new(|cx| home::Home::new(library::shelves(), window, cx))
+            timing::note(|| "window open".into());
+            let shelves = library::shelves();
+            timing::note(|| "games read".into());
+            cx.new(|cx| home::Home::new(shelves, window, cx))
         })
         .expect("open the window");
         cx.activate(true);

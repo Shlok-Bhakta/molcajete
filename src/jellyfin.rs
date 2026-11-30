@@ -41,7 +41,10 @@ type Result<T> = std::result::Result<T, String>;
 /// again for each list and picture. Every request gives up rather than
 /// hang: a server that does not pick up within `CONNECT` is down, and no
 /// answer may take longer than `ANSWER` (pictures get `PICTURE`, since
-/// Jellyfin may resize a big one the first time it is asked for).
+/// Jellyfin may resize a big one the first time it is asked for). Nothing
+/// waits on these on the interface thread, so the limits are generous: a
+/// server that has been swapped out can take over ten seconds to answer
+/// its first request.
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -56,7 +59,7 @@ fn agent() -> &'static ureq::Agent {
 }
 
 const CONNECT: Duration = Duration::from_secs(2);
-const ANSWER: Duration = Duration::from_secs(10);
+const ANSWER: Duration = Duration::from_secs(30);
 const PICTURE: Duration = Duration::from_secs(30);
 /// A whole library in one answer can be long.
 const LIBRARY: Duration = Duration::from_secs(30);
@@ -66,7 +69,8 @@ fn get(path: &str, token: Option<&str>) -> Result<Value> {
 }
 
 fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value> {
-    agent()
+    let asked = Instant::now();
+    let answer = agent()
         .get(format!("{}{path}", server()))
         .config()
         .timeout_global(Some(limit))
@@ -76,7 +80,9 @@ fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value>
         .map_err(|error| error.to_string())?
         .body_mut()
         .read_json()
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string());
+    crate::timing::note(|| format!("GET {:.0} ms {}{path}", crate::timing::ms(asked), if answer.is_ok() { "" } else { "FAILED " }));
+    answer
 }
 
 /// Starts `get` on its own thread, so several requests can be out at once.
@@ -542,6 +548,7 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         return None;
     }
     std::fs::create_dir_all(&dir).ok()?;
+    let asked = Instant::now();
     let bytes = agent()
         .get(format!("{}/Items/{owner}/Images/{kind}?maxWidth={width}&quality=88", server()))
         .config()
@@ -553,8 +560,9 @@ fn picture(owner: &str, kind: &str, width: u32, token: Option<&str>, download: b
         .body_mut()
         .with_config()
         .limit(20 * 1024 * 1024)
-        .read_to_vec()
-        .ok()?;
+        .read_to_vec();
+    crate::timing::note(|| format!("picture {:.0} ms {}{owner} {kind} {width}", crate::timing::ms(asked), if bytes.is_ok() { "" } else { "FAILED " }));
+    let bytes = bytes.ok()?;
     crate::library::write_atomic(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(path)
 }
@@ -635,9 +643,12 @@ const DETAIL_FIELDS: &str = "Fields=Overview,Path,ParentId,Chapters,Trickplay,Ge
 /// Everything the words and buttons need is asked for at once (the tile
 /// says whether it is a show), and `words` hears them as soon as they are
 /// all in, without the logo and backdrop, so Play works before any picture
-/// has come. The returned details have the pictures too, downloaded the
-/// first time, and are kept for `cached_details`.
-pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details)) -> Result<Details> {
+/// has come. For a show opened from its own tile, `season` hears which
+/// season to show as soon as what Play starts is known, before the rest is
+/// in, so its episodes can be asked for alongside. The returned details
+/// have the pictures too, downloaded the first time, and are kept for
+/// `cached_details`.
+pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), season: impl FnOnce(&str)) -> Result<Details> {
     let user = &session.user_id;
     let token = session.token.as_str();
     let root = match opened.kind.as_str() {
@@ -647,31 +658,30 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details)) 
     let item = ask(format!("/Items/{root}?userId={user}"), token);
     let show_asks = || (ask(format!("/Shows/{root}/Seasons?userId={user}"), token), ask_up_next(session, &root, opened));
     let mut show = matches!(opened.kind.as_str(), "Series" | "Season" | "Episode").then(show_asks);
+    // A show's seasons and what Play starts usually come back before the
+    // show itself (the slowest of the three when the server is waking up),
+    // so they are read first and the season to show is passed on at once.
+    let mut early = None;
+    if let Some((seasons, up_next)) = show.take() {
+        let up_next = first_episode(up_next, token);
+        let seasons = read_seasons(seasons);
+        if opened.kind == "Series"
+            && let Some(id) = season_to_show(opened, seasons.as_deref().unwrap_or(&[]), up_next.as_ref())
+        {
+            season(&id);
+        }
+        early = Some((seasons, up_next));
+    }
     let item = answer(item)?;
     let series = item["Type"] == "Series";
-    if series && show.is_none() {
+    if series && early.is_none() {
         // The tile did not say it was a show after all.
-        show = Some(show_asks());
+        let (seasons, up_next) = show_asks();
+        early = Some((read_seasons(seasons), first_episode(up_next, token)));
     }
 
-    let (seasons, up_next) = match show.filter(|_| series) {
-        Some((seasons, up_next)) => {
-            let seasons = list(&answer(seasons)?["Items"])
-                .iter()
-                .filter_map(|season| {
-                    Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() })
-                })
-                .collect();
-            // The first of the asks, best first, that found an episode. A
-            // better one that comes back empty means waiting for the next;
-            // once one is found the slower ones are not waited for.
-            let up_next = up_next.into_iter().find_map(|(reply, listed)| {
-                let reply = answer(reply).ok()?;
-                let item = if listed { list(&reply["Items"]).into_iter().next()? } else { reply };
-                episode(&item, Some(token))
-            });
-            (seasons, up_next)
-        }
+    let (seasons, up_next) = match early.filter(|_| series) {
+        Some((seasons, up_next)) => (seasons?, up_next),
         None => (Vec::new(), episode(&item, Some(token))),
     };
     let mut details = describe(&item, opened, seasons, up_next);
@@ -697,6 +707,33 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details)) 
     Ok(details)
 }
 
+fn read_seasons(asked: mpsc::Receiver<Result<Value>>) -> Result<Vec<Season>> {
+    Ok(list(&answer(asked)?["Items"])
+        .iter()
+        .filter_map(|season| Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() }))
+        .collect())
+}
+
+/// The first of the asks from `ask_up_next`, best first, that found an
+/// episode. A better one that comes back empty means waiting for the next;
+/// once one is found the slower ones are not waited for.
+fn first_episode(asks: Vec<(mpsc::Receiver<Result<Value>>, bool)>, token: &str) -> Option<Episode> {
+    asks.into_iter().find_map(|(reply, listed)| {
+        let reply = answer(reply).ok()?;
+        let item = if listed { list(&reply["Items"]).into_iter().next()? } else { reply };
+        episode(&item, Some(token))
+    })
+}
+
+/// The season a show's page shows first: the one opened, else the one with
+/// what Play starts, else the first.
+fn season_to_show(opened: &Media, seasons: &[Season], up_next: Option<&Episode>) -> Option<String> {
+    if opened.kind == "Season" {
+        return Some(opened.id.clone());
+    }
+    up_next.and_then(|next| next.media.season_id.clone()).or_else(|| seasons.first().map(|season| season.id.clone()))
+}
+
 /// The requests for what Play starts on a show's page, best first, each
 /// with whether its answer is a list (rather than the item itself). All are
 /// sent at once; `details` uses the first that finds an episode.
@@ -720,11 +757,7 @@ fn ask_up_next(session: &Session, root: &str, opened: &Media) -> Vec<(mpsc::Rece
 /// its seasons and what Play starts. The pictures are left for `details`.
 fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<Episode>) -> Details {
     let series = item["Type"] == "Series";
-    let season_id = if opened.kind == "Season" {
-        Some(opened.id.clone())
-    } else {
-        up_next.as_ref().and_then(|next| next.media.season_id.clone()).or_else(|| seasons.first().map(|season| season.id.clone()))
-    };
+    let season_id = season_to_show(opened, &seasons, up_next.as_ref());
 
     let mut facts = Vec::new();
     if let Some(year) = item["ProductionYear"].as_u64() {
@@ -759,13 +792,51 @@ fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<
     }
 }
 
-type DetailsCache = std::collections::HashMap<(String, String), Details>;
+/// A cache of the last `limit` things read, by user and id. Pages are read
+/// ahead as focus rests on tiles, so without a limit an evening of browsing
+/// would keep every show's page.
+struct Kept<V> {
+    limit: usize,
+    next: u64,
+    items: std::collections::BTreeMap<(String, String), (u64, V)>,
+}
+
+impl<V: Clone> Kept<V> {
+    const fn new(limit: usize) -> Self {
+        Kept { limit, next: 0, items: std::collections::BTreeMap::new() }
+    }
+
+    fn insert(&mut self, key: (String, String), value: V) {
+        if self.items.len() >= self.limit
+            && !self.items.contains_key(&key)
+            && let Some(oldest) = self.items.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone())
+        {
+            self.items.remove(&oldest);
+        }
+        self.next += 1;
+        self.items.insert(key, (self.next, value));
+    }
+
+    fn get(&self, key: &(String, String)) -> Option<V> {
+        self.items.get(key).map(|(_, value)| value.clone())
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+/// How many pages, and how many seasons' episodes, are kept.
+const PAGES_KEPT: usize = 64;
+const SEASONS_KEPT: usize = 64;
+
+type DetailsCache = Kept<Details>;
 
 /// The details last read for each tile opened, by user and tile, so a page
 /// opened again shows at once while it is read again behind it.
 fn details_cache() -> std::sync::MutexGuard<'static, DetailsCache> {
-    static CACHE: OnceLock<Mutex<DetailsCache>> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    static CACHE: Mutex<DetailsCache> = Mutex::new(Kept::new(PAGES_KEPT));
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn remember_details(session: &Session, opened: &Media, details: &Details) {
@@ -775,13 +846,34 @@ fn remember_details(session: &Session, opened: &Media, details: &Details) {
 /// The details read the last time `opened` was opened, if it has been
 /// since anything was last watched.
 pub fn cached_details(session: &Session, opened: &Media) -> Option<Details> {
-    details_cache().get(&(session.user_id.clone(), opened.id.clone())).cloned()
+    details_cache().get(&(session.user_id.clone(), opened.id.clone()))
 }
 
 /// Forgets every page read so far, once something has been watched: what
-/// Play starts, and from where, may have changed.
+/// Play starts, and from where, may have changed, and which episodes are
+/// ticked off.
 pub fn forget_details() {
     details_cache().clear();
+    episodes_cache().clear();
+}
+
+type EpisodesCache = Kept<Vec<Episode>>;
+
+/// The episodes last read for each season, by user and season, like the
+/// details: a page opened again, or a season gone back to, shows at once.
+fn episodes_cache() -> std::sync::MutexGuard<'static, EpisodesCache> {
+    static CACHE: Mutex<EpisodesCache> = Mutex::new(Kept::new(SEASONS_KEPT));
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The episodes of a season as last read, if they have been since anything
+/// was last watched, with any pictures downloaded since.
+pub fn cached_episodes(session: &Session, season_id: &str) -> Option<Vec<Episode>> {
+    let mut episodes = episodes_cache().get(&(session.user_id.clone(), season_id.to_string()))?;
+    for episode in episodes.iter_mut().filter(|episode| episode.still.is_none()) {
+        episode.still = kept_still(&episode.media.id);
+    }
+    Some(episodes)
 }
 
 /// A logo's width over its height, and whether it is light enough to read
@@ -831,12 +923,18 @@ pub fn is_light_logo(picture: &image::DynamicImage) -> bool {
 /// 0.04; the darkest readable ones seen (Avengers' grey metal) are 0.16.
 const LIGHT_LOGO: f64 = 0.08;
 
-/// The episodes of one season, without their pictures (see `still`).
+/// The episodes of one season, with the pictures already downloaded (the
+/// rest come from `still`). Kept for `cached_episodes`.
 pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<Vec<Episode>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&{DETAIL_FIELDS}"), token)?;
-    Ok(list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect())
+    let mut episodes: Vec<Episode> = list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect();
+    for episode in &mut episodes {
+        episode.still = kept_still(&episode.media.id);
+    }
+    episodes_cache().insert((user.clone(), season_id.to_string()), episodes.clone());
+    Ok(episodes)
 }
 
 /// The episode after `current` in its show, with its picture: what plays
@@ -861,6 +959,11 @@ pub fn next_episode(session: &Session, current: &Media) -> Option<Episode> {
 /// An episode's own picture, cut to 16:9 and kept like the other pictures.
 pub fn still(session: &Session, episode_id: &str) -> Option<PathBuf> {
     picture(episode_id, "Primary", 480, Some(&session.token), true).and_then(|path| crate::library::tile_picture(&path))
+}
+
+/// `still`, only if it has been downloaded before.
+fn kept_still(episode_id: &str) -> Option<PathBuf> {
+    picture(episode_id, "Primary", 480, None, false).and_then(|path| crate::library::tile_picture(&path))
 }
 
 fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
@@ -1468,6 +1571,19 @@ mod tests {
         assert_eq!(details.facts, ["1999", "2h 16m"]);
         assert_eq!(details.up_next.map(|next| next.media.id).as_deref(), Some("m"));
         assert_eq!(details.season_id, None);
+    }
+
+    #[test]
+    fn keeps_only_the_latest_reads() {
+        let mut kept = Kept::new(2);
+        let key = |id: &str| ("user".to_string(), id.to_string());
+        kept.insert(key("a"), 1);
+        kept.insert(key("b"), 2);
+        // Read again: newest now, and nothing is pushed out.
+        kept.insert(key("a"), 3);
+        assert_eq!((kept.get(&key("a")), kept.get(&key("b"))), (Some(3), Some(2)));
+        kept.insert(key("c"), 4);
+        assert_eq!((kept.get(&key("a")), kept.get(&key("b")), kept.get(&key("c"))), (Some(3), None, Some(4)));
     }
 
     #[test]

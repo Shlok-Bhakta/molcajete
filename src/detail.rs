@@ -7,7 +7,8 @@
 //! once with what the tile already knew and fills in as answers arrive.
 
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, OnceLock,
@@ -59,6 +60,12 @@ const TABS_SHOWN: usize = 7;
 /// How many episode pictures download at once.
 const STILL_FETCHERS: usize = 4;
 
+/// How long focus rests on a tile before its page is read ahead.
+pub const READ_AHEAD_AFTER: Duration = Duration::from_millis(400);
+/// How many episode pictures are read ahead, from the episode focus starts
+/// on: about a screen's width of the row.
+const STILLS_AHEAD: usize = 5;
+
 /// Where the seasons row sits with the buttons focused (0) and with the
 /// episodes focused (1), and how far below it the episode tiles start.
 const SEASONS_TOP: (f32, f32) = (668., 318.);
@@ -71,6 +78,9 @@ pub enum Update {
     Details(u64, Details),
     /// The logo and the backdrop, which come after the words.
     Art(u64, Option<(PathBuf, f32)>, Option<PathBuf>),
+    /// The season whose episodes the details' own thread has asked for,
+    /// as soon as it knew which.
+    Season(u64, String),
     Episodes(u64, String, Vec<Episode>),
     Still(u64, String, PathBuf),
     Failed(u64, String),
@@ -112,6 +122,8 @@ pub fn opens_on_select(media: &Media, shelf: &str) -> bool {
 
 pub struct Detail {
     page: u64,
+    /// When A or Y opened it, for `MOLCAJETE_TIMING`.
+    opened_at: Instant,
     session: Session,
     send: Arc<dyn Fn(Update) + Send + Sync>,
     opened: Media,
@@ -138,6 +150,9 @@ pub struct Detail {
     /// Episodes by season id, kept as they arrive so going back to a season
     /// shows it at once.
     episodes: HashMap<String, Vec<Episode>>,
+    /// The seasons read on this page, pictures and all (a season read ahead
+    /// has only its list, from the cache).
+    loaded: RefCell<HashSet<String>>,
     row: Row,
     button: usize,
     episode: usize,
@@ -162,6 +177,7 @@ impl Detail {
         let cached = jellyfin::cached_details(&session, &opened);
         let mut page = Detail {
             page: PAGES.fetch_add(1, Ordering::Relaxed),
+            opened_at: now,
             session,
             send: Arc::new(send),
             opened,
@@ -176,6 +192,7 @@ impl Detail {
             failed: None,
             season: 0,
             episodes: HashMap::new(),
+            loaded: RefCell::default(),
             row: Row::Buttons,
             button: 0,
             episode: 0,
@@ -205,12 +222,16 @@ impl Detail {
                     _ => None,
                 };
                 if let Some(season) = season {
+                    page.show_cached_season(&season);
                     page.load_season(season.clone(), Duration::ZERO);
                     page.early_season = Some(season);
                 }
             }
         }
-        page.load_details(Duration::ZERO);
+        // A show's own tile does not say which season to show: the details'
+        // thread asks for its episodes as soon as it knows.
+        let ask_season = page.details.is_none() && page.early_season.is_none();
+        page.load_details(Duration::ZERO, ask_season);
         page
     }
 
@@ -247,19 +268,28 @@ impl Detail {
     /// Reads everything again, after something was watched from the page.
     /// Jellyfin takes a moment to settle the new position.
     pub fn refresh(&self) {
-        self.load_details(Duration::from_secs(2));
+        self.load_details(Duration::from_secs(2), false);
         if let Some(season) = self.season_id() {
             self.load_season(season, Duration::from_secs(2));
         }
     }
 
-    fn load_details(&self, delay: Duration) {
+    /// Reads the details. With `ask_season`, the season the details choose
+    /// has its episodes asked for as soon as it is known (`Update::Season`).
+    fn load_details(&self, delay: Duration, ask_season: bool) {
         let (page, session, opened, send) = (self.page, self.session.clone(), self.opened.clone(), self.send.clone());
+        let series = self.series_id();
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             // The words first, so Play works while the pictures download.
             let words = |details: &Details| send(Update::Details(page, details.clone()));
-            send(match jellyfin::details(&session, &opened, words) {
+            let season = |season: &str| {
+                if let (true, Some(series)) = (ask_season, series) {
+                    send(Update::Season(page, season.to_string()));
+                    fetch_season(page, session.clone(), series, season.to_string(), Duration::ZERO, send.clone());
+                }
+            };
+            send(match jellyfin::details(&session, &opened, words, season) {
                 Ok(details) => Update::Art(page, details.logo, details.backdrop),
                 Err(error) => Update::Failed(page, error),
             });
@@ -268,37 +298,38 @@ impl Detail {
 
     fn load_season(&self, season: String, delay: Duration) {
         let Some(series) = self.series_id() else { return };
-        let (page, session, send) = (self.page, self.session.clone(), self.send.clone());
-        std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            let episodes = match jellyfin::episodes(&session, &series, &season) {
-                Ok(episodes) => episodes,
-                Err(error) => return send(Update::Failed(page, error)),
-            };
-            let ids: Vec<String> = episodes.iter().map(|episode| episode.media.id.clone()).collect();
-            send(Update::Episodes(page, season, episodes));
-            // A few at a time, in order along the row: each picture is a
-            // round trip to the server.
-            let queue = std::sync::Mutex::new(ids.into_iter());
-            std::thread::scope(|scope| {
-                for _ in 0..STILL_FETCHERS {
-                    scope.spawn(|| {
-                        while let Some(id) = queue.lock().ok().and_then(|mut queue| queue.next()) {
-                            if let Some(path) = jellyfin::still(&session, &id) {
-                                send(Update::Still(page, id, path));
-                            }
-                        }
-                    });
-                }
+        self.loaded.borrow_mut().insert(season.clone());
+        fetch_season(self.page, self.session.clone(), series, season, delay, self.send.clone());
+    }
+
+    /// Puts in a season's episodes as last read, if they were and the page
+    /// has none for it yet: shown at once while they are read again.
+    fn show_cached_season(&mut self, season: &str) {
+        if !self.episodes.contains_key(season)
+            && let Some(list) = jellyfin::cached_episodes(&self.session, season)
+        {
+            self.update(Update::Episodes(self.page, season.to_string(), list));
+        }
+    }
+
+    /// Reads ahead the episodes of the seasons on either side of the chosen
+    /// one, so moving to them shows their episodes at once.
+    fn read_next_seasons(&self) {
+        let (Some(details), Some(series)) = (&self.details, self.series_id()) else { return };
+        let around = [self.season.checked_sub(1), Some(self.season + 1)];
+        for season in around.into_iter().flatten().filter_map(|index| details.seasons.get(index)) {
+            if self.episodes.contains_key(&season.id) || jellyfin::cached_episodes(&self.session, &season.id).is_some() {
+                continue;
+            }
+            let (session, series, season) = (self.session.clone(), series.clone(), season.id.clone());
+            std::thread::spawn(move || {
+                let _ = jellyfin::episodes(&session, &series, &season);
             });
-        });
+        }
     }
 
     fn series_id(&self) -> Option<String> {
-        match self.opened.kind.as_str() {
-            "Series" => Some(self.opened.id.clone()),
-            _ => self.opened.series_id.clone(),
-        }
+        series_of(&self.opened)
     }
 
     fn season_id(&self) -> Option<String> {
@@ -317,6 +348,17 @@ impl Detail {
     }
 
     pub fn update(&mut self, update: Update) {
+        crate::timing::note(|| {
+            let what = match &update {
+                Update::Details(..) => "details".to_string(),
+                Update::Art(..) => "art".to_string(),
+                Update::Season(_, season) => format!("season {season} asked"),
+                Update::Episodes(_, season, list) => format!("episodes {season} ({})", list.len()),
+                Update::Still(_, id, _) => format!("still {id}"),
+                Update::Failed(_, error) => format!("failed {error}"),
+            };
+            format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
+        });
         match update {
             Update::Details(page, mut details) if page == self.page => {
                 let first = self.details.is_none();
@@ -345,9 +387,13 @@ impl Detail {
                     if self.episodes.contains_key(&season) {
                         // Asked for as the page opened, and already in.
                         self.show_episodes(true);
-                    } else if self.early_season.as_ref() != Some(&season) {
+                    } else {
+                        self.show_cached_season(&season);
+                    }
+                    if self.early_season.as_ref() != Some(&season) {
                         self.load_season(season, Duration::ZERO);
                     }
+                    self.read_next_seasons();
                 }
                 self.button = self.button.min(self.buttons().len().saturating_sub(1));
                 self.tabs_scroll.set(self.tabs_offset());
@@ -360,6 +406,10 @@ impl Detail {
                     details.logo = logo;
                     details.backdrop = backdrop;
                 }
+            }
+            Update::Season(page, season) if page == self.page && self.details.is_none() => {
+                self.loaded.borrow_mut().insert(season.clone());
+                self.early_season = Some(season);
             }
             Update::Episodes(page, season, mut list) if page == self.page => {
                 // Keep pictures already fetched for these episodes.
@@ -407,12 +457,7 @@ impl Detail {
     /// Where focus starts in a season's episodes: the one Play would start,
     /// else the first not yet watched, else the first.
     fn start_episode(&self) -> usize {
-        let list = self.current_episodes();
-        let next = self.details.as_ref().and_then(|details| details.up_next.as_ref()).map(|next| next.media.id.as_str());
-        list.iter()
-            .position(|episode| Some(episode.media.id.as_str()) == next)
-            .or_else(|| list.iter().position(|episode| !episode.played))
-            .unwrap_or(0)
+        start_at(self.current_episodes(), self.details.as_ref())
     }
 
     /// What Play and Resume start, with how much of it is left when known.
@@ -558,11 +603,16 @@ impl Detail {
             let (old_scroll, old_episode) = (self.tiles_scroll.value_at(now), self.episode);
             self.placed = false;
             self.episode = 0;
-            if self.current_episodes().is_empty() {
-                if let Some(season) = self.season_id() {
+            if let Some(season) = self.season_id() {
+                self.show_cached_season(&season);
+                // Read again (and its pictures fetched) unless it was read
+                // on this page already.
+                if self.current_episodes().is_empty() || !self.loaded.borrow().contains(&season) {
                     self.load_season(season, Duration::ZERO);
                 }
-            } else {
+            }
+            self.read_next_seasons();
+            if !self.current_episodes().is_empty() {
                 self.episode = self.start_episode();
                 self.placed = true;
             }
@@ -1096,6 +1146,78 @@ impl Detail {
 
 /// Small line drawings, written once into the cache as SVG (the font has
 /// no tick or play sign, and GPUI draws SVG files like pictures).
+/// Where focus starts in a season's episodes: the one Play would start,
+/// else the first not yet watched, else the first.
+fn start_at(list: &[Episode], details: Option<&Details>) -> usize {
+    let next = details.and_then(|details| details.up_next.as_ref()).map(|next| next.media.id.as_str());
+    list.iter()
+        .position(|episode| Some(episode.media.id.as_str()) == next)
+        .or_else(|| list.iter().position(|episode| !episode.played))
+        .unwrap_or(0)
+}
+
+/// The show a tile belongs to, or the show itself.
+fn series_of(media: &Media) -> Option<String> {
+    match media.kind.as_str() {
+        "Series" => Some(media.id.clone()),
+        _ => media.series_id.clone(),
+    }
+}
+
+/// Reads a season's episodes for page `page`, then their pictures, a few
+/// at a time in order along the row: each picture is a round trip to the
+/// server.
+fn fetch_season(page: u64, session: Session, series: String, season: String, delay: Duration, send: Arc<dyn Fn(Update) + Send + Sync>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let episodes = match jellyfin::episodes(&session, &series, &season) {
+            Ok(episodes) => episodes,
+            Err(error) => return send(Update::Failed(page, error)),
+        };
+        let ids: Vec<String> = episodes.iter().map(|episode| episode.media.id.clone()).collect();
+        send(Update::Episodes(page, season, episodes));
+        let queue = std::sync::Mutex::new(ids.into_iter());
+        std::thread::scope(|scope| {
+            for _ in 0..STILL_FETCHERS {
+                scope.spawn(|| {
+                    while let Some(id) = queue.lock().ok().and_then(|mut queue| queue.next()) {
+                        if let Some(path) = jellyfin::still(&session, &id) {
+                            send(Update::Still(page, id, path));
+                        }
+                    }
+                });
+            }
+        });
+    });
+}
+
+/// Reads ahead the page `media` would open, a show's chosen season and the
+/// first of its episode pictures, so that opening it shows it whole at
+/// once (see `jellyfin::cached_details`). Once per tile until something is
+/// watched; the page still reads everything again when it opens.
+pub fn read_ahead(session: &Session, media: &Media) {
+    static READING: OnceLock<std::sync::Mutex<HashSet<String>>> = OnceLock::new();
+    let reading = || READING.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if jellyfin::cached_details(session, media).is_some() || !reading().insert(media.id.clone()) {
+        return;
+    }
+    let (session, media) = (session.clone(), media.clone());
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        if let Ok(details) = jellyfin::details(&session, &media, |_| {}, |_| {})
+            && let (Some(series), Some(season)) = (series_of(&media), details.season_id.as_ref())
+            && let Ok(episodes) = jellyfin::episodes(&session, &series, season)
+        {
+            let start = start_at(&episodes, Some(&details));
+            for episode in episodes.iter().skip(start.saturating_sub(1)).take(STILLS_AHEAD).filter(|episode| episode.still.is_none()) {
+                jellyfin::still(&session, &episode.media.id);
+            }
+        }
+        crate::timing::note(|| format!("read ahead {} in {:.0} ms", media.title, crate::timing::ms(started)));
+        reading().remove(&media.id);
+    });
+}
+
 fn icon(name: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {

@@ -777,6 +777,7 @@ impl Home {
                 self.connect_link = Some(link);
             }
             Event::SignedIn(session) => {
+                crate::timing::note(|| "signed in".into());
                 self.connect_link = None;
                 let fresh = self.connect_code.take().is_some();
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
@@ -789,12 +790,14 @@ impl Home {
             }
             // A read that started earlier but finished later is stale.
             Event::Shelves(asked, media) => {
+                crate::timing::note(|| "media shelves in".into());
                 if asked > self.shelves_asked {
                     self.shelves_asked = asked;
                     self.set_media_shelves(media, false);
                 }
             }
             Event::Library(media) => {
+                crate::timing::note(|| "libraries in".into());
                 self.set_media_shelves(media, true);
                 self.on_libraries(cx);
             }
@@ -1667,6 +1670,7 @@ impl Home {
     }
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        crate::timing::note(|| format!("nav {nav:?}"));
         // The made-up playback for screenshots takes the keys, and so does a
         // video starting from here (the keyboard reaches this window while
         // the home screen is still in front).
@@ -1786,6 +1790,7 @@ impl Home {
             self.previous = Some(before);
             self.moved_at = Instant::now();
             self.want_hero();
+            self.read_ahead_later(cx);
         } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down) {
             sound::play(Sound::Bump);
         }
@@ -1854,6 +1859,7 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::timing::frame();
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
         let k = f32::from(view.width) / 1920.0;
