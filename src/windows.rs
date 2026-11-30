@@ -88,7 +88,21 @@ pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 /// straight through the compositor's window list (toplevel.rs), or with
 /// `wlrctl` where the compositor will not answer that way.
 pub fn bring_forward(target: Match) {
-    std::thread::spawn(move || act_now(&target, Action::Focus, || true));
+    request(target, Action::Focus);
+}
+
+/// Asks for `action` on `target`'s window on the window request thread:
+/// one request at a time, in the order they were made, so a later one (the
+/// home button) is never overtaken by an earlier one still waiting on the
+/// compositor (a video coming forward).
+fn request(target: Match, action: Action) {
+    static REQUESTS: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<(Match, Action)>>> = std::sync::OnceLock::new();
+    let requests = REQUESTS.get_or_init(|| {
+        std::sync::Mutex::new(crate::tools::serial("windows-ask", false, |(target, action): (Match, Action)| {
+            act_now(&target, action, || true)
+        }))
+    });
+    let _ = requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send((target, action));
 }
 
 /// Closes the app `target` finds: a Steam game by ending its processes
@@ -102,9 +116,7 @@ pub fn stop(target: Match) {
                 let _ = Command::new("sh").arg("-c").arg(command).status();
             });
         }
-        None => {
-            std::thread::spawn(move || act_now(&target, Action::Close, || true));
-        }
+        None => request(target, Action::Close),
     }
 }
 
