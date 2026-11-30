@@ -130,7 +130,7 @@ fn save(breakdown: &Breakdown) {
         let _ = fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string(breakdown) {
-        let _ = fs::write(path, text);
+        let _ = crate::library::write_atomic(&path, |temp| fs::write(temp, text));
     }
 }
 

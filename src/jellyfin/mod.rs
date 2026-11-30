@@ -188,22 +188,20 @@ impl Session {
         serde_json::from_str(&std::fs::read_to_string(session_file()?).ok()?).ok()
     }
 
+    /// Saves the sign-in whole or not at all: a file cut short (a full disk,
+    /// the power going) would sign the next start out.
     fn save(&self) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let path = session_file().ok_or("no home folder")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         }
+        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
         // The token is a password: readable by this user only.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|error| error.to_string())?;
-        file.write_all(serde_json::to_string(self).map_err(|error| error.to_string())?.as_bytes())
-            .map_err(|error| error.to_string())
+        crate::library::write_atomic(&path, |temp| {
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(temp)?.write_all(text.as_bytes())
+        })
+        .map_err(|error| error.to_string())
     }
 
     /// Whether the server still accepts this sign-in, or could not be
@@ -279,7 +277,10 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
                 token: reply["AccessToken"].as_str().ok_or("no token in reply")?.to_string(),
                 user_id: reply["User"]["Id"].as_str().ok_or("no user in reply")?.to_string(),
             };
-            session.save()?;
+            // Signed in all the same: only the next start would ask again.
+            if let Err(error) = session.save() {
+                eprintln!("molcajete: could not keep the Jellyfin sign-in: {error}");
+            }
             return Ok(session);
         }
     }
