@@ -11,6 +11,9 @@ pub const CHOICES: [u32; 7] = [0, 15, 30, 45, 60, 90, 120];
 pub const WARN: Duration = Duration::from_secs(60);
 /// What a button press in that last minute adds.
 pub const SNOOZE: Duration = Duration::from_secs(15 * 60);
+/// More time than this passing with the clock that counts sleep than with
+/// the one that does not means the machine was asleep in between.
+const SLEPT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -27,6 +30,8 @@ pub struct SleepTimer {
     /// Which of `CHOICES` was picked last.
     choice: usize,
     warned: bool,
+    /// When it last looked for a sleep (see `woke`), on both clocks.
+    looked: Option<(Instant, Duration)>,
 }
 
 impl SleepTimer {
@@ -34,6 +39,8 @@ impl SleepTimer {
     pub fn choose(&mut self, choice: usize, now: Instant) {
         self.choice = choice.min(CHOICES.len() - 1);
         self.warned = false;
+        // A sleep before this does not count against it.
+        self.looked = None;
         self.ends = match CHOICES[self.choice] {
             0 => None,
             minutes => Some(now + Duration::from_secs(u64::from(minutes) * 60)),
@@ -44,6 +51,7 @@ impl SleepTimer {
     pub fn set_left(&mut self, left: Duration, now: Instant) {
         self.choice = CHOICES.iter().position(|&m| u64::from(m) * 60 >= left.as_secs()).unwrap_or(CHOICES.len() - 1).max(1);
         self.warned = false;
+        self.looked = None;
         self.ends = Some(now + left);
     }
 
@@ -71,6 +79,20 @@ impl SleepTimer {
         true
     }
 
+    /// Called before each `tick` with the time since the machine started,
+    /// sleep included (`since_boot`). `Instant` stops while the machine
+    /// sleeps, so after "Sleep now" or the Power page put it to sleep, the
+    /// time the timer had left would carry on after waking and send it
+    /// back to sleep later. A machine that slept has its timer off.
+    pub fn woke(&mut self, now: Instant, since_boot: Duration) {
+        if let Some((then, boot_then)) = self.looked.replace((now, since_boot))
+            && since_boot.saturating_sub(boot_then) > now.saturating_duration_since(then) + SLEPT
+        {
+            self.ends = None;
+            self.warned = false;
+        }
+    }
+
     /// Called a few times a second.
     pub fn tick(&mut self, now: Instant) -> Step {
         let Some(left) = self.left(now) else { return Step::Nothing };
@@ -85,6 +107,13 @@ impl SleepTimer {
         }
         Step::Nothing
     }
+}
+
+/// The time since the machine started, sleep included (CLOCK_BOOTTIME).
+pub fn since_boot() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 /// "24 min", "1 h 30 min", or "0:42" in the last minute.
@@ -170,6 +199,36 @@ mod tests {
         timer.choose(2, start + secs(850));
         assert!(!timer.warning());
         assert_eq!(timer.left(start + secs(850)), Some(secs(1800)));
+    }
+
+    #[test]
+    fn sleeping_another_way_turns_it_off() {
+        let start = Instant::now();
+        let boot = secs(1000);
+        let mut timer = SleepTimer::default();
+        timer.choose(4, start); // an hour
+        timer.woke(start, boot);
+        // Half a second later on both clocks: still on.
+        timer.woke(start + Duration::from_millis(500), boot + Duration::from_millis(500));
+        assert_eq!(timer.left(start + secs(1)), Some(secs(3599)));
+        // Ten minutes in, Sleep now: the machine sleeps the night. The
+        // clock that counts sleep moved on eight hours more.
+        let woke = start + secs(600);
+        timer.woke(woke, boot + secs(600 + 8 * 3600));
+        assert_eq!(timer.left(woke), None);
+        assert_eq!(timer.tick(woke + secs(3000)), Step::Nothing);
+        assert_eq!(timer.choice(), 0);
+        // Set again after waking, it runs as usual.
+        timer.choose(1, woke);
+        timer.woke(woke + secs(1), boot + secs(600 + 8 * 3600 + 1));
+        assert_eq!(timer.left(woke + secs(1)), Some(secs(899)));
+        // Set after waking but before the first look since: it stays on.
+        let mut timer = SleepTimer::default();
+        timer.woke(start, boot);
+        timer.choose(1, start + secs(600));
+        timer.woke(start + secs(600), boot + secs(600 + 8 * 3600));
+        assert_eq!(timer.left(start + secs(600)), Some(secs(900)));
+        assert!(since_boot() > Duration::ZERO);
     }
 
     #[test]

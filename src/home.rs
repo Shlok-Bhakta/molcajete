@@ -870,6 +870,7 @@ impl Home {
             self.sleep_after_stop = None;
             quick::suspend();
         }
+        self.sleep.woke(Instant::now(), sleep::since_boot());
         match self.sleep.tick(Instant::now()) {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {
