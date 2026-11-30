@@ -83,8 +83,8 @@ impl Ev {
         })
     }
 
-    /// One line of the made-up pad's script: `press South`, `release South`
-    /// or `axis LeftStickX 0.7` (gilrs' names; up is positive).
+    /// One line of the made-up pad's script: `press South`, `release South`,
+    /// `axis LeftStickX 0.7` (gilrs' names; up is positive) or `disconnect`.
     fn parse(line: &str) -> Option<Ev> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let button = |name: &str| {
@@ -106,6 +106,7 @@ impl Ev {
             })
         };
         match words.as_slice() {
+            ["disconnect"] => Some(Ev::Disconnected),
             ["press", name] => button(name).map(Ev::Pressed),
             ["release", name] => button(name).map(Ev::Released),
             ["axis", name, value] => {
@@ -378,6 +379,16 @@ fn furthest(sticks: impl Iterator<Item = (f32, f32)>) -> (f32, f32) {
     sticks.fold((0., 0.), |best, (x, y)| if x * x + y * y > best.0 * best.0 + best.1 * best.1 { (x, y) } else { best })
 }
 
+/// Whether pad `gone`, just disconnected, was holding the browser's mouse
+/// button down; if so, nobody is now.
+fn let_go_for<Id: PartialEq>(pressed_by: &mut Option<Id>, gone: Id) -> bool {
+    let held = *pressed_by == Some(gone);
+    if held {
+        *pressed_by = None;
+    }
+    held
+}
+
 /// What a button does to the browser while the pointer is in use. A is the
 /// left mouse button, held as long as A is (so dragging works); the rest are
 /// presses. Y with Select held is the keyboard, not the bars.
@@ -422,6 +433,8 @@ fn read_pads(
     let mut last_hold = Instant::now() - HOLD_EVERY;
     let mut pointer = Pointer::new();
     let mut pointing = false;
+    // The pad whose A last pressed the browser's mouse button.
+    let mut pressed_by: Option<PadId> = None;
     let mut logged_at = Instant::now();
 
     loop {
@@ -435,6 +448,7 @@ fn read_pads(
                 let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: false });
             } else {
                 pointer.stop();
+                pressed_by = None;
             }
             if debug {
                 eprintln!("molcajete: pointer {}", if want { "on" } else { "off" });
@@ -511,8 +525,15 @@ fn read_pads(
                 let button = match event {
                     Ev::Pressed(button) => Some((button, true)),
                     Ev::Released(button) => Some((button, false)),
+                    // A pad that goes away with A down never sends its
+                    // release: let go for it, or the browser goes on
+                    // dragging whatever another pad points at.
+                    Ev::Disconnected if let_go_for(&mut pressed_by, id) => Some((Button::South, false)),
                     _ => None,
                 };
+                if let Ev::Pressed(Button::South) | Ev::Released(Button::South) = event {
+                    pressed_by = matches!(event, Ev::Pressed(_)).then_some(id);
+                }
                 match button.and_then(|(button, down)| browse_button(button, down, pad.select)) {
                     Some(Ok(down)) => {
                         pointer.button(down);
@@ -651,6 +672,23 @@ mod tests {
         assert!(held.repeat(late).is_some());
         assert!(held.repeat(late).is_none());
         assert_eq!(held.wait(late), REPEAT);
+    }
+
+    #[test]
+    fn only_the_pad_holding_the_mouse_button_lets_go_of_it() {
+        // Pad 2 drags; pad 1, which held A before, goes away: still dragging.
+        let mut pressed_by = Some(2);
+        assert!(!let_go_for(&mut pressed_by, 1));
+        assert_eq!(pressed_by, Some(2));
+        // Pad 2 goes away: let go, and only once.
+        assert!(let_go_for(&mut pressed_by, 2));
+        assert_eq!(pressed_by, None);
+        assert!(!let_go_for(&mut pressed_by, 2));
+    }
+
+    #[test]
+    fn the_preview_pad_can_go_away() {
+        assert_eq!(Ev::parse("disconnect"), Some(Ev::Disconnected));
     }
 
     #[test]
