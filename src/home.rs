@@ -203,6 +203,9 @@ pub struct Home {
     /// with the page a phone opens to approve it.
     connect_code: Option<String>,
     connect_link: Option<String>,
+    /// Wakes the sign-in at start, which asks a server that is not answering
+    /// again more and more slowly: a press on a Jellyfin tile asks at once.
+    jellyfin_poke: Option<std::sync::mpsc::SyncSender<()>>,
     connect_shown: Option<ConnectShown>,
     events: UnboundedSender<Event>,
     /// When focus last moved and where it was before, for the title's rise
@@ -435,6 +438,7 @@ impl Home {
             jellyfin: None,
             connect_code: None,
             connect_link: None,
+            jellyfin_poke: None,
             connect_shown: None,
             events,
             moved_at: Instant::now(),

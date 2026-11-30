@@ -12,6 +12,9 @@ impl Home {
             // boot, or paged out to disk) is asked again, more slowly each
             // time, rather than taken for a sign-in that expired.
             Some(session) => {
+                // One poke waiting is enough: presses while it asks add none.
+                let (poke, poked) = std::sync::mpsc::sync_channel::<()>(1);
+                self.jellyfin_poke = Some(poke);
                 std::thread::spawn(move || {
                     // The shelves as they were last time, at once: after an
                     // update the server may take seconds to answer. They
@@ -34,8 +37,11 @@ impl Home {
                                 {
                                     return;
                                 }
-                                std::thread::sleep(wait);
-                                wait = (wait * 2).min(Duration::from_secs(30));
+                                // Or sooner, when someone presses a Jellyfin tile;
+                                // that does not slow the asking down.
+                                if poked.recv_timeout(wait).is_err() {
+                                    wait = (wait * 2).min(Duration::from_secs(30));
+                                }
                                 continue;
                             }
                         };
@@ -46,6 +52,15 @@ impl Home {
             }
             None => library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin()),
         }
+    }
+
+    /// A Jellyfin tile (one remembered from last time) pressed before the
+    /// server has answered: says so, and asks it again at once.
+    pub(super) fn jellyfin_not_yet(&mut self) {
+        if let Some(poke) = &self.jellyfin_poke {
+            let _ = poke.try_send(());
+        }
+        self.notify("Jellyfin isn't answering yet", "Trying again now", YELLOW);
     }
 
     pub(super) fn connect_jellyfin(&mut self) {
