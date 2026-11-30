@@ -1499,6 +1499,11 @@ impl Home {
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        self.show_notice(title, detail, color);
+    }
+
+    /// A notice without its sound, for news the press already made one for.
+    fn show_notice(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
         // A notice that is still on screen changes in place instead of
         // sliding in again; one on its way out comes back from where it is.
         let now = Instant::now();
@@ -1840,6 +1845,7 @@ impl Home {
                 // Only an app with a window to wait for (not, say, Steam's
                 // downloads page) is shown as opening.
                 if let Some(find) = &item.window {
+                    self.opening.retain(|(_, _, at)| at.elapsed() < OPENING_WAIT);
                     self.opening.push((find.clone(), item.command.clone(), Instant::now()));
                 }
                 self.hand_over(item.window.as_ref());
@@ -1859,6 +1865,14 @@ impl Home {
                 .iter()
                 .any(|(opening, command, at)| opening == find && *command == item.command && at.elapsed() < OPENING_WAIT)
         })
+    }
+
+    /// Gives up on `item`'s app opening (it may never open), so A can start
+    /// it again. Whether it was opening.
+    pub(super) fn give_up_opening(&mut self, item: &Item) -> bool {
+        let opening = self.opening_now(item);
+        self.opening.retain(|(find, command, _)| Some(find) != item.window.as_ref() || *command != item.command);
+        opening
     }
 
     /// Forgets the apps whose window has appeared, or that took too long.
@@ -1991,8 +2005,7 @@ impl Home {
                 // X on a tile still opening gives up on it (it may never
                 // open), so A can try again.
                 let focused = self.focused().clone();
-                if self.opening_now(&focused) {
-                    self.opening.retain(|(find, command, _)| Some(find) != focused.window.as_ref() || *command != focused.command);
+                if self.give_up_opening(&focused) {
                     sound::play(Sound::Back);
                 }
                 if let Some(find) = &self.focused().window
