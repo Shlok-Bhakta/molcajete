@@ -72,11 +72,16 @@ pub fn parse_volume(text: &str) -> Option<(f32, bool)> {
 }
 
 /// A name for the TV: "GA106 High Definition Audio Controller Digital Stereo
-/// (HDMI)" says little; "TV speakers (HDMI)" says what it is.
+/// (HDMI)" says little; "TV (HDMI)" says what it is. A card with more than
+/// one keeps the connector it names, "TV (HDMI 2)", so they are told apart.
 pub fn friendly(name: &str) -> String {
     let lower = name.to_lowercase();
     if lower.contains("hdmi") || lower.contains("displayport") {
-        "TV (HDMI)".into()
+        let connector = name
+            .rsplit_once('(')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .filter(|inside| inside.to_lowercase().contains("hdmi") || inside.to_lowercase().contains("displayport"));
+        format!("TV ({})", connector.unwrap_or("HDMI"))
     } else if lower.contains("sunshine") {
         "Streaming (Sunshine)".into()
     } else if lower.contains("headphone") {
@@ -91,7 +96,7 @@ pub fn friendly(name: &str) -> String {
 /// The drawing for an output, by its friendly name.
 pub fn icon(friendly: &str) -> Icon {
     match friendly {
-        "TV (HDMI)" => Icon::Tv,
+        tv if tv.starts_with("TV (") => Icon::Tv,
         "Streaming (Sunshine)" => Icon::Globe,
         "Headphones" => Icon::Headphones,
         _ => Icon::Speaker,
@@ -180,6 +185,11 @@ Settings\n \
     #[test]
     fn names_for_the_tv() {
         assert_eq!(friendly("GA106 High Definition Audio Controller Digital Stereo (HDMI)"), "TV (HDMI)");
+        // A card with several says which.
+        assert_eq!(friendly("GA106 High Definition Audio Controller Digital Stereo (HDMI 2)"), "TV (HDMI 2)");
+        assert_eq!(friendly("Navi 31 HDMI/DP Audio Digital Stereo (DisplayPort 3)"), "TV (DisplayPort 3)");
+        assert_eq!(friendly("HDMI Output"), "TV (HDMI)");
+        assert_eq!(icon(&friendly("Something (HDMI 3)")), Icon::Tv);
         assert_eq!(friendly("Built-in Audio Analog Stereo"), "Laptop speakers");
         assert_eq!(friendly("WH-1000XM4"), "WH-1000XM4");
     }
