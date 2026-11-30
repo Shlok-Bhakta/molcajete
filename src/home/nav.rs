@@ -97,11 +97,10 @@ impl Home {
                     }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     (Some(_), _, None) => self.jellyfin_not_yet(),
-                    _ if item.opens_search => {
-                        if let Some(scope) = self.scope_of(self.shelf) {
-                            self.open_search(scope, true, cx);
-                        }
-                    }
+                    _ if item.opens_search => match self.scope_of(self.shelf) {
+                        Some(scope) => self.open_search(scope, true, cx),
+                        None => self.search_not_yet(),
+                    },
                     _ if item.opens_apps => self.open_search(search::Scope::Apps, false, cx),
                     _ if item.opens_settings => self.open_settings(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
@@ -153,7 +152,7 @@ impl Home {
                     sound::play(Sound::Select);
                     self.open_search(scope, true, cx);
                 }
-                None => {}
+                None => self.search_not_yet(),
             },
             Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
         }

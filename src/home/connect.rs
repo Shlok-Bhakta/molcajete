@@ -63,6 +63,16 @@ impl Home {
         self.notify("Jellyfin isn't answering yet", "Trying again now", YELLOW);
     }
 
+    /// A Jellyfin search asked for (Start, or a Search Shows tile, on a
+    /// remembered shelf) before the server has answered: says so, as a
+    /// tile does.
+    pub(super) fn search_not_yet(&mut self) {
+        let jellyfin_shelf = self.shelves.get(self.shelf).is_some_and(|shelf| matches!(shelf.kind, library::Kind::Lists | library::Kind::Library));
+        if jellyfin_shelf && self.jellyfin.is_none() && self.jellyfin_poke.is_some() {
+            self.jellyfin_not_yet();
+        }
+    }
+
     pub(super) fn connect_jellyfin(&mut self) {
         let events = self.events.clone();
         std::thread::spawn(move || {
