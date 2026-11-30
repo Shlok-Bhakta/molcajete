@@ -283,7 +283,7 @@ impl nav::Place for Row {
 
     fn height(&self) -> f32 {
         match &self.kind {
-            Kind::Pads(_) => 200.,
+            Kind::Pads(_) => 210.,
             Kind::Graphs => 742.,
             // A heading with no words is only a line between groups.
             Kind::Heading if self.label.is_empty() => 36.,
