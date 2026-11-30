@@ -183,7 +183,11 @@ up for a few seconds: A skips it, B dismisses it. When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
 a card shows the next episode and starts it after 10 seconds, or at the end of
 the file; A starts it now, B dismisses it. The next episode opens in the same
-player window, so the home screen never shows in between.
+player window, so the home screen never shows in between. Once signed in, one
+mpv waits in the background with no window and no sound (about 35 MB of
+memory, no graphics memory), so a video starts without first starting a
+player; another takes its place after each video, and it closes with the
+home screen.
 
 Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or
@@ -193,9 +197,10 @@ from the buttons closes the page.
 A page is read ahead once focus has rested on its tile for a moment, and
 kept until something is watched, so it usually opens whole at once.
 
-`MOLCAJETE_TIMING=1` prints how long Jellyfin requests, start-up and the
-details page take; `MOLCAJETE_TIMING=frames` also prints every frame the home
-screen builds.
+`MOLCAJETE_TIMING=1` prints how long Jellyfin requests, start-up, starting a
+video (the press, mpv started or the spare used, playing, mpv in front) and
+the details page take; `MOLCAJETE_TIMING=frames` also prints every frame the
+home screen builds.
 
 ## Run it
 
