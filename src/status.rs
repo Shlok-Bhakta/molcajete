@@ -182,12 +182,7 @@ fn preview_pads() -> Option<Vec<PadBattery>> {
 
 pub fn read() -> Status {
     let run = |args: &[&str]| {
-        std::process::Command::new("nmcli")
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()
+        crate::tools::output_within(std::process::Command::new("nmcli").args(args).env("LC_ALL", "C"), std::time::Duration::from_secs(10))
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
             .unwrap_or_default()

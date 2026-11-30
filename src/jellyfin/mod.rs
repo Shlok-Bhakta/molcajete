@@ -158,10 +158,7 @@ fn post_within(path: &str, token: Option<&str>, body: Value, limit: Duration) ->
 /// name when it has one (works from anywhere on the tailnet), else the
 /// configured address.
 pub fn phone_address() -> String {
-    let tailscale = Command::new("tailscale")
-        .args(["status", "--json"])
-        .output()
-        .ok()
+    let tailscale = crate::tools::output_within(Command::new("tailscale").args(["status", "--json"]), Duration::from_secs(5))
         .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
         .and_then(|status| status["Self"]["DNSName"].as_str().map(|name| name.trim_end_matches('.').to_string()))
         .filter(|name| !name.is_empty());
