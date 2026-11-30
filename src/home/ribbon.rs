@@ -221,6 +221,14 @@ impl Ribbon {
         self.row.grow.retain(|(index, grow)| *index == focused || grow.moving_at(now) || grow.value_at(now) > 0.);
     }
 
+    /// Brings the row in step with the focus at once, with nothing left to
+    /// slide or grow: for changes made while the home screen is not seen.
+    pub(super) fn settle(&mut self, shelf: usize, focused: usize, count: usize) {
+        // Followed as of long enough ago that whatever it starts is over.
+        let now = Instant::now();
+        self.follow(shelf, focused, count, now.checked_sub(Duration::from_secs(10)).unwrap_or(now));
+    }
+
     pub(super) fn moving(&self, now: Instant) -> bool {
         self.row.scroll.moving_at(now)
             || self.row.grow.iter().any(|(_, grow)| grow.moving_at(now))

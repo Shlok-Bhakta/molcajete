@@ -143,6 +143,9 @@ pub struct Home {
     /// Whether the home screen's window has the focus, as the compositor
     /// says the moment it changes (`screen` is only looked at every so often).
     home_active: bool,
+    /// When the home screen last came back to the front, until the first
+    /// frame after it is drawn (logged with `MOLCAJETE_DEBUG`).
+    back_at: Option<Instant>,
     /// Set while the keyboard is open; the controllers are grabbed for it.
     keyboard_open: Arc<AtomicBool>,
     /// Set while the home screen keeps the controllers to itself (input.rs).
@@ -256,7 +259,16 @@ impl Home {
     pub fn new(shelves: Vec<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe_window_activation(window, |this, window, _| this.home_active = window.is_window_active()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.home_active = window.is_window_active();
+            // Coming back to the front: draw a fresh frame straight away
+            // rather than show the one left from when it went behind.
+            if this.home_active {
+                this.back_at.get_or_insert_with(Instant::now);
+                cx.notify();
+            }
+        })
+        .detach();
 
         // The compositor focuses every new window. When the home screen
         // starts (after an update, say) while a game or Big Picture is in
@@ -279,8 +291,13 @@ impl Home {
                 if this.update(cx, |this, cx| {
                     // Coming back from a game or a video counts as input, so
                     // the screen is not found dimmed (idle.rs).
+                    // Seen only with the home screen's own window in front,
+                    // not in a moment with no window in front at all.
+                    let shown = |snapshot: &Snapshot| snapshot.active.as_ref().is_some_and(|window| window.app_id == windows::HOME_APP_ID);
+                    let was_shown = shown(&this.screen);
                     if !this.screen.home_in_front() && snapshot.home_in_front() {
                         this.last_input = Instant::now();
+                        this.back_at.get_or_insert_with(Instant::now);
                     }
                     let player_was_in_front = this.screen.player_in_front();
                     this.screen = snapshot;
@@ -308,7 +325,9 @@ impl Home {
                     this.keep_home();
                     this.sync_pads();
                     this.sync_browser(cx);
-                    this.place_running_games();
+                    // Not seen while away, nor on the update that brings the
+                    // home screen back: those changes go straight in place.
+                    this.place_running_games(!was_shown || !shown(&this.screen));
                     cx.notify();
                 })
                 .is_err()
@@ -499,6 +518,7 @@ impl Home {
             restart_pending: false,
             keyboard: None,
             home_active: window.is_window_active(),
+            back_at: None,
             keyboard_open,
             own_pads,
             browser,
@@ -1735,7 +1755,7 @@ impl Home {
 
     /// Running Steam games get tiles at the front of the first shelf, so they
     /// can be returned to or closed even though games live in Big Picture.
-    fn place_running_games(&mut self) {
+    fn place_running_games(&mut self, unseen: bool) {
         let name = |id: &str| {
             let mut games = self.shelves.iter().flat_map(|shelf| &shelf.items).filter_map(|item| item.game.as_ref());
             games.find(|game| game.id == id).map(|game| game.name.clone())
@@ -1750,13 +1770,18 @@ impl Home {
             game.is_running_game = true;
             shelf.items.insert(index, game);
         }
-        // The other tiles slide over for them rather than jumping.
+        // The other tiles slide over for them rather than jumping. Behind a
+        // game nobody sees them slide, and the slide would only start on the
+        // first frame back: there they are put straight in place.
         self.ribbon.shift(0, before, after as isize - before as isize, Instant::now());
         // Keep the focus on the same tile when tiles appear or disappear.
         self.item[0] = focused_title
             .and_then(|title| shelf.items.iter().position(|item| item.title == title))
             .unwrap_or(0)
             .min(shelf.items.len().saturating_sub(1));
+        if unseen && after != before {
+            self.ribbon.settle(self.shelf, self.item[self.shelf], self.shelves[self.shelf].items.len());
+        }
     }
 
     /// Starts a game or an app, or brings it back to the front when it is
@@ -2012,6 +2037,11 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::timing::frame();
+        if let Some(back) = self.back_at.take()
+            && std::env::var_os("MOLCAJETE_DEBUG").is_some()
+        {
+            eprintln!("molcajete: back in front, first frame after {:.0} ms", back.elapsed().as_secs_f64() * 1000.);
+        }
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
         let k = f32::from(view.width) / 1920.0;

@@ -1,9 +1,15 @@
-//! Taking a window out of full screen, which `wlrctl` cannot do: straight
-//! through the wlr foreign-toplevel protocol, on a Wayland connection of its
-//! own. Like `wlrctl`, it only reaches the compositor this copy runs in.
+//! The compositor's windows, straight through the wlr foreign-toplevel
+//! protocol on a Wayland connection of its own: following the list as it
+//! changes (`follow`), and taking a window out of full screen, which `wlrctl`
+//! cannot do. Like `wlrctl`, it only reaches the compositor this copy runs in.
+
+use std::{
+    os::fd::AsRawFd,
+    time::{Duration, Instant},
+};
 
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, event_created_child,
+    Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::wl_registry,
 };
@@ -92,4 +98,149 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     manager.stop();
     queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// One window as the compositor describes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Toplevel {
+    pub app_id: String,
+    pub title: String,
+    pub active: bool,
+    pub minimized: bool,
+    pub fullscreen: bool,
+}
+
+/// The windows being followed, oldest first, and whether the list changed
+/// since it was last handed on. Each window's changes are gathered in
+/// `pending` and only shown once the compositor says the batch is done.
+#[derive(Default)]
+struct Following {
+    windows: Vec<Followed>,
+    changed: bool,
+    finished: bool,
+}
+
+struct Followed {
+    id: ObjectId,
+    /// As of the last finished batch; `None` before the first.
+    shown: Option<Toplevel>,
+    pending: Toplevel,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Following {
+    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Following {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => {
+                state.windows.push(Followed { id: toplevel.id(), shown: None, pending: Toplevel::default() })
+            }
+            zwlr_foreign_toplevel_manager_v1::Event::Finished => state.finished = true,
+            _ => {}
+        }
+    }
+
+    event_created_child!(Following, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Following {
+    fn event(
+        state: &mut Self,
+        handle: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwlr_foreign_toplevel_handle_v1::{Event, State};
+        let id = handle.id();
+        if let Event::Closed = event {
+            state.windows.retain(|followed| followed.id != id);
+            state.changed = true;
+            handle.destroy();
+            return;
+        }
+        let Some(followed) = state.windows.iter_mut().find(|followed| followed.id == id) else { return };
+        let window = &mut followed.pending;
+        match event {
+            Event::AppId { app_id } => window.app_id = app_id,
+            Event::Title { title } => window.title = title,
+            Event::State { state: states } => {
+                let has = |wanted: State| {
+                    states.as_chunks::<4>().0.iter().any(|bytes| u32::from_ne_bytes(*bytes) == wanted as u32)
+                };
+                window.active = has(State::Activated);
+                window.minimized = has(State::Minimized);
+                window.fullscreen = has(State::Fullscreen);
+            }
+            // A window's changes come in a batch that ends here.
+            Event::Done => {
+                followed.shown = Some(followed.pending.clone());
+                state.changed = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Follows the compositor's windows: `each` hears the list (oldest first)
+/// as soon as it changes, with `false`, and every `tick` anyway, with
+/// `true`. Returns when `each` returns false, or with an error when the
+/// compositor does not offer the protocol or the connection fails.
+pub fn follow(tick: Duration, mut each: impl FnMut(&[Toplevel], bool) -> bool) -> Result<(), String> {
+    let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<Following>(&connection).map_err(|error| error.to_string())?;
+    let handle = queue.handle();
+    let _manager: ZwlrForeignToplevelManagerV1 =
+        globals.bind(&handle, 1..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
+    let mut state = Following::default();
+    // Once for the windows, once more for their names and states.
+    for _ in 0..2 {
+        queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
+    }
+    let list = |state: &Following| state.windows.iter().filter_map(|followed| followed.shown.clone()).collect::<Vec<_>>();
+    if !each(&list(&state), false) {
+        return Ok(());
+    }
+    state.changed = false;
+    let mut next_tick = Instant::now() + tick;
+    loop {
+        queue.dispatch_pending(&mut state).map_err(|error| error.to_string())?;
+        if state.finished {
+            return Err("the compositor stopped listing windows".into());
+        }
+        if std::mem::take(&mut state.changed) && !each(&list(&state), false) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= next_tick {
+            next_tick = now + tick;
+            if !each(&list(&state), true) {
+                return Ok(());
+            }
+        }
+        queue.flush().map_err(|error| error.to_string())?;
+        let Some(guard) = queue.prepare_read() else { continue };
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        let mut poll = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let ready = unsafe { libc::poll(&mut poll, 1, wait.as_millis().min(i32::MAX as u128) as i32) };
+        if ready > 0 {
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_client::backend::WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
 }
