@@ -1,25 +1,31 @@
-//! The pictures the home screen has decoded, kept within a budget.
+//! The pictures a window has decoded, kept within a budget.
 //!
 //! GPUI keeps every picture it has ever drawn, decoded in memory and on the
 //! graphics card, for as long as the program runs. Every background picture
 //! a tile shows is 8 MB decoded at 1920x1080, so an evening of browsing (or
 //! a night of the idle screen turning to other shows' pictures) grew the
 //! home screen by hundreds of megabytes. This cache keeps the pictures shown
-//! most recently and lets go of the rest once they pass `BUDGET`; a picture
+//! most recently and lets go of the rest once they pass a budget; a picture
 //! needed again is read from disk again.
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext, Entity, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource, Window, hash};
 
-/// Decoded pictures kept, in bytes. A shelf on screen is about ten tiles of
-/// 1.2 MB and a backdrop or two of 8 MB; this keeps the last few shelves
-/// visited, so going back to one shows its tiles at once.
-const BUDGET: usize = 96 * 1024 * 1024;
+/// Decoded pictures the home screen keeps, in bytes. A shelf on screen is
+/// about ten tiles of 1.2 MB and a backdrop or two of 8 MB; this keeps the
+/// last few shelves visited, so going back to one shows its tiles at once.
+pub const HOME_BUDGET: usize = 96 * 1024 * 1024;
+/// What the video controls keep: the seek previews (about 0.2 MB each, a
+/// new one for every step of a scrub) and the next episode's picture.
+pub const PLAYER_BUDGET: usize = 24 * 1024 * 1024;
 
 /// Pictures drawn this recently are on screen (or about to be: the
 /// backdrop lays out the next picture unseen) and are never let go of.
@@ -27,6 +33,7 @@ const ON_SCREEN: Duration = Duration::from_secs(2);
 
 pub struct Pictures {
     kept: HashMap<u64, Kept>,
+    budget: usize,
 }
 
 struct Kept {
@@ -36,8 +43,19 @@ struct Kept {
 }
 
 impl Pictures {
-    pub fn new(cx: &mut App) -> Entity<Pictures> {
-        cx.new(|_| Pictures { kept: HashMap::new() })
+    /// A cache keeping about `budget` bytes of decoded pictures.
+    pub fn new(cx: &mut App, budget: usize) -> Entity<Pictures> {
+        let pictures = cx.new(|_| Pictures { kept: HashMap::new(), budget });
+        // Gone with its window's view: its pictures leave the atlas too.
+        cx.observe_release(&pictures, |pictures, cx| {
+            for kept in std::mem::take(&mut pictures.kept).into_values() {
+                if let Some(Ok(image)) = kept.item.get() {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
+        pictures
     }
 
     /// Lets go of the least recently drawn pictures until the rest fit in
@@ -52,7 +70,7 @@ impl Pictures {
             _ => 0,
         };
         let mut total: usize = self.kept.values().map(size).sum();
-        if total <= BUDGET {
+        if total <= self.budget {
             return;
         }
         let mut oldest: Vec<(Instant, u64)> =
@@ -60,7 +78,7 @@ impl Pictures {
         oldest.sort_unstable();
         let mut evicted = false;
         for (used, key) in oldest {
-            if total <= BUDGET || used >= drawn_since {
+            if total <= self.budget || used >= drawn_since {
                 break;
             }
             if let Some(kept) = self.kept.remove(&key) {
@@ -71,12 +89,14 @@ impl Pictures {
                 evicted = true;
             }
         }
-        if evicted {
-            // The decoded pictures were large blocks the allocator would keep
-            // for the next ones: hand them back. It takes a few milliseconds,
-            // so not on the interface thread.
-            std::thread::spawn(|| unsafe {
-                libc::malloc_trim(0);
+        // The decoded pictures were large blocks the allocator would keep
+        // for the next ones: hand them back. It takes a few milliseconds, so
+        // not on the interface thread, and one at a time.
+        static TRIMMING: AtomicBool = AtomicBool::new(false);
+        if evicted && !TRIMMING.swap(true, Ordering::AcqRel) {
+            std::thread::spawn(|| {
+                unsafe { libc::malloc_trim(0) };
+                TRIMMING.store(false, Ordering::Release);
             });
         }
     }
