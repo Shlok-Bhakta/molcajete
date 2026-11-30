@@ -20,7 +20,10 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 
-use crate::pointer::{HEIGHT, WIDTH};
+use crate::{
+    icons::{self, Button},
+    pointer::{HEIGHT, WIDTH},
+};
 
 // Catppuccin Mocha, as everywhere else.
 const TEXT: u32 = 0xcdd6f4;
@@ -38,15 +41,25 @@ const FADE: Duration = Duration::from_millis(500);
 const HINT_FOR: Duration = Duration::from_secs(12);
 const HINT_FADE: Duration = Duration::from_millis(600);
 
+/// The buttons for one of the browser's controls on the card.
+enum Keys {
+    /// No glyph for it: the left stick.
+    Words(&'static str),
+    /// Either of these.
+    Each(&'static [Button]),
+    /// These held together.
+    Together(&'static [Button]),
+}
+
 /// The browser's controls, for the card.
-pub const CONTROLS: [(&str, &str); 7] = [
-    ("Left stick", "Move the pointer"),
-    ("A", "Click"),
-    ("Right stick", "Scroll"),
-    ("B", "Back a page"),
-    ("LB  RB", "Previous and next tab"),
-    ("Y", "Show the tabs and the address bar"),
-    ("Select + Y", "Keyboard, for a text box you clicked"),
+const CONTROLS: [(Keys, &str); 7] = [
+    (Keys::Words("Left stick"), "Move the pointer"),
+    (Keys::Each(&[Button::A]), "Click"),
+    (Keys::Each(&[Button::RightStick]), "Scroll"),
+    (Keys::Each(&[Button::B]), "Back a page"),
+    (Keys::Each(&[Button::LB, Button::RB]), "Previous and next tab"),
+    (Keys::Each(&[Button::Y]), "Show the tabs and the address bar"),
+    (Keys::Together(&[Button::Select, Button::Y]), "Keyboard, for a text box you clicked"),
 ];
 
 pub struct CursorView {
@@ -203,11 +216,21 @@ impl Render for CursorView {
 /// the picture every TV shows.
 fn card(k: f32, alpha: f32) -> impl IntoElement {
     let u = |x: f32| px(x * k);
-    let rows = CONTROLS.iter().map(|(button, does)| {
+    let rows = CONTROLS.iter().map(|(keys, does)| {
+        let keys = match keys {
+            Keys::Words(words) => div().text_color(rgb(LAVENDER)).child(*words),
+            Keys::Each(buttons) => div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .children(buttons.iter().map(|button| icons::glyph(*button, u(30.), rgb(LAVENDER)))),
+            Keys::Together(buttons) => icons::combo(buttons, u(30.), rgb(LAVENDER)),
+        };
         div()
             .flex()
+            .items_center()
             .gap(u(24.))
-            .child(div().w(u(170.)).flex_none().text_color(rgb(LAVENDER)).child(*button))
+            .child(div().w(u(170.)).flex_none().flex().child(keys))
             .child(div().text_color(rgb(TEXT)).child(*does))
     });
     div()
@@ -226,13 +249,17 @@ fn card(k: f32, alpha: f32) -> impl IntoElement {
                 .px(u(40.))
                 .py(u(28.))
                 .rounded(u(18.))
-                .bg(hsla(240. / 360., 0.23, 0.04, 0.94))
+                .bg(hsla(240. / 360., 0.23, 0.04, 1.))
                 .border(u(1.5))
                 .border_color(rgb(LAVENDER))
                 .text_size(u(30.))
                 .child(div().text_size(u(38.)).text_color(rgb(TEXT)).mb(u(8.)).child("The browser, with a controller"))
                 .children(rows)
-                .child(div().mt(u(10.)).text_size(u(24.)).text_color(rgb(SUBTEXT)).child("Select + Start comes back home")),
+                .child(
+                    div()
+                        .mt(u(10.))
+                        .child(icons::line([Button::Select.into(), "+".into(), Button::Start.into(), "comes back home".into()], u(24.), rgb(SUBTEXT))),
+                ),
         )
 }
 
