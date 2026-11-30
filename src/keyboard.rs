@@ -119,8 +119,16 @@ impl Typist {
     }
 
     fn tap(&mut self, tap: Tap) {
+        let modifiers = [(tap.ctrl, KeyCode::KEY_LEFTCTRL), (tap.shift, KeyCode::KEY_LEFTSHIFT)];
+        let held: Vec<KeyCode> = modifiers.iter().filter(|(on, _)| *on).map(|(_, key)| *key).collect();
+        self.chord(&held, tap.key);
+    }
+
+    /// Presses `key` with the `held` modifiers down around it, as in
+    /// Alt+Left or Ctrl+Shift+Tab.
+    pub fn chord(&mut self, held: &[KeyCode], key: KeyCode) {
         let Some(device) = self.device.as_mut() else {
-            eprintln!("molcajete: would type {tap:?}");
+            eprintln!("molcajete: would type {held:?} + {key:?}");
             return;
         };
         let event = |code: KeyCode, value| InputEvent::new(EventType::KEY.0, code.code(), value);
@@ -129,18 +137,13 @@ impl Typist {
                 eprintln!("molcajete: typing failed: {error}");
             }
         };
-        let modifiers = [(tap.ctrl, KeyCode::KEY_LEFTCTRL), (tap.shift, KeyCode::KEY_LEFTSHIFT)];
-        for (on, key) in modifiers {
-            if on {
-                emit(&[event(key, 1)]);
-            }
+        for modifier in held {
+            emit(&[event(*modifier, 1)]);
         }
-        emit(&[event(tap.key, 1)]);
-        emit(&[event(tap.key, 0)]);
-        for (on, key) in modifiers.iter().rev() {
-            if *on {
-                emit(&[event(*key, 0)]);
-            }
+        emit(&[event(key, 1)]);
+        emit(&[event(key, 0)]);
+        for modifier in held.iter().rev() {
+            emit(&[event(*modifier, 0)]);
         }
     }
 }

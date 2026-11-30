@@ -2981,6 +2981,8 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

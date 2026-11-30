@@ -177,6 +177,12 @@ cargo run -- --windowed
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button) | Search your Jellyfin shows, movies and episodes |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
+| Left stick, in the browser | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
+| A, in the browser | Click (held, it drags) |
+| Right stick, in the browser | Scroll |
+| B, in the browser | Back a page |
+| LB / RB, in the browser | Previous / next tab |
+| Y, in the browser | Show or hide the tabs and the address bar |
 | Ctrl+Q | Quit |
 
 Hints on screen draw the buttons as an Xbox controller's, with A, B, X and Y
@@ -210,6 +216,31 @@ through a virtual US keyboard, which has no keys for accents, so Alt only
 works on the search page, where the keyboard edits the field directly. There,
 OK and Start go to the results. Over the home screen itself OK just puts the
 keyboard away.
+
+## The browser
+
+The **Browser** tile opens Chrome full screen, half again as big as the rest
+of the session (`--force-device-scale-factor=1.5`). Chrome multiplies that by
+the screen's scale, so it follows Settings > Picture > Scale: at 4K with
+scale 2, pages are laid out 1280 pixels wide, a comfortable size from the
+sofa, and still drawn at the screen's full sharpness. Choosing 1080p with
+scale 1 in Settings > Picture lays pages out the same size with a quarter of
+the pixels to draw.
+
+While Chrome is in front, the controller is a pointer (see the table above).
+It reaches the compositor through the wlr virtual-pointer protocol, so a test
+copy in a hidden session only moves its own pointer. The session's cursor
+theme is invisible, so the home screen draws the pointer itself: a thin ring
+on a see-through layer that lets every click through, and that fades a few
+seconds after the pointer stops. To type into a page, click the text box and
+open the on-screen keyboard with Select + Y. Y leaves full screen to show
+Chrome's tabs and address bar (click the address bar, then Select + Y to type
+an address), and Y again goes back. The first time the browser opens, a card
+lists these controls. Anything else that comes forward (the home screen,
+Steam, a video) turns the pointer off. `MOLCAJETE_DEBUG=1` logs where the
+pointer goes and every click, and in a test copy `MOLCAJETE_PREVIEW_PAD`
+names a pipe that takes made-up pad events (`axis LeftStickX 0.8`,
+`press South`, `release South`) in place of the real controllers.
 
 ## Updates
 

@@ -44,6 +44,12 @@ impl Snapshot {
             .is_some_and(|window| window.app_id == "steamwebhelper" || window.steam_game().is_some())
     }
 
+    /// True when the web browser has the focus: the controllers then drive
+    /// a pointer.
+    pub fn browser_in_front(&self) -> bool {
+        self.active.as_ref().is_some_and(|window| window.app_id == BROWSER_APP_ID)
+    }
+
     pub fn player_in_front(&self) -> bool {
         self.active.as_ref().is_some_and(|window| window.app_id == crate::jellyfin::PLAYER_APP_ID)
     }
@@ -55,6 +61,12 @@ impl Snapshot {
 }
 
 pub const HOME_APP_ID: &str = "molcajete";
+/// The web browser (Chrome).
+pub const BROWSER_APP_ID: &str = "google-chrome";
+
+/// Set while the browser shows its tabs and address bar (Y, in the
+/// browser): it is then left out of full screen, filling the screen instead.
+pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 
 /// How a shelf item finds its window.
 #[derive(Clone, Debug)]
@@ -119,7 +131,7 @@ const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "St
 
 /// Apps that always fill the TV. If one leaves full screen (some do from
 /// their own menus), it is put back.
-const KEEP_FULLSCREEN: [&str; 3] = ["org.jellyfin.JellyfinDesktop", "google-chrome", "mpv"];
+const KEEP_FULLSCREEN: [&str; 3] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv"];
 
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();
@@ -226,7 +238,8 @@ fn tidy() {
     }
     if let Some(windowed) = list(&["state:unfullscreen", "state:unminimized"]) {
         for window in windowed {
-            if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) {
+            let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
+            if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars {
                 run(Match::app(&window.app_id).wlrctl("fullscreen"));
             }
         }
