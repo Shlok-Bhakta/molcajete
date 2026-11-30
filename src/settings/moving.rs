@@ -118,12 +118,17 @@ impl Settings {
 
     pub(super) fn choose(&mut self, key: &Key, to: usize) {
         sound::play(Sound::Move);
+        let words = self.rows().into_iter().find(|row| row.key == *key).and_then(|row| match row.kind {
+            Kind::Choose { options, .. } => options.get(to).cloned(),
+            _ => None,
+        });
         self.chosen.retain(|(chosen, ..)| chosen != key);
-        self.chosen.push((key.clone(), to, Instant::now()));
+        self.chosen.extend(words.map(|words| (key.clone(), words, Instant::now())));
         let Some(power) = self.state.power.clone() else { return };
         match key {
             Key::ChargeLimit => {
-                let (Some(file), Some(limit)) = (power.charge_limit_file.clone(), power::CHARGE_LIMITS.get(to).copied()) else { return };
+                let limit = power.charge_limit.and_then(|limit| power::limit_choices(limit).get(to).copied());
+                let (Some(file), Some(limit)) = (power.charge_limit_file.clone(), limit) else { return };
                 self.spawn(key.clone(), String::new(), format!("Stops charging at {limit}%"), part::POWER, Failed::Reread, move || {
                     power::set_charge_limit(&file, limit)
                 });

@@ -25,10 +25,11 @@ impl Settings {
             if let Some((_, text)) = self.busy.iter().find(|(key, _)| *key == row.key) {
                 row.busy = Some(text.clone());
             }
-            if let Some((_, at, _)) = self.chosen.iter().find(|(key, ..)| *key == row.key)
+            if let Some((_, chosen, _)) = self.chosen.iter().find(|(key, ..)| *key == row.key)
                 && let Kind::Choose { at: shown, options } = &mut row.kind
+                && let Some(at) = options.iter().position(|option| option == chosen)
             {
-                *shown = (*at).min(options.len().saturating_sub(1));
+                *shown = at;
             }
         }
         rows
@@ -238,8 +239,9 @@ impl Settings {
             let row = if power.charge_limit_file.is_none() {
                 Row::new(Key::ChargeLimit, "Stops charging at", Kind::Info(value.clone())).sub("Set in the system's configuration")
             } else {
-                let options: Vec<String> = power::CHARGE_LIMITS.iter().map(|limit| format!("{limit}%")).collect();
-                let at = power::CHARGE_LIMITS.iter().position(|option| *option == limit).unwrap_or(1);
+                let limits = power::limit_choices(limit);
+                let options: Vec<String> = limits.iter().map(|limit| format!("{limit}%")).collect();
+                let at = limits.iter().position(|option| *option == limit).unwrap_or_default();
                 Row::new(Key::ChargeLimit, "Stop charging at", Kind::Choose { options, at }).sub("Lower is kinder to a battery that never leaves")
             };
             // A chooser shows the chosen limit, so a limit that is not

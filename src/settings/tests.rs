@@ -385,6 +385,32 @@ fn choices_go_round_both_ways() {
 }
 
 #[test]
+fn a_charge_limit_set_elsewhere_shows_as_it_is() {
+    let mut page = page();
+    if let Some(power) = &mut page.state.power {
+        power.charge_limit = Some(75);
+    }
+    go_to(&mut page, Section::Power);
+    press(&mut page, &[Nav::Right]);
+    let shown = |page: &Settings| match &page.rows()[page.row].kind {
+        Kind::Choose { options, at } => options[*at].clone(),
+        _ => panic!("not a choice"),
+    };
+    assert_eq!(shown(&page), "75%");
+    press(&mut page, &[Nav::Right]);
+    assert_eq!(shown(&page), "80%");
+    // Read back after the write: 75 is no longer among the choices, and
+    // the row still shows the one chosen.
+    page.update(Update::Power(power::Power {
+        charge_limit: Some(80),
+        charge_limit_file: Some("/nonexistent".into()),
+        can_sleep: "yes".into(),
+        ..Default::default()
+    }));
+    assert_eq!(shown(&page), "80%");
+}
+
+#[test]
 fn power_actions_ask_first() {
     let mut page = page();
     go_to(&mut page, Section::Power);
