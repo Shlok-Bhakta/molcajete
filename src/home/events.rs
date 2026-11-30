@@ -89,18 +89,23 @@ impl Home {
                     });
                 }
             }
-            Event::Player(playback, PlayerEvent::Minimized) => self.hidden = Some((playback, true)),
+            Event::Player(playback, PlayerEvent::Minimized) => {
+                if self.hidden != Some((playback, false)) {
+                    self.hidden = Some((playback, true));
+                }
+            }
             Event::Player(playback, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
                     // A spare's first video plays in its minimized window
                     // (spare.rs) until it is brought forward here.
                     let hidden = self.hidden.filter(|(hidden, _)| *hidden == playback);
+                    let behind = hidden.is_some_and(|(_, reveal)| !reveal) && !self.screen.player_in_front();
                     let first = handle.update(cx, |view, _, cx| {
                         let first = view.starting();
                         view.report(position, duration, paused);
                         // The home screen was chosen while it started: it
                         // stays behind.
-                        if first && hidden.is_some_and(|(_, reveal)| !reveal) {
+                        if first && behind {
                             view.in_front = false;
                         }
                         cx.notify();
