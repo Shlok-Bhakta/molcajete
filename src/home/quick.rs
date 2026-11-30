@@ -311,7 +311,7 @@ impl Home {
             crate::jellyfin::stop_player();
             self.close_player(cx);
         } else {
-            suspend();
+            self.suspend();
         }
     }
 
@@ -465,13 +465,28 @@ impl Home {
     }
 }
 
-/// Puts the machine to sleep, off the interface thread.
-pub(super) fn suspend() {
-    std::thread::spawn(|| {
-        if let Err(error) = power::sleep() {
-            eprintln!("molcajete: could not sleep: {error}");
-        }
-    });
+impl Home {
+    /// Puts the machine to sleep, off the interface thread. If it cannot
+    /// (this machine's configuration can forbid sleep), a notice says so.
+    pub(super) fn suspend(&self) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = power::sleep() {
+                eprintln!("molcajete: could not sleep: {error}");
+                let _ = events.unbounded_send(Event::SleepFailed(sleep_failure(&error)));
+            }
+        });
+    }
+}
+
+/// Why sleep did not happen, in words for the TV.
+fn sleep_failure(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if ["not supported", "disabled", "denied", "not allowed", "inhibit"].iter().any(|word| lower.contains(word)) {
+        "This machine's settings don't allow it".into()
+    } else {
+        error.to_string()
+    }
 }
 
 /// One step of the volume from `volume`, landing on a multiple of the step.
@@ -536,6 +551,13 @@ fn volume_loop(wanted: Arc<Mutex<Option<f32>>>, alive: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_sleep_failed() {
+        assert_eq!(sleep_failure("Call to Suspend failed: Sleep verb \"suspend\" not supported"), "This machine's settings don't allow it");
+        assert_eq!(sleep_failure("Call to Suspend failed: Access denied"), "This machine's settings don't allow it");
+        assert_eq!(sleep_failure("systemctl: No such file or directory (os error 2)"), "systemctl: No such file or directory (os error 2)");
+    }
 
     #[test]
     fn volume_steps_by_five_within_range() {
