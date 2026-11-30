@@ -2,6 +2,7 @@
 //!
 //! Run with `--windowed` to get a 1280x720 window instead of full screen.
 
+mod apps;
 mod cursor;
 mod detail;
 mod grab;
@@ -29,7 +30,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
-actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Details, Quit]);
+actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Details, Find, Quit]);
 
 /// `MOLCAJETE_DRY_LAUNCH`: a test copy, which must not start apps or videos.
 /// Steam and Chrome hand a launch to the copy already running in the real
@@ -66,6 +67,7 @@ fn main() {
             KeyBinding::new("escape", Back, None),
             KeyBinding::new("x", Secondary, None),
             KeyBinding::new("y", Details, None),
+            KeyBinding::new("/", Find, None),
             KeyBinding::new("ctrl-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
