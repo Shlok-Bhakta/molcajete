@@ -151,7 +151,9 @@ any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
 it. The home screen then shows Continue watching, Next up and Recently added
 from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
 followed by one shelf per library (Shows, Movies...) with every series and
-movie in it, sorted by name.
+movie in it, sorted by name. After a restart (every update) these shelves
+show at once as they were last time, kept per user in
+`~/.cache/molcajete/shelves-*.json`, and the server's answer replaces them.
 
 Search belongs to each part of the home screen rather than the whole of it.
 The first tile of each library's shelf (**Search Shows**, **Search
