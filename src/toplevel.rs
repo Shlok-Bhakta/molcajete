@@ -373,4 +373,26 @@ mod activate_tests {
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_compositor_too_busy_to_take_the_connection_is_an_error_at_once() {
+        let dir = std::env::temp_dir().join(format!("molcajete-busy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("wayland-busy");
+        let _ = std::fs::remove_file(&socket);
+        // Never accepts: its queue fills, as a hung compositor's would.
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let started = Instant::now();
+        let mut held = Vec::new();
+        let refused = (0..10_000).find_map(|_| match connect_now(&socket) {
+            Ok(stream) => {
+                held.push(stream);
+                None
+            }
+            Err(error) => Some(error),
+        });
+        assert!(refused.is_some(), "the queue never filled");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
