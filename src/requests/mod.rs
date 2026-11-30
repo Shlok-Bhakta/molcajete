@@ -835,6 +835,9 @@ fn poll_loop(
 ) {
     let mut speeds = downloads::Speeds::default();
     let mut adult: HashSet<(MediaType, u64)> = HashSet::new();
+    // Lookups that failed, tried again a minute later so they do not keep
+    // the others waiting.
+    let mut failed: HashMap<(MediaType, u64), Instant> = HashMap::new();
     while alive.load(Ordering::Relaxed) {
         poll_now.store(false, Ordering::Relaxed);
         let servers = servers.lock().map(|servers| servers.clone()).unwrap_or_default();
@@ -861,7 +864,8 @@ fn poll_loop(
         let mut wanted: Vec<(MediaType, u64)> = Vec::new();
         for request in all.iter().flatten().chain(tracked.iter().flat_map(|(_, list)| list)).chain(processing.iter().flatten()) {
             let key = (request.kind, request.tmdb_id);
-            if !wanted.contains(&key) && !adult.contains(&key) && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
+            let resting = failed.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+            if !wanted.contains(&key) && !adult.contains(&key) && !resting && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
                 wanted.push(key);
             }
         }
@@ -873,7 +877,9 @@ fn poll_loop(
             match api::details(&seerr, kind, id) {
                 Ok(details) if details.adult => hidden |= adult.insert((kind, id)),
                 Ok(details) => found.push(((kind, id), details.title)),
-                Err(_) => {}
+                Err(_) => {
+                    failed.insert((kind, id), Instant::now());
+                }
             }
         }
         if !found.is_empty() {
@@ -885,14 +891,18 @@ fn poll_loop(
         if hidden {
             publish(&adult);
         }
-        // Downloads for adult requests stay out, whichever service lists them.
-        let excluded: HashSet<String> = processing
-            .iter()
-            .flatten()
-            .filter(|request| adult.contains(&(request.kind, request.tmdb_id)))
-            .flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from)))
-            .collect();
-        let processing = processing.map(|list| without(list, &adult));
+        // A request's downloads show only once its details were read and it
+        // is not adult; until then they stay out, whichever service lists them.
+        let known = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
+        let (processing, excluded) = match processing {
+            Ok(list) => {
+                let (shown, held): (Vec<Tracked>, Vec<Tracked>) = list.into_iter().partition(|request| known.contains_key(&(request.kind, request.tmdb_id)));
+                let excluded: HashSet<String> =
+                    held.iter().flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from))).collect();
+                (Ok(shown), excluded)
+            }
+            Err(error) => (Err(error), HashSet::new()),
+        };
 
         // Downloads: Jellyseerr first, then each queue that has a key.
         let mut errors = Vec::new();
