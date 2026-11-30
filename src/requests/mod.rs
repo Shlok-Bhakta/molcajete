@@ -896,11 +896,25 @@ fn poll_loop(
         // A request's downloads show only once its details were read and it
         // is not adult; until then they stay out, whichever service lists them.
         let known = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
-        let processing = processing.map(|list| {
-            let (shown, held): (Vec<Tracked>, Vec<Tracked>) = list.into_iter().partition(|request| known.contains_key(&(request.kind, request.tmdb_id)));
-            excluded = held.iter().flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from))).collect();
-            shown
-        });
+        let held_ids = |list: &[Tracked]| -> Vec<String> {
+            list.iter()
+                .filter(|request| !known.contains_key(&(request.kind, request.tmdb_id)))
+                .flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from)))
+                .collect()
+        };
+        let processing = match processing {
+            Ok(list) => {
+                excluded = held_ids(&list).into_iter().collect();
+                Ok(list.into_iter().filter(|request| known.contains_key(&(request.kind, request.tmdb_id))).collect::<Vec<_>>())
+            }
+            // Without the processing list, the full one still says what to hold.
+            Err(error) => {
+                if let Ok(all) = &all {
+                    excluded.extend(held_ids(all));
+                }
+                Err(error)
+            }
+        };
 
         // Downloads: Jellyseerr first, then each queue that has a key.
         let mut errors = Vec::new();
