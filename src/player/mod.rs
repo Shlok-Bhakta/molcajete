@@ -420,9 +420,10 @@ impl PlayerView {
     }
 
     /// A report from mpv. The first one means the video is playing: the
-    /// "Starting" card goes, and mpv is in front (it took the focus when its
-    /// window opened), whatever the window watcher has heard from the
-    /// compositor yet.
+    /// "Starting" card goes, and mpv is in front (a new one took the focus
+    /// when its window opened; the spare's minimized window is brought
+    /// forward on this report, home/events.rs), whatever the window watcher
+    /// has heard from the compositor yet.
     pub fn report(&mut self, position: f64, duration: f64, paused: bool) {
         if let Some(start) = self.start.as_mut().filter(|start| start.waiting()) {
             start.played(Instant::now());
