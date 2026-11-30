@@ -86,7 +86,7 @@ pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 
 /// Brings the window `target` finds to the front, on a thread of its own:
 /// straight through the compositor's window list (toplevel.rs), or with
-/// `wlrctl` where that cannot be used, so neither is needed for both.
+/// `wlrctl` where the compositor will not answer that way.
 pub fn bring_forward(target: Match) {
     std::thread::spawn(move || act_now(&target, Action::Focus, || true));
 }
@@ -520,9 +520,10 @@ fn game_programs() -> Vec<(String, String)> {
     programs
 }
 
-/// The longest a `wlrctl` may take. It answers in milliseconds; one that
-/// hangs (a compositor not answering) is given up on rather than holding the
-/// window watcher, or the start, for ever.
+/// The longest a request about windows may take, through the compositor's
+/// list or a `wlrctl`. Either answers in milliseconds; one that hangs (a
+/// compositor not answering) is given up on rather than holding the window
+/// watcher, or the start, for ever.
 const WLRCTL_TIME: Duration = Duration::from_secs(2);
 
 fn list(filters: &[&str]) -> Option<Vec<Window>> {
