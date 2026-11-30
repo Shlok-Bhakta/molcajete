@@ -763,6 +763,12 @@ mod tests {
     }
 
     #[test]
+    fn a_spare_that_keeps_dying_is_tried_again_less_and_less_often() {
+        let waits: Vec<u64> = (0..10).map(|deaths| spare::spare_wait(deaths).as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
+    }
+
+    #[test]
     fn a_spare_mpv_opens_its_window_minimized() {
         let socket = std::path::Path::new("/run/test/molcajete-mpv-spare-0.sock");
         let spare = mpv_args(socket, true);
