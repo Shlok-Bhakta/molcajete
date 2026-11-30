@@ -68,6 +68,11 @@ pop-ups and takes the TV back when nothing else is open. It writes
 copy, after an update or a crash, knows whether to take the screen or stay
 behind the game that was in front.
 
+It acts on windows over the same protocol (`toplevel::act`, through
+`windows::bring_forward`, `windows::stop` and the watcher's tidying):
+bringing one forward, closing, minimizing and full screen, each with a
+two-second limit and `wlrctl` only as the fallback.
+
 Videos: mpv runs as its own full-screen window (app id `mpv`) under the
 controls window, a GPUI layer-shell overlay. A spare mpv waits minimized
 with its GPU ready; the home screen brings it forward on the video's first
