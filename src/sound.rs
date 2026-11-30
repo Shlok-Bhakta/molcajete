@@ -14,14 +14,14 @@
 
 use std::{
     sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
 };
 
-use rodio::{OutputStreamBuilder, buffer::SamplesBuffer};
+use rodio::{OutputStream, OutputStreamBuilder, buffer::SamplesBuffer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sound {
@@ -58,7 +58,7 @@ const ALL: [Sound; 10] = [
     Sound::Bump,
 ];
 
-static PLAYER: OnceLock<Option<Sender<Sound>>> = OnceLock::new();
+static PLAYER: OnceLock<Option<Sender<(Sound, Instant)>>> = OnceLock::new();
 
 /// The least time between two plays of a sound that can come from a held
 /// button: repeats arrive every 70 ms, and a sound each time machine-guns.
@@ -125,33 +125,154 @@ fn send(sound: Sound) {
         if std::env::var_os("MOLCAJETE_MUTE").is_some() {
             return None;
         }
-        let (send, receive) = channel::<Sound>();
+        let (send, receive) = channel::<(Sound, Instant)>();
         std::thread::Builder::new()
             .name("sound".into())
             .spawn(move || {
-                let stream = match OutputStreamBuilder::open_default_stream() {
-                    Ok(stream) => stream,
-                    Err(error) => return eprintln!("molcajete: no sound: {error}"),
-                };
+                let watch = Watch::default();
+                let mut output = Output::open(watch.known());
+                watch.opened(&output);
+                let mut tried = Instant::now();
+                // When the stream last finished opening again: sounds sent
+                // before that waited behind it.
+                let mut reopened: Option<Instant> = None;
                 // Each sound's tunings, and which one plays next.
                 let mut sounds: Vec<(Sound, Vec<Vec<f32>>, usize)> = ALL
                     .iter()
                     .map(|&sound| (sound, (0..tunings(sound).len()).map(|tuning| render(sound, tuning)).collect(), 0))
                     .collect();
-                for sound in receive {
-                    if let Some((_, takes, next)) = sounds.iter_mut().find(|(name, ..)| *name == sound) {
+                for (sound, sent) in receive {
+                    // A PipeWire that has restarted since the stream was
+                    // opened (or was not up yet) plays nothing through it,
+                    // and says nothing about it: a new stream is opened.
+                    let stale = match &output {
+                        Some(output) => watch.restarted_since(output.server),
+                        // Opening can take a second or two: not on every sound.
+                        None => tried.elapsed() >= CHECK_EVERY,
+                    };
+                    if stale {
+                        // The old one goes first.
+                        drop(output.take());
+                        output = Output::open(watch.known());
+                        watch.opened(&output);
+                        reopened = Some(Instant::now());
+                        tried = Instant::now();
+                    }
+                    // One that waited behind a new stream opening is no
+                    // longer feedback for anything.
+                    let waited = reopened.is_some_and(|at| sent <= at) && sent.elapsed() >= TOO_LATE;
+                    if !waited
+                        && let Some(output) = &output
+                        && let Some((_, takes, next)) = sounds.iter_mut().find(|(name, ..)| *name == sound)
+                    {
                         let samples = takes[*next].clone();
                         *next = (*next + 1) % takes.len();
-                        stream.mixer().add(SamplesBuffer::new(1, RATE, samples));
+                        output.stream.mixer().add(SamplesBuffer::new(1, RATE, samples));
                     }
+                    watch.look();
                 }
             })
             .ok()?;
         Some(send)
     });
     if let Some(player) = player {
-        let _ = player.send(sound);
+        let _ = player.send((sound, Instant::now()));
     }
+}
+
+/// A sound that could not start for this long is left out.
+const TOO_LATE: Duration = Duration::from_millis(300);
+
+/// The output stream, and which PipeWire it was opened on (its cookie, when
+/// it could be told).
+struct Output {
+    stream: OutputStream,
+    server: Option<u32>,
+}
+
+/// How often the PipeWire behind the stream is asked after.
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+impl Output {
+    /// Opens the stream. Which PipeWire it is on is asked now, or taken as
+    /// the one last seen (`known`) when asking fails.
+    fn open(known: Option<u32>) -> Option<Output> {
+        let server = pipewire_cookie().or(known);
+        match OutputStreamBuilder::open_default_stream() {
+            Ok(mut stream) => {
+                stream.log_on_drop(false);
+                Some(Output { stream, server })
+            }
+            Err(error) => {
+                eprintln!("molcajete: no sound: {error}");
+                None
+            }
+        }
+    }
+}
+
+/// The running PipeWire's cookie as last looked at, asked on a thread of its
+/// own (at most every `CHECK_EVERY`, after a sound) so the sounds never wait
+/// for `pw-cli`.
+#[derive(Default)]
+struct Watch {
+    /// The cookie plus one; 0 while not known.
+    latest: Arc<AtomicU64>,
+    looking: Arc<AtomicBool>,
+    looked: std::cell::Cell<Option<Instant>>,
+}
+
+impl Watch {
+    fn look(&self) {
+        if self.looked.get().is_some_and(|at| at.elapsed() < CHECK_EVERY) || self.looking.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.looked.set(Some(Instant::now()));
+        let (latest, looking) = (self.latest.clone(), self.looking.clone());
+        let spawned = std::thread::Builder::new().name("pipewire-look".into()).spawn(move || {
+            // Not answering counts as no news: asking can fail for a moment.
+            if let Some(cookie) = pipewire_cookie() {
+                latest.store(u64::from(cookie) + 1, Ordering::Relaxed);
+            }
+            looking.store(false, Ordering::Relaxed);
+        });
+        if spawned.is_err() {
+            self.looking.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// A stream was opened: what it saw is the latest word on PipeWire.
+    fn opened(&self, output: &Option<Output>) {
+        if let Some(server) = output.as_ref().and_then(|output| output.server) {
+            self.latest.store(u64::from(server) + 1, Ordering::Relaxed);
+        }
+    }
+
+    fn known(&self) -> Option<u32> {
+        self.latest.load(Ordering::Relaxed).checked_sub(1).map(|cookie| cookie as u32)
+    }
+
+    /// Whether the PipeWire running now is not the one a stream opened on
+    /// (`server`). One opened without knowing is opened again once it can
+    /// be known, so that later restarts are noticed. Without `pw-cli` this
+    /// cannot be told.
+    fn restarted_since(&self, server: Option<u32>) -> bool {
+        let latest = self.latest.load(Ordering::Relaxed);
+        let restarted = latest != 0 && server.is_none_or(|server| u64::from(server) + 1 != latest);
+        if restarted {
+            eprintln!("molcajete: PipeWire restarted; opening the sound again");
+        }
+        restarted
+    }
+}
+
+/// The running PipeWire's cookie, which is new each time it starts.
+fn pipewire_cookie() -> Option<u32> {
+    let out = crate::tools::output_within(std::process::Command::new("pw-cli").args(["info", "0"]), Duration::from_secs(2))?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|line| line.trim().strip_prefix("cookie:")?.trim().parse().ok())
 }
 
 /// Interface sounds are made at this rate; the mixer converts if the
