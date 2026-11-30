@@ -763,10 +763,34 @@ pub const PLAYER_APP_ID: &str = "mpv";
 static CURRENT_PLAYER: std::sync::Mutex<Option<(u64, Option<u32>)>> = std::sync::Mutex::new(None);
 static NEXT_PLAYBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// True from the moment an mpv is spawned until it has been reaped. A new
-/// player waits for it to go false, so two mpv processes never overlap (they
-/// share the control socket). Reaping does not wait on Jellyfin.
-static PLAYER_BUSY: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+/// The player slot: busy from the moment an mpv is about to be spawned until
+/// it has been reaped, with its process once there is one. A new player waits
+/// for it to be free, so two mpv processes never overlap (they would fight
+/// over the screen and the sound). Reaping does not wait on Jellyfin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Slot {
+    busy: bool,
+    pid: Option<u32>,
+}
+
+static PLAYER_BUSY: (std::sync::Mutex<Slot>, std::sync::Condvar) =
+    (std::sync::Mutex::new(Slot { busy: false, pid: None }), std::sync::Condvar::new());
+
+/// How long an old player gets to quit when asked before it is killed.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+/// How often a player being ended is looked for in `/proc`.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+/// How long a new video waits for the old player to be gone. It is killed
+/// after `QUIT_GRACE` and reaped at once, so this is only reached when it is
+/// stuck (in the kernel, under heavy disk load): it is killed once more and
+/// given `SLOT_LAST_WAIT`, then the new video gives up rather than wait for
+/// ever with nothing on screen.
+const SLOT_WAIT: Duration = Duration::from_secs(3);
+const SLOT_LAST_WAIT: Duration = Duration::from_secs(1);
+/// How long a new mpv gets to open its control socket. Under heavy disk load
+/// it can take several seconds; without the socket the controls never hear
+/// the position or the tracks.
+const SOCKET_WAIT: Duration = Duration::from_secs(15);
 
 /// Jellyfin reports go out in playback order: one playback's reports wait
 /// until the previous playback's final report is done, so an old stop can
@@ -809,18 +833,42 @@ fn reporter(
     send
 }
 
-fn take_player_slot() {
-    let (busy, changed) = &PLAYER_BUSY;
-    let mut busy = busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    while *busy {
-        busy = changed.wait(busy).unwrap_or_else(|poisoned| poisoned.into_inner());
+/// Waits for the player slot and takes it. False when it stayed busy (the old
+/// player would not die): the caller must not start mpv then.
+fn take_player_slot() -> bool {
+    take_slot_within(SLOT_WAIT, SLOT_LAST_WAIT)
+}
+
+fn take_slot_within(first: Duration, last: Duration) -> bool {
+    let (slot, changed) = &PLAYER_BUSY;
+    let wait = |slot: std::sync::MutexGuard<'static, Slot>, length: Duration| {
+        let (slot, _) = changed
+            .wait_timeout_while(slot, length, |slot| slot.busy)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot
+    };
+    let mut held = wait(slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), first);
+    if held.busy {
+        if let Some(pid) = held.pid {
+            kill_mpv(pid);
+        }
+        held = wait(held, last);
     }
-    *busy = true;
+    if held.busy {
+        return false;
+    }
+    *held = Slot { busy: true, pid: None };
+    true
+}
+
+/// Notes the mpv now holding the slot, so a stuck one can be found.
+fn slot_holder(pid: u32) {
+    PLAYER_BUSY.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pid = Some(pid);
 }
 
 fn free_player_slot() {
-    let (busy, changed) = &PLAYER_BUSY;
-    *busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+    let (slot, changed) = &PLAYER_BUSY;
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Slot::default();
     changed.notify_all();
 }
 
@@ -828,14 +876,39 @@ fn free_player_slot() {
 /// player can be told apart from one that reached the end of its file (0).
 const QUIT_ASKED: i32 = 4;
 
-/// Asks a player to quit over its socket and ends it if it has not after
-/// 1.5 s. Its own thread reaps it.
+/// Whether process `pid` has gone (been reaped) within `limit`, looking every
+/// `EXIT_POLL`. Returns as soon as it has, so a player that quits at once is
+/// not waited on.
+fn gone_within(pid: u32, limit: Duration) -> bool {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let start = Instant::now();
+    loop {
+        if !proc.exists() {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(EXIT_POLL.min(limit.saturating_sub(start.elapsed())));
+    }
+}
+
+/// Kills `pid` if it is still an mpv: by the time this runs it may have been
+/// reaped and its number given to something else. A zombie ignores it.
+fn kill_mpv(pid: u32) {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if name.trim() == "mpv" {
+        // SAFETY: kill only sends a signal.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+/// Asks a player to quit over its socket and kills it if it has not gone
+/// after `QUIT_GRACE`. Its own thread reaps it.
 fn end_player(playback: u64, pid: u32) {
     send_to(playback, &json!(["quit", QUIT_ASKED]));
-    std::thread::sleep(Duration::from_millis(1500));
-    // A process already reaped is gone from /proc; a zombie ignores the signal.
-    if std::path::Path::new(&format!("/proc/{pid}")).exists() {
-        let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+    if !gone_within(pid, QUIT_GRACE) {
+        kill_mpv(pid);
     }
 }
 
@@ -875,6 +948,8 @@ fn send_to(playback: u64, command: &Value) {
 /// What the player overlay needs to know, sent as it changes.
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
+    /// Where the video is. The first one comes once mpv is really playing
+    /// (it has a position), so it also says the video has started.
     Position { position: f64, duration: f64, paused: bool },
     /// The audio and subtitle tracks, sent when mpv has read them and again
     /// whenever the chosen one changes.
@@ -939,17 +1014,24 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
     }
     let on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync> = std::sync::Arc::new(on_event);
     // One player at a time: claim the player now, so a second press cannot
-    // start another, and end the old one before starting (they share the
-    // control socket).
+    // start another, and end the old one before starting (two would fight
+    // over the screen and the sound).
     let playback = NEXT_PLAYBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let previous = CURRENT_PLAYER.lock().ok().and_then(|mut current| current.replace((playback, None)));
     std::thread::spawn(move || {
         if let Some((old, Some(pid))) = previous {
             std::thread::spawn(move || end_player(old, pid));
         }
-        // Wait until no mpv exists (the old one reaped), then check this
-        // playback is still wanted.
-        take_player_slot();
+        // Wait until no mpv exists (the old one reaped; a stuck one is
+        // killed, and given up on), then check this playback is still wanted.
+        if !take_player_slot() {
+            if let Ok(mut current) = CURRENT_PLAYER.lock()
+                && current.is_some_and(|(owner, _)| owner == playback)
+            {
+                *current = None;
+            }
+            return on_event(playback, PlayerEvent::Failed("The last video would not close".into()));
+        }
         if !owns(playback) {
             free_player_slot();
             // Stopped, or another video chosen, before this one started.
@@ -992,6 +1074,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             }
         };
         let pid = child.id();
+        slot_holder(pid);
         let still_ours = CURRENT_PLAYER.lock().is_ok_and(|mut current| match current.as_mut() {
             Some((owner, slot)) if *owner == playback => {
                 *slot = Some(pid);
@@ -1028,11 +1111,13 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 // Stopping sends QUIT_ASKED, a kill leaves no code, a file
                 // that cannot play gives 2.
                 let clean = child.wait().is_ok_and(|status| status.code() == Some(0));
+                // Said first, so a reader still waiting for the socket gives
+                // up now instead of keeping this waiting below.
+                gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 // The `end-file` line may still be on its way through the
                 // socket; the reader is done once mpv has closed it.
                 let _ = on_read_done.recv_timeout(Duration::from_secs(1));
                 let finished = clean && reached_end.load(std::sync::atomic::Ordering::Relaxed);
-                gone.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Ok(mut current) = CURRENT_PLAYER.lock()
                     && *current == Some((playback, Some(pid)))
                 {
@@ -1047,14 +1132,17 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         }
 
         // Wait for this mpv's control socket, giving up if it has exited.
-        let stream = (0..50).find_map(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            if gone.load(std::sync::atomic::Ordering::Relaxed) {
-                return Some(None);
+        // Tried at once: a quick mpv is not kept waiting for a first sleep.
+        let asked = Instant::now();
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break Some(stream);
             }
-            UnixStream::connect(&socket).ok().map(Some)
-        });
-        let stream = stream.flatten();
+            if gone.load(std::sync::atomic::Ordering::Relaxed) || asked.elapsed() >= SOCKET_WAIT {
+                break None;
+            }
+            std::thread::sleep(EXIT_POLL);
+        };
         let (mut position, mut paused) = (start as f64, false);
         report("/Sessions/Playing", position, paused);
         if let Some(mut stream) = stream {
@@ -1065,6 +1153,11 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             let mut last = Instant::now();
             let mut told = Instant::now();
             let mut duration = 0f64;
+            // mpv answers each observation at once, before the file has
+            // opened (`pause` is known straight away). The first position
+            // goes out only once it has a real one, which is how the controls
+            // know the video is actually playing.
+            let mut playing = false;
             for line in BufReader::new(stream).lines().map_while(|line| line.ok()) {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 if event["event"] == "end-file" && event["reason"] == "eof" {
@@ -1072,7 +1165,15 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                 }
                 if event["event"] == "property-change" {
                     match event["id"].as_u64() {
-                        Some(1) => position = event["data"].as_f64().unwrap_or(position),
+                        Some(1) => {
+                            if let Some(at) = event["data"].as_f64() {
+                                position = at;
+                                if !playing {
+                                    playing = true;
+                                    told = Instant::now() - Duration::from_secs(1);
+                                }
+                            }
+                        }
                         Some(2) => {
                             paused = event["data"].as_bool().unwrap_or(paused);
                             told = Instant::now() - Duration::from_secs(1);
@@ -1088,7 +1189,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
                         }
                         _ => {}
                     }
-                    if told.elapsed() >= Duration::from_millis(250) {
+                    if playing && told.elapsed() >= Duration::from_millis(250) {
                         on_event(playback, PlayerEvent::Position { position, duration, paused });
                         told = Instant::now();
                     }
@@ -1189,6 +1290,45 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(matches!(events.as_slice(), [(number, PlayerEvent::Failed(_))] if *number == playback));
         assert!(CURRENT_PLAYER.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_ended_process_is_seen_at_once_and_a_stuck_one_is_given_up_on() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || child.wait());
+        let start = Instant::now();
+        assert!(!gone_within(pid, Duration::from_millis(200)));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(200) && waited < Duration::from_millis(600), "{waited:?}");
+        // Not an mpv: left alone.
+        kill_mpv(pid);
+        assert!(!gone_within(pid, Duration::from_millis(100)));
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let start = Instant::now();
+        assert!(gone_within(pid, Duration::from_secs(5)));
+        assert!(start.elapsed() < Duration::from_millis(500), "seen within a poll or two: {:?}", start.elapsed());
+        let _ = reaper.join();
+    }
+
+    #[test]
+    fn a_new_player_waits_for_the_old_one_but_not_for_ever() {
+        // Nothing else in the tests takes the slot.
+        assert!(take_slot_within(Duration::ZERO, Duration::ZERO), "free: taken at once");
+        let start = Instant::now();
+        assert!(!take_slot_within(Duration::from_millis(100), Duration::from_millis(50)), "still busy: given up on");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        // Freed while waiting: taken as soon as it is.
+        let freer = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            free_player_slot();
+        });
+        let start = Instant::now();
+        assert!(take_slot_within(Duration::from_secs(5), Duration::ZERO));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        freer.join().unwrap();
+        free_player_slot();
+        assert_eq!(*PLAYER_BUSY.0.lock().unwrap(), Slot::default());
     }
 
     #[test]
