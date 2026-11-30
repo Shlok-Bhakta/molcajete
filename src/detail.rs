@@ -1214,8 +1214,8 @@ pub fn read_ahead(session: &Session, media: &Media) {
         // (from the tile, or once the details know what Play starts), not
         // after the details' pictures.
         let read_season = |season: &str| {
-            let (session, series, season) = (session.clone(), series.clone(), season.to_string());
-            std::thread::spawn(move || jellyfin::episodes(&session, series.as_deref()?, &season).ok())
+            let (session, series, id) = (session.clone(), series.clone(), season.to_string());
+            (season.to_string(), std::thread::spawn(move || jellyfin::episodes(&session, series.as_deref()?, &id).ok()))
         };
         let mut episodes = match media.kind.as_str() {
             "Season" => Some(read_season(&media.id)),
@@ -1226,9 +1226,12 @@ pub fn read_ahead(session: &Session, media: &Media) {
             episodes.get_or_insert_with(|| read_season(season));
         });
         if let Ok(details) = details {
-            let episodes = match episodes {
-                Some(reading) => reading.join().ok().flatten(),
-                None => details.season_id.as_deref().and_then(|season| read_season(season).join().ok().flatten()),
+            // The season the page will show, should it not be the one the
+            // tile said (an episode whose own lookup failed, say).
+            let episodes = match (episodes, details.season_id.as_deref()) {
+                (Some((season, reading)), Some(chosen)) if season == chosen => reading.join().ok().flatten(),
+                (_, Some(chosen)) => read_season(chosen).1.join().ok().flatten(),
+                (_, None) => None,
             };
             if let Some(episodes) = episodes {
                 let start = start_at(&episodes, Some(&details));
