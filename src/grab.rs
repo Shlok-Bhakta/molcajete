@@ -9,7 +9,9 @@
 //! has no button for sits on the buttons it leaves free; see `Pad::input`.
 
 use std::{
+    collections::HashSet,
     os::fd::AsRawFd,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -309,20 +311,62 @@ fn dpad_dir(code: KeyCode) -> Option<Dir> {
 }
 
 /// Starts grabbing every controller and sending keyboard moves until `open`
-/// goes false.
+/// goes false. A pad that comes, or comes back, while it is open is taken
+/// too: the home screen does not read the pads while the keyboard is open,
+/// so a Bluetooth pad that slept and woke would reach nothing, and nothing
+/// could put the keyboard away.
 pub fn grab(open: Arc<AtomicBool>, send: UnboundedSender<Key>) {
-    for (path, device) in evdev::enumerate() {
-        let is_pad = device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH));
-        if !is_pad {
-            continue;
-        }
-        let (open, send) = (open.clone(), send.clone());
-        let _ = std::thread::Builder::new().name("keyboard-pad".into()).spawn(move || {
-            if let Err(error) = read(device, &open, &send) {
-                eprintln!("molcajete: keyboard could not use {}: {error}", path.display());
+    let _ = std::thread::Builder::new().name("keyboard-pads".into()).spawn(move || {
+        let mut seen = HashSet::new();
+        // Pads whose reader gave up (another program still held the pad),
+        // to be tried again.
+        let again = Arc::new(std::sync::Mutex::new(Vec::<Node>::new()));
+        while open.load(Ordering::Relaxed) {
+            for node in std::mem::take(&mut *again.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) {
+                seen.remove(&node);
             }
-        });
-    }
+            // Only the names are listed each time, with each node's number,
+            // which is new when a pad comes back under the same name; a
+            // device is opened once.
+            let listing = std::fs::read_dir("/dev/input")
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.file_name().to_string_lossy().starts_with("event"))
+                        .filter_map(|entry| Some((entry.path(), std::os::unix::fs::MetadataExt::ino(&entry.metadata().ok()?))))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (path, node) in newcomers(&mut seen, listing) {
+                // Not readable yet (just made, its permissions still being
+                // set): looked at again next time.
+                let Ok(device) = Device::open(&path) else { continue };
+                seen.insert((path.clone(), node));
+                if !device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH)) {
+                    continue;
+                }
+                let (open, send, again) = (open.clone(), send.clone(), again.clone());
+                let _ = std::thread::Builder::new().name("keyboard-pad".into()).spawn(move || {
+                    if let Err(error) = read(device, &open, &send) {
+                        eprintln!("molcajete: keyboard could not use {}: {error}", path.display());
+                        again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((path, node));
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+/// A device node: its path and its inode number.
+type Node = (PathBuf, u64);
+
+/// The devices in `listing` not looked at yet. Ones gone from it are
+/// forgotten, so a pad that comes back is looked at again, also under the
+/// same name (its node is new).
+fn newcomers(seen: &mut HashSet<Node>, listing: Vec<Node>) -> Vec<Node> {
+    seen.retain(|node| listing.contains(node));
+    listing.into_iter().filter(|node| !seen.contains(node)).collect()
 }
 
 fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
@@ -392,6 +436,24 @@ mod tests {
 
     fn press(pad: &mut Pad, code: KeyCode, now: Instant) -> Option<Key> {
         pad.input(Input::Button(code, true), now)
+    }
+
+    #[test]
+    fn pads_that_come_while_open_are_taken() {
+        let node = |name: &str, number: u64| (PathBuf::from(format!("/dev/input/{name}")), number);
+        let mut seen = HashSet::new();
+        // At first, every device is looked at.
+        assert_eq!(newcomers(&mut seen, vec![node("event1", 10), node("event2", 11)]), vec![node("event1", 10), node("event2", 11)]);
+        seen.extend([node("event1", 10), node("event2", 11)]);
+        // Then only new ones.
+        assert_eq!(newcomers(&mut seen, vec![node("event1", 10), node("event2", 11), node("event7", 12)]), vec![node("event7", 12)]);
+        seen.insert(node("event7", 12));
+        // A pad that goes and comes back under the same name is new again,
+        // whether or not a look fell in between.
+        assert!(newcomers(&mut seen, vec![node("event1", 10), node("event2", 11)]).is_empty());
+        assert_eq!(newcomers(&mut seen, vec![node("event1", 10), node("event2", 11), node("event7", 13)]), vec![node("event7", 13)]);
+        seen.insert(node("event7", 13));
+        assert_eq!(newcomers(&mut seen, vec![node("event1", 10), node("event2", 11), node("event7", 14)]), vec![node("event7", 14)]);
     }
 
     #[test]

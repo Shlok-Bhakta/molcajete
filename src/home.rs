@@ -172,6 +172,8 @@ pub struct Home {
     back_at: Option<Instant>,
     /// Set while the keyboard is open; the controllers are grabbed for it.
     keyboard_open: Arc<AtomicBool>,
+    /// Set while this opening of the keyboard has the pads (grab.rs).
+    keyboard_session: Arc<AtomicBool>,
     /// Set while the home screen keeps the controllers to itself (input.rs).
     own_pads: Arc<AtomicBool>,
     /// Set while the web browser is in front: the controllers then drive a
@@ -567,6 +569,7 @@ impl Home {
             home_active: window.is_window_active(),
             back_at: None,
             keyboard_open,
+            keyboard_session: Arc::new(AtomicBool::new(false)),
             own_pads,
             browser,
             cursor: None,

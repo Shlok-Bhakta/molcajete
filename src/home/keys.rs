@@ -69,7 +69,11 @@ impl Home {
                 self.keyboard = Some(handle);
                 if !already_grabbed && std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_none() {
                     self.keyboard_open.store(true, Ordering::Relaxed);
-                    grab::grab(self.keyboard_open.clone(), self.keys.clone());
+                    // A flag of this opening's own: readers and the search
+                    // for new pads left from one closed a moment ago must
+                    // not carry on into this one.
+                    self.keyboard_session = Arc::new(AtomicBool::new(true));
+                    grab::grab(self.keyboard_session.clone(), self.keys.clone());
                 }
             }
             Err(error) => self.notify("Keyboard unavailable", error.to_string(), RED),
@@ -81,6 +85,7 @@ impl Home {
             sound::play(Sound::Close);
         }
         self.keyboard_open.store(false, Ordering::Relaxed);
+        self.keyboard_session.store(false, Ordering::Relaxed);
         if let Some(handle) = self.keyboard.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
