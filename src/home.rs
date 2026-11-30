@@ -597,8 +597,9 @@ impl Home {
         }
     }
 
-    /// A press in the sleep timer's last minute: a quarter of an hour more,
-    /// and the press does nothing else. True when it did that.
+    /// A press in the sleep timer's last minute: a quarter of an hour more.
+    /// True when it did that (`on_pad` decides whether the press does
+    /// anything else).
     fn snooze(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.sleep.snooze(Instant::now()) {
             return false;
