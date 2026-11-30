@@ -497,7 +497,8 @@ pub struct Settings {
     volume: Option<(f32, Instant)>,
     volume_wanted: Arc<Mutex<Option<f32>>>,
     /// Choices set here and not read back yet (charge limit, performance).
-    chosen: Vec<(Key, usize, Instant)>,
+    /// By the words of the choice, since the choices can change under it.
+    chosen: Vec<(Key, String, Instant)>,
     send: Arc<dyn Fn(Update) + Send + Sync>,
     alive: Arc<AtomicBool>,
     /// What the readers should read again soon, as `part` bits.

@@ -29,6 +29,17 @@ pub struct Power {
 
 pub const CHARGE_LIMITS: [u8; 4] = [50, 60, 80, 100];
 
+/// The limits to choose from: the usual ones, and the one set now if it is
+/// another (set outside the home screen), so the row shows what it is.
+pub fn limit_choices(current: u8) -> Vec<u8> {
+    let mut limits = CHARGE_LIMITS.to_vec();
+    if !limits.contains(&current) {
+        limits.push(current);
+        limits.sort_unstable();
+    }
+    limits
+}
+
 const MSI_EC: &str = "/sys/devices/platform/msi-ec";
 
 pub fn read() -> Power {
