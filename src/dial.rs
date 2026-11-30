@@ -74,10 +74,29 @@ pub fn serve(send: UnboundedSender<Cast>) {
         }
     });
     let _ = std::thread::Builder::new().name("dial".into()).spawn(move || {
+        // Each phone on its own thread: one that connects and says nothing
+        // (or says it slowly) must not keep another's cast waiting.
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming().flatten() {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            if let Err(error) = handle(stream, &device, &send) {
-                eprintln!("molcajete: casting: {error}");
+            // The request's time runs from here, waiting for a slot included.
+            let until = std::time::Instant::now() + REQUEST_TIME;
+            while open.load(Ordering::Relaxed) >= MAX_OPEN && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if open.load(Ordering::Relaxed) >= MAX_OPEN || std::time::Instant::now() >= until {
+                continue;
+            }
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            open.fetch_add(1, Ordering::Relaxed);
+            let (device, send, done) = (device.clone(), send.clone(), open.clone());
+            let spawned = std::thread::Builder::new().name("dial-request".into()).spawn(move || {
+                if let Err(error) = handle(stream, until, &device, &send) {
+                    eprintln!("molcajete: casting: {error}");
+                }
+                done.fetch_sub(1, Ordering::Relaxed);
+            });
+            if spawned.is_err() {
+                open.fetch_sub(1, Ordering::Relaxed);
             }
         }
     });
@@ -186,11 +205,42 @@ struct Request {
 
 /// The most a launch may send, as the DIAL specification allows.
 const MAX_BODY: usize = 4096;
+/// The request line and headers together: phones send a few hundred bytes.
+const MAX_HEAD: u64 = 16 * 1024;
+/// Requests answered at once; more wait for a free one, within their time.
+const MAX_OPEN: usize = 16;
+
+/// The most a request may take to arrive, all of it: one that trickles in
+/// must not hold its place for ever.
+const REQUEST_TIME: Duration = Duration::from_secs(5);
+
+/// A connection read until a deadline for the whole request, not each read.
+struct Deadline<'a> {
+    stream: &'a TcpStream,
+    until: std::time::Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request too slow"));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        (&mut &*self.stream).read(buffer)
+    }
+}
 
 fn read_request(stream: impl Read) -> std::io::Result<Request> {
-    let mut reader = BufReader::new(stream);
+    // Read no further than a request's head could be: a line that never
+    // ends would otherwise be kept growing.
+    let mut reader = BufReader::new(stream.take(MAX_HEAD));
+    let cut_short = || std::io::Error::new(std::io::ErrorKind::InvalidData, "request cut short");
     let mut first = String::new();
     reader.read_line(&mut first)?;
+    if !first.ends_with('\n') {
+        return Err(cut_short());
+    }
     let mut words = first.split_whitespace();
     let (Some(method), Some(path)) = (words.next(), words.next()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not HTTP"));
@@ -198,7 +248,12 @@ fn read_request(stream: impl Read) -> std::io::Result<Request> {
     let (mut length, mut origin) = (0usize, None);
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+        reader.read_line(&mut line)?;
+        // Only a whole head, ended by its blank line, is answered.
+        if !line.ends_with('\n') {
+            return Err(cut_short());
+        }
+        if line.trim().is_empty() {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
@@ -212,6 +267,8 @@ fn read_request(stream: impl Read) -> std::io::Result<Request> {
     if length > MAX_BODY {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "launch too long"));
     }
+    // The body has its own allowance, past what the head used.
+    reader.get_mut().set_limit(MAX_BODY as u64);
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     Ok(Request { method: method.to_string(), path: path.to_string(), origin, body: String::from_utf8_lossy(&body).into_owned() })
@@ -235,12 +292,12 @@ impl Response {
     }
 }
 
-fn handle(mut stream: TcpStream, device: &Device, send: &UnboundedSender<Cast>) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, until: std::time::Instant, device: &Device, send: &UnboundedSender<Cast>) -> std::io::Result<()> {
     let local = match stream.local_addr()?.ip() {
         std::net::IpAddr::V4(ip) => ip,
         std::net::IpAddr::V6(ip) => ip.to_ipv4_mapped().unwrap_or(Ipv4Addr::LOCALHOST),
     };
-    let response = match read_request(&mut stream) {
+    let response = match read_request(Deadline { stream: &stream, until }) {
         Ok(request) => {
             let (response, cast) = respond(&request, device, local, RUNNING.load(Ordering::Relaxed));
             if let Some(cast) = cast {
@@ -452,6 +509,28 @@ mod tests {
         assert_eq!((response.status, cast), ("200 OK", Some(Cast::Stop)));
         let (response, cast) = respond(&request("DELETE", "/apps/YouTube/run", None, ""), &device(), HERE, false);
         assert_eq!((response.status, cast), ("404 Not Found", None));
+    }
+
+    #[test]
+    fn a_line_that_never_ends_is_not_read_for_ever() {
+        assert!(read_request(std::io::repeat(b'a')).is_err());
+        // Nor endless headers.
+        let endless = "POST /apps/YouTube HTTP/1.1\r\n".as_bytes().chain(std::io::repeat(b'a'));
+        assert!(read_request(endless).is_err());
+    }
+
+    #[test]
+    fn a_request_cut_short_is_not_answered() {
+        for wire in ["POST /apps/YouTube HTTP/1.1", "POST /apps/YouTube HTTP/1.1\r\nHost: x\r\n"] {
+            assert!(read_request(wire.as_bytes()).is_err(), "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_body_still_fits() {
+        let body = "a".repeat(MAX_BODY);
+        let wire = format!("POST /apps/YouTube HTTP/1.1\r\nContent-Length: {MAX_BODY}\r\n\r\n{body}");
+        assert_eq!(read_request(wire.as_bytes()).unwrap().body, body);
     }
 
     #[test]
