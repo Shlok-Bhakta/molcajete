@@ -6,6 +6,7 @@ mod apps;
 mod choices;
 mod cursor;
 mod detail;
+mod dial;
 mod grab;
 mod home;
 mod icons;
@@ -24,6 +25,7 @@ mod timing;
 mod toplevel;
 mod update;
 mod windows;
+mod youtube;
 
 use std::borrow::Cow;
 

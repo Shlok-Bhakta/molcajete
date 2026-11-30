@@ -50,6 +50,17 @@ impl Snapshot {
         self.active.as_ref().is_some_and(|window| window.app_id == BROWSER_APP_ID)
     }
 
+    /// True when YouTube's TV interface has the focus: the controllers
+    /// then act as its remote (youtube.rs).
+    pub fn youtube_in_front(&self) -> bool {
+        self.active.as_ref().is_some_and(|window| window.app_id == crate::youtube::APP_ID)
+    }
+
+    /// Whether YouTube's window is open at all.
+    pub fn youtube_open(&self) -> bool {
+        self.windows.iter().any(|window| window.app_id == crate::youtube::APP_ID)
+    }
+
     pub fn player_in_front(&self) -> bool {
         self.active.as_ref().is_some_and(|window| window.app_id == crate::jellyfin::PLAYER_APP_ID)
     }
@@ -131,7 +142,7 @@ const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "St
 
 /// Apps that always fill the TV. If one leaves full screen (some do from
 /// their own menus), it is put back.
-const KEEP_FULLSCREEN: [&str; 3] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv"];
+const KEEP_FULLSCREEN: [&str; 4] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv", crate::youtube::APP_ID];
 
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();

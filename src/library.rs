@@ -239,7 +239,7 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
 }
 
 fn apps() -> Vec<Item> {
-    let app = |title: &str, line: &str, command: &str, window: Match, icon: &str, from: u32, to: u32| Item {
+    let app = |title: &str, line: &str, command: &str, window: Match, icon: Option<PathBuf>, from: u32, to: u32| Item {
         title: title.into(),
         line: line.into(),
         tile: None,
@@ -247,7 +247,7 @@ fn apps() -> Vec<Item> {
         command: command.into(),
         window: Some(window),
         is_running_game: false,
-        brand: Some(Brand { icon: icon_path(icon), from, to }),
+        brand: Some(Brand { icon, from, to }),
         media: None,
         connects_jellyfin: false,
         opens_search: false,
@@ -261,7 +261,7 @@ fn apps() -> Vec<Item> {
             "Games, store and friends, in Big Picture",
             &steam_command("steam://open/bigpicture"),
             Match::titled("steamwebhelper", "Steam Big Picture Mode"),
-            "steam",
+            icon_path("steam"),
             0x171a21,
             0x1b2838,
         ),
@@ -272,16 +272,25 @@ fn apps() -> Vec<Item> {
             // and plays through mpv.
             "jellyfin-desktop --tv --fullscreen",
             Match::app("org.jellyfin.JellyfinDesktop"),
-            "org.jellyfin.JellyfinDesktop",
+            icon_path("org.jellyfin.JellyfinDesktop"),
             0x1d0f2a,
             0x062636,
+        ),
+        app(
+            "YouTube",
+            "Recommended, subscriptions and casting, in YouTube's TV app",
+            &crate::youtube::command(crate::youtube::TV_URL),
+            Match::app(crate::youtube::APP_ID),
+            play_icon(),
+            0x2a0d12,
+            0x170b16,
         ),
         app(
             "Browser",
             "Chrome, for anything with a web page",
             &browser_command(),
             Match::app(crate::windows::BROWSER_APP_ID),
-            "google-chrome",
+            icon_path("google-chrome"),
             0x111a2e,
             0x0f1f17,
         ),
@@ -520,6 +529,19 @@ fn grid() -> Option<PathBuf> {
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4">{squares}</g></svg>"##
         );
+        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+    }
+    Some(path)
+}
+
+/// A play button for the YouTube tile, in the thin lines of the Search and
+/// Settings tiles' icons (rose, for YouTube), written to the cache as an SVG
+/// so it is drawn like the app icons. Written again whenever it changes.
+fn play_icon() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/youtube-play.svg");
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#f38ba8" stroke-width="3.5" stroke-linejoin="round"><rect x="5" y="13" width="54" height="38" rx="11"/><path d="M27 23 L41 32 L27 41 Z"/></g></svg>"##;
+    if fs::read_to_string(&path).ok().as_deref() != Some(svg) {
+        fs::create_dir_all(path.parent()?).ok()?;
         write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
     }
     Some(path)

@@ -13,7 +13,7 @@ launches things. Everything under "Planned" is not written yet.
 ## What it does today
 
 - Starts the Home row like an app launcher: Steam Big Picture first, then
-  Jellyfin and the browser, then up to four other installed players, games
+  Jellyfin, YouTube and the browser, then up to four other installed players, games
   and web apps, **All apps** and **Settings** last. The installed apps are
   read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
   with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
@@ -271,6 +271,54 @@ through a virtual US keyboard, which has no keys for accents, so Alt only
 works on the search page, where the keyboard edits the field directly. There,
 OK and Start go to the results. Over the home screen itself OK just puts the
 keyboard away.
+
+## YouTube
+
+The **YouTube** tile opens YouTube's own TV app (youtube.com/tv), the one
+smart TVs and consoles run: Home with your recommended videos (go back to it
+to refresh), subscriptions, search with its own on-screen keyboard, and
+casting from your phone. It runs in Chrome, full screen, in a profile of its
+own (`~/.local/share/molcajete/youtube`), so it stays signed in and never
+mixes with the Browser tile's tabs. Chrome tells YouTube it is a TV (a Tizen
+user agent on top of the real Chrome version); without that, youtube.com/tv
+sends it to the desktop site.
+
+To sign in, choose Sign in in YouTube's menu: it shows a code and a QR code
+for yt.be/activate, which you open on your phone. That is Google's own sign-in
+for TVs, so a Premium account plays without ads, as on any TV.
+
+While YouTube is in front the controller is its remote:
+
+| Button | In YouTube |
+|---|---|
+| D-pad, left stick | Move (repeats when held) |
+| A | Select |
+| B | Back (Escape) |
+| X | Play or pause |
+| Home button, Select + Start | Back to the home screen; YouTube keeps playing in the background |
+| Select + Y | The on-screen keyboard (YouTube's search has its own, too) |
+
+A TV remote that is a keyboard underneath, as most PC and Bluetooth remotes
+are, works in it directly: arrows, Enter and Back.
+
+### Casting from a phone
+
+Two ways, both YouTube's own:
+
+- **Link with TV code:** in YouTube on the TV, Settings > Link with TV code;
+  on the phone, YouTube's Settings > Watch on TV > Enter TV code. After that
+  the phone's cast button lists this TV whenever YouTube is open on it. This
+  goes through YouTube's servers, so it needs nothing more on this machine.
+- **Found on the network:** the home screen also answers the YouTube app's
+  search for TVs on the same Wi-Fi (DIAL, the protocol smart TVs use), under
+  the machine's host name (`MOLCAJETE_DIAL_NAME` gives it another). Casting
+  then opens YouTube on the TV even when it was not open, in front of
+  whatever was showing. The firewall has to let in UDP port 1900 (SSDP) and
+  TCP port 56790. `MOLCAJETE_DIAL=0` turns this off; a test copy only runs it
+  when `MOLCAJETE_DIAL_PORT` gives it a port of its own.
+
+This is not Google Cast: a Chromecast's own protocol only works on devices
+Google has certified, so apps other than YouTube will not list this machine.
 
 ## The browser
 
