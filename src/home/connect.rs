@@ -6,6 +6,10 @@ use super::*;
 impl Home {
     /// Signs in with a saved session, or offers the Connect tile.
     pub(super) fn start_jellyfin(&mut self) {
+        // A test copy leaves the cache as it is.
+        if !crate::dry_launch() {
+            jellyfin::prune_pictures();
+        }
         let events = self.events.clone();
         match Session::load() {
             // A server that is not answering yet (still starting after a

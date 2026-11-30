@@ -435,6 +435,7 @@ pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, to
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/jellyfin");
     let path = dir.join(picture_name(owner, kind, tag, width));
     if path.exists() {
+        used(&path);
         return Some(path);
     }
     if !download {
@@ -460,9 +461,111 @@ pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, to
     Some(path)
 }
 
+/// The most the picture cache may hold; past it the pictures used longest
+/// ago go first.
+const PICTURES_CAP: u64 = 400 * 1024 * 1024;
+/// How often a picture in use has its file's time brought up to date.
+const MARK_USED_EVERY: Duration = Duration::from_secs(60 * 60);
+/// An untagged copy unused this long goes: well past `MARK_USED_EVERY`, so
+/// one in use is never taken for unused.
+const UNTAGGED_UNUSED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+/// Notes that a kept picture is still in use (its file's time, at most once
+/// an hour), so pruning goes by when it was last wanted, not downloaded.
+fn used(path: &std::path::Path) {
+    let stale = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age > MARK_USED_EVERY);
+    if stale {
+        let _ = std::fs::File::options().write(true).open(path).and_then(|file| file.set_modified(std::time::SystemTime::now()));
+    }
+}
+
+/// Trims the picture cache, on a thread of its own: the copies kept from
+/// before pictures were named by their tag (unused for two days), then, past
+/// `PICTURES_CAP`, the pictures used longest ago, each with its 16:9 cut.
+pub fn prune_pictures() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+    std::thread::spawn(move || {
+        let removed = prune_in(&home.join(".cache/molcajete/jellyfin"), PICTURES_CAP, std::time::SystemTime::now());
+        for path in &removed {
+            crate::library::forget_tile_picture(path);
+        }
+        if !removed.is_empty() {
+            eprintln!("molcajete: picture cache: {} old pictures removed", removed.len());
+        }
+    });
+}
+
+/// `prune_pictures` in `dir`, as of `now`; returns what it removed.
+fn prune_in(dir: &std::path::Path, cap: u64, now: std::time::SystemTime) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut kept: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || path.extension().is_none_or(|extension| extension != "jpg") {
+            continue;
+        }
+        let at = meta.modified().unwrap_or(now);
+        let idle = now.duration_since(at).unwrap_or_default();
+        // "<owner>-<kind>-<width>": no tag in it.
+        let untagged = path.file_stem().is_some_and(|stem| stem.to_string_lossy().split('-').count() == 3);
+        // One that cannot be removed still counts against the cap.
+        if untagged && idle > UNTAGGED_UNUSED && std::fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        } else {
+            kept.push((path, meta.len(), at));
+        }
+    }
+    let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
+    kept.sort_by_key(|(_, _, at)| *at);
+    for (path, len, _) in kept {
+        if total <= cap {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            removed.push(path);
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
-    use super::picture_name;
+    use super::{picture_name, prune_in};
+
+    #[test]
+    fn the_cache_loses_old_untagged_copies_then_the_longest_unused() {
+        let dir = std::env::temp_dir().join(format!("molcajete-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        let hours = |h: u64| now - std::time::Duration::from_secs(h * 3600);
+        let file = |name: &str, len: usize, at: std::time::SystemTime| {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![0u8; len]).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+        };
+        file("a-Backdrop-1920.jpg", 10, hours(50)); // untagged, unused for over two days: goes
+        file("b-Thumb-720.jpg", 10, hours(26)); // untagged, used yesterday: stays
+        file("c-t1-Backdrop-1920.jpg", 100, hours(30)); // the longest unused: goes for the cap
+        file("d-t2-Thumb-720.jpg", 100, hours(5));
+        file("e-t3-Primary-480.jpg", 100, hours(1));
+        file("notes.txt", 10, hours(100)); // not a picture: left alone
+        let mut removed: Vec<String> =
+            prune_in(&dir, 250, now).iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        removed.sort();
+        assert_eq!(removed, ["a-Backdrop-1920.jpg", "c-t1-Backdrop-1920.jpg"]);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["b-Thumb-720.jpg", "d-t2-Thumb-720.jpg", "e-t3-Primary-480.jpg", "notes.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_picture_is_kept_under_its_tag() {
