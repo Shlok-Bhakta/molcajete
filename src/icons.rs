@@ -161,6 +161,8 @@ pub enum Button {
     Start,
     /// The view button, which games call Select or Back.
     Select,
+    /// The Xbox button.
+    Home,
     /// The d-pad's left and right, or up and down.
     LeftRight,
     UpDown,
@@ -187,6 +189,7 @@ impl Button {
             Button::RT => file!("rt_outline"),
             Button::Start => file!("button_menu_outline"),
             Button::Select => file!("button_view_outline"),
+            Button::Home => file!("guide_outline"),
             Button::LeftRight => file!("dpad_horizontal_outline"),
             Button::UpDown => file!("dpad_vertical_outline"),
             Button::RightStick => file!("stick_r"),

@@ -19,6 +19,7 @@ use gpui::{AnyElement, Context, Div, Window, div, hsla, prelude::*, px, rgb};
 
 use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
 use crate::{
+    icons::{self, Button},
     input::Nav,
     motion::{self, Presence, ease},
     settings::{audio, power},
@@ -366,7 +367,7 @@ impl Home {
                     .child(header)
                     .child(div().flex().flex_col().gap(u(10.)).children(row_views)),
             )
-            .child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child("B or the home button to close"));
+            .child(icons::line([Button::B.into(), "or".into(), Button::Home.into(), "to close".into()], u(26.), rgb(OVERLAY)));
         // The screen behind steps back while the panel is up.
         Some(
             div()
@@ -424,13 +425,15 @@ impl Home {
             }
             Row::Settings => ("All settings", None, text(if focused { "›".into() } else { String::new() })),
             Row::SleepNow => {
-                let sub = quick.confirming().then(|| "Press A again to sleep".to_string());
-                ("Sleep now", sub, text(if focused { "›".into() } else { String::new() }))
+                ("Sleep now", None, text(if focused { "›".into() } else { String::new() }))
             }
         };
         let label_color = if row == Row::SleepNow && quick.confirming() { rgb(RED) } else { words };
         let grow = if focused { moved } else { 0. };
-        let height = if sub.is_some() { 112. } else { 84. };
+        // "Press (A) again to sleep" under Sleep now, with the button drawn.
+        let confirm = (row == Row::SleepNow && quick.confirming())
+            .then(|| icons::line(["Press".into(), Button::A.into(), "again to sleep".into()], u(26.), rgb(TEXT).opacity(0.5)));
+        let height = if sub.is_some() || confirm.is_some() { 112. } else { 84. };
         div()
             .relative()
             .h(u(height))
@@ -445,7 +448,8 @@ impl Home {
                     .flex_col()
                     .min_w_0()
                     .child(div().text_size(u(40.)).text_color(label_color).child(label))
-                    .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).child(sub))),
+                    .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).child(sub)))
+                    .children(confirm),
             )
             .child(div().flex_none().child(right))
     }
