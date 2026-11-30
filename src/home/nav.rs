@@ -118,7 +118,7 @@ impl Home {
                 if let Some(find) = &self.focused().window
                     && self.running(self.focused())
                 {
-                    launch(&find.stop());
+                    windows::stop(find.clone());
                     if find.app_id.starts_with("steam_app_") {
                         self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
                     }
