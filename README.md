@@ -181,7 +181,8 @@ timeline shows the time left and when the video will end. In a chapter named Ope
 up for a few seconds: A skips it, B dismisses it. When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
 a card shows the next episode and starts it after 10 seconds, or at the end of
-the file; A starts it now, B dismisses it.
+the file; A starts it now, B dismisses it. The next episode opens in the same
+player window, so the home screen never shows in between.
 
 Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or
