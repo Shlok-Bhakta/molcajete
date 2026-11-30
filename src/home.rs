@@ -278,7 +278,9 @@ enum Event {
     /// The network and the controllers' batteries, read again.
     Status(status::Status),
     /// The sound, for the quick settings panel.
-    QuickAudio(Result<crate::settings::audio::Audio, String>),
+    /// From the panel whose `alive` flag this is: a closed panel's reads
+    /// do not reach the next one.
+    QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
     Cast(crate::dial::Cast),
 }
@@ -805,7 +807,7 @@ impl Home {
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
             Event::Settings(page, update) => self.on_settings_update(page, update),
             Event::Status(status) => self.on_status(status),
-            Event::QuickAudio(audio) => self.on_quick_audio(audio),
+            Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
             Event::Failed(error) => {
                 self.connect_code = None;
