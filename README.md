@@ -226,8 +226,10 @@ home screen builds.
 
 ## Run it
 
-It needs Linux with Wayland and a Vulkan driver, and mpv with OpenGL (EGL)
-for Jellyfin videos.
+It needs Linux with a Wayland compositor that offers wlr foreign-toplevel
+management (labwc, sway, Hyprland), a Vulkan driver, and mpv with OpenGL
+(EGL) for Jellyfin videos. `wlrctl` is used only if the compositor will not
+answer that way.
 
 ```sh
 nix run github:Shlok-Bhakta/molcajete              # full screen
