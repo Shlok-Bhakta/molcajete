@@ -27,7 +27,7 @@ use corner::{clock, clock_at};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -259,6 +259,11 @@ pub struct Home {
     /// Set while a video stops before sleeping: which playback, and until
     /// when to wait for it.
     sleep_after_stop: Option<(Option<u64>, Instant)>,
+    /// What logind last said about sleeping (`quick::SLEEP_ASKING`...),
+    /// asked when quick settings open.
+    sleep_answer: Arc<AtomicU8>,
+    /// How many times that has been asked.
+    sleep_asks: Arc<AtomicU64>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -458,6 +463,8 @@ impl Home {
             status: status::Status::default(),
             low_batteries: status::LowWatch::kept(),
             sleep_after_stop: None,
+            sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
+            sleep_asks: Arc::new(AtomicU64::new(0)),
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
@@ -559,6 +566,14 @@ impl Home {
             self.suspend();
         }
         self.sleep.woke(Instant::now(), sleep::since_boot());
+        // Set before logind said this machine may not sleep: at its end it
+        // would only stop the video. It is called off as soon as that is known.
+        let refused = self.sleep_answer.load(Ordering::Relaxed) == quick::SLEEP_OFF;
+        if refused && self.sleep.left(Instant::now()).is_some() {
+            self.sleep.choose(0, Instant::now());
+            self.notify("Sleep timer off", "This machine's settings don't allow sleep", LAVENDER);
+            return;
+        }
         match self.sleep.tick(Instant::now()) {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {
