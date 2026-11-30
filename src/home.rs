@@ -283,6 +283,8 @@ enum Event {
     QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
     Cast(crate::dial::Cast),
+    /// The machine did not go to sleep, and why (quick.rs).
+    SleepFailed(String),
 }
 
 impl Home {
@@ -748,7 +750,7 @@ impl Home {
                 // now it can sleep. An earlier video's late stop does not count.
                 if self.sleep_after_stop.is_some_and(|(waiting, _)| waiting == Some(playback)) {
                     self.sleep_after_stop = None;
-                    quick::suspend();
+                    self.suspend();
                 }
                 self.reload_watch_data()
             }
@@ -808,6 +810,7 @@ impl Home {
             Event::Settings(page, update) => self.on_settings_update(page, update),
             Event::Status(status) => self.on_status(status),
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
+            Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),
             Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
             Event::Failed(error) => {
                 self.connect_code = None;
@@ -873,7 +876,7 @@ impl Home {
         // The video's stop never came back: sleep anyway.
         if self.sleep_after_stop.is_some_and(|(_, until)| Instant::now() >= until) {
             self.sleep_after_stop = None;
-            quick::suspend();
+            self.suspend();
         }
         self.sleep.woke(Instant::now(), sleep::since_boot());
         match self.sleep.tick(Instant::now()) {
