@@ -74,6 +74,14 @@ const LIBRARY: Duration = Duration::from_secs(30);
 
 /// What a request that got no answer says.
 const NOT_ANSWERING: &str = "Jellyfin is not answering";
+/// What a request says once the server no longer accepts this sign-in.
+pub const SIGNED_OUT: &str = "Jellyfin sign-in expired";
+
+/// Whether a failed request says the sign-in was revoked, so the home screen
+/// signs out now rather than at the next start.
+pub fn signed_out(error: &str) -> bool {
+    error == SIGNED_OUT
+}
 
 /// A failed request in words for the TV: a server that is stopped, still
 /// starting or out of reach is "not answering", not an OS error number.
@@ -82,6 +90,8 @@ fn words(error: ureq::Error) -> String {
         ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => NOT_ANSWERING.into(),
         // A proxy in front of a server that is down or starting says so.
         ureq::Error::StatusCode(502..=504) => NOT_ANSWERING.into(),
+        // The server refused the token: revoked, or the user removed.
+        ureq::Error::StatusCode(401) => SIGNED_OUT.into(),
         // The connection lost while the answer was being read as JSON (not
         // an answer too big, which reaches serde as an I/O error too).
         ureq::Error::Json(error) if error.io_error_kind().is_some_and(connection_lost) => NOT_ANSWERING.into(),
@@ -286,7 +296,7 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 
 #[cfg(test)]
 mod sign_in_tests {
-    use super::{SignIn, Value, sign_in, words};
+    use super::{SignIn, Value, sign_in, signed_out, words};
 
     /// An answer over the size limit, as ureq passes it to serde.
     struct TooBig;
@@ -313,6 +323,11 @@ mod sign_in_tests {
         assert_eq!(words(ureq::Error::ConnectionFailed), "Jellyfin is not answering");
         assert_eq!(words(ureq::Error::StatusCode(503)), "Jellyfin is not answering");
         assert_ne!(words(ureq::Error::StatusCode(404)), "Jellyfin is not answering");
+        // A refused sign-in, mid-session, is told apart from everything else.
+        assert!(signed_out(&words(ureq::Error::StatusCode(401))));
+        for other in [ureq::Error::StatusCode(403), ureq::Error::StatusCode(500), ureq::Error::ConnectionFailed] {
+            assert!(!signed_out(&words(other)));
+        }
         // Cut off while reading the answer, as against an answer that is not JSON.
         let cut = serde_json::from_reader::<_, Value>(std::io::Read::chain(&b"{\"a\":"[..], FailingReader)).unwrap_err();
         assert_eq!(words(ureq::Error::Json(cut)), "Jellyfin is not answering");

@@ -158,6 +158,11 @@ impl Home {
                 self.notify(format!("{title} did not start"), why, RED);
             }
             Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
+            // Signed out from now on, as at a start with a revoked sign-in.
+            Event::SignedOut => {
+                self.jellyfin = None;
+                return self.on_event(Event::Failed(jellyfin::SIGNED_OUT.into()), cx);
+            }
             Event::Failed(error) => {
                 self.connect_code = None;
                 // Shelves remembered from last time are no use signed out.

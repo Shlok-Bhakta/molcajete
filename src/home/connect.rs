@@ -30,7 +30,7 @@ impl Home {
                     while !events.is_closed() {
                         let event = match session.check() {
                             jellyfin::SignIn::Valid => Event::SignedIn(session),
-                            jellyfin::SignIn::Expired => Event::Failed("Jellyfin sign-in expired".into()),
+                            jellyfin::SignIn::Expired => Event::Failed(jellyfin::SIGNED_OUT.into()),
                             jellyfin::SignIn::Unreachable => {
                                 if !std::mem::replace(&mut told, true)
                                     && events.unbounded_send(Event::Waiting("Jellyfin is not answering yet".into())).is_err()
@@ -101,6 +101,11 @@ impl Home {
                 let asked = ask_number();
                 let read = match jellyfin::shelves(&session) {
                     Ok(shelves) => events.unbounded_send(Event::Shelves(asked, shelves)).is_ok(),
+                    // Revoked while signed in: say so now, and stop reading.
+                    Err(error) if jellyfin::signed_out(&error) => {
+                        let _ = events.unbounded_send(Event::SignedOut);
+                        return;
+                    }
                     Err(error) => {
                         eprintln!("molcajete: could not read Jellyfin: {error}");
                         false
