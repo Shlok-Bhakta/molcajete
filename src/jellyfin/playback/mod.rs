@@ -582,12 +582,12 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // them while it waits, its window minimized out of sight; the home
         // screen brings it forward when the video first reports.
         args.push("--window-minimized=yes".into());
-    }
-    // NVIDIA's decoder hands frames to OpenGL through CUDA. Loaded with the
-    // window rather than on the first file; mpv would otherwise load only
-    // that one anyway. (mpv calls this option a debugging one.)
-    if std::path::Path::new("/proc/driver/nvidia").exists() {
-        args.push("--gpu-hwdec-interop=cuda".into());
+        // NVIDIA's decoder hands frames to OpenGL through CUDA: loaded with
+        // the window rather than on the first file. (mpv calls this option
+        // a debugging one; a fresh mpv keeps choosing for itself.)
+        if std::path::Path::new("/proc/driver/nvidia").exists() {
+            args.push("--gpu-hwdec-interop=cuda".into());
+        }
     }
     args.push(format!("--input-ipc-server={}", socket.display()));
     args

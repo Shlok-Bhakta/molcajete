@@ -19,6 +19,7 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+        self.reveal = Some(playback);
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }

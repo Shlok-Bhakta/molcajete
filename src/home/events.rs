@@ -89,18 +89,27 @@ impl Home {
                     });
                 }
             }
-            Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
+            Event::Player(playback, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
+                    let reveal = self.reveal == Some(playback);
+                    let behind = !reveal && !self.screen.player_in_front();
                     let first = handle.update(cx, |view, _, cx| {
                         let first = view.starting();
                         view.report(position, duration, paused);
+                        // The home screen was chosen while it started, and
+                        // mpv stayed behind it.
+                        if first && behind {
+                            view.in_front = false;
+                        }
                         cx.notify();
                         first
                     });
                     // A spare mpv plays its first video in the window it
                     // opened minimized (spare.rs): it comes forward now,
-                    // when its window surely exists.
-                    if first.unwrap_or(false) && !self.screen.player_in_front() {
+                    // when its window surely exists. Asked even if mpv
+                    // looks in front already, which may be the last one.
+                    if first.unwrap_or(false) && reveal {
+                        self.reveal = None;
                         launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
                     }
                 }

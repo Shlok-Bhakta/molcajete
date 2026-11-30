@@ -223,6 +223,10 @@ pub struct Home {
     player: Option<WindowHandle<PlayerView>>,
     /// Which playback the controls belong to.
     playback: Option<u64>,
+    /// The playback whose mpv comes forward when it first reports: a spare
+    /// plays its first video in a window it opened minimized. Not if the
+    /// home screen was chosen while it started.
+    reveal: Option<u64>,
     /// When B last stopped a video (see `LEFT_VIDEO_FOR`, `BACK_GUARD`).
     left_video: Option<Instant>,
     /// The number of the newest short-list read applied.
@@ -436,6 +440,7 @@ impl Home {
             was_idle: false,
             player: None,
             playback: None,
+            reveal: None,
             left_video: None,
             shelves_asked: 0,
             search: None,

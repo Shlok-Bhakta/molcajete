@@ -97,6 +97,7 @@ impl Home {
                 self.stay_home = Some(Instant::now() + STAY_HOME);
             }
             if video {
+                self.reveal = None;
                 self.player_behind(cx);
             }
         } else {
