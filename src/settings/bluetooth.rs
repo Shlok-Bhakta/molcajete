@@ -163,23 +163,38 @@ pub fn set_power(on: bool) -> Result<String, String> {
     run::change("bluetoothctl", &["power", if on { "on" } else { "off" }], None)
 }
 
-/// The one scan, while it runs. A scan lasts as long as the bluetoothctl
-/// that asked for it, so it is a child kept here until it ends.
-fn scan_child() -> &'static Mutex<Option<Child>> {
-    static SCAN: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
-    SCAN.get_or_init(|| Mutex::new(None))
+/// The scans running. A scan lasts as long as the bluetoothctl that asked
+/// for it, so each is a child kept here until it ends. Usually one; two
+/// while a longer one takes over (`keep_scanning`).
+fn scan_children() -> &'static Mutex<Vec<Child>> {
+    static SCANS: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
+    SCANS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// Looks for devices for `seconds`. Scanning changes nothing, so a test copy
-/// may do it too.
+/// Forgets the scans that have ended; true if one still runs.
+fn any_running(scans: &mut Vec<Child>) -> bool {
+    scans.retain_mut(|child| child.try_wait().ok().flatten().is_none());
+    !scans.is_empty()
+}
+
+/// Looks for devices for `seconds`, unless a scan is already running.
+/// Scanning changes nothing, so a test copy may do it too.
 pub fn scan(seconds: u32) -> Result<(), String> {
+    start_scan(seconds, false)
+}
+
+/// Looks for devices for `seconds` from now, also when a scan is already
+/// running (it may end sooner): pairing needs the device seen throughout.
+pub fn keep_scanning(seconds: u32) -> Result<(), String> {
+    start_scan(seconds, true)
+}
+
+fn start_scan(seconds: u32, longer: bool) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
-    let mut scan = scan_child().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(child) = scan.as_mut()
-        && child.try_wait().ok().flatten().is_none()
-    {
+    let mut scans = scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if any_running(&mut scans) && !longer {
         return Ok(());
     }
     let child = Command::new("bluetoothctl")
@@ -190,24 +205,22 @@ pub fn scan(seconds: u32) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("bluetoothctl: {error}"))?;
-    *scan = Some(child);
+    // A scan already running is left to run out by itself: BlueZ keeps
+    // looking while any of them asks, so the devices stay in sight as long
+    // as the new one has started before the old one ends (it has seconds).
+    scans.push(child);
     Ok(())
 }
 
 /// Whether our scan is still running.
 pub fn scanning() -> bool {
-    let mut scan = scan_child().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let running = scan.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_none());
-    if !running {
-        *scan = None;
-    }
-    running
+    any_running(&mut scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
 /// Stops the scan (the Settings page closed).
 pub fn stop_scan() {
-    let mut scan = scan_child().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(mut child) = scan.take() {
+    let mut scans = scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for mut child in scans.drain(..) {
         let _ = child.kill();
         let _ = child.wait();
     }

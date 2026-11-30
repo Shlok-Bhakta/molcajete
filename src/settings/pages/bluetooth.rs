@@ -62,7 +62,7 @@ impl Settings {
         if !device.paired {
             // Keep looking while it pairs: a device that stops being seen
             // cannot be paired with.
-            let _ = bluetooth::scan(40);
+            let _ = bluetooth::keep_scanning(40);
             self.say(format!("Pairing with {name}. Keep it in pairing mode."), false);
             let worked = format!("{name} is paired and connected");
             self.spawn(Key::Bt(address.clone()), "Pairing…".into(), worked, part::BLUETOOTH | part::PADS, Failed::Say, move || {
