@@ -448,7 +448,7 @@ impl Home {
             quick: None,
             sleep: sleep::SleepTimer::default(),
             status: status::Status::default(),
-            low_batteries: status::LowWatch::default(),
+            low_batteries: status::LowWatch::kept(),
             sleep_after_stop: None,
         };
         home.start_jellyfin();
