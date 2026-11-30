@@ -870,10 +870,19 @@ fn next_shelf(shelf: usize, count: usize, up: bool, wrap: bool) -> usize {
 }
 
 fn launch(command: &str) {
+    let window_command = command.starts_with("wlrctl toplevel ");
     // Window commands only reach the compositor this copy runs in, so a test
     // copy keeps them; anything else is only logged.
-    if crate::dry_launch() && !command.starts_with("wlrctl toplevel ") {
+    if crate::dry_launch() && !window_command {
         return eprintln!("molcajete: would run: {command}");
+    }
+    // A window command answers at once; one that hangs is killed rather than
+    // left behind, one process and thread per press. Apps run for as long
+    // as they like.
+    if window_command {
+        let command = command.to_string();
+        std::thread::spawn(move || crate::tools::sh_within(&command, Duration::from_secs(2)));
+        return;
     }
     match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
         Ok(mut child) => {
