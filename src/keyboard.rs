@@ -18,6 +18,7 @@ use layout::{COLUMNS, Cap, ROWS, SLOTS, Slot};
 
 use crate::{
     grab::{Dir, Key},
+    icons::{self, Button},
     sound::{self, Sound},
 };
 
@@ -197,15 +198,23 @@ fn key_for(character: char) -> Option<(KeyCode, bool)> {
 
 // ------------------------------------------------------------------ view --
 
-/// The help line under the keys. It names every button the keyboard uses
-/// where it is shown.
-pub fn help(direct: bool) -> &'static str {
+/// The help line under the keys: each button the keyboard uses where it is
+/// shown, as its glyph, and what it does.
+pub fn help(direct: bool) -> Vec<(&'static [Button], &'static str)> {
+    let mut items: Vec<(&'static [Button], &'static str)> =
+        vec![(&[Button::A][..], "press"), (&[Button::B], "close"), (&[Button::LB], "delete"), (&[Button::RB], "space"), (&[Button::LT], "shift")];
     if direct {
-        "A press · B close · LB delete · RB space · LT shift · RT accents · Start results"
+        items.extend([(&[Button::RT][..], "accents"), (&[Button::Start], "results")]);
     } else {
-        "A press · B close · LB delete · RB space · LT shift · X next field · Y previous field · \
-         right stick moves the text cursor · Start enter · R3 top or bottom"
+        items.extend([
+            (&[Button::X][..], "next field"),
+            (&[Button::Y], "previous field"),
+            (&[Button::RightStick], "text cursor"),
+            (&[Button::Start], "enter"),
+            (&[Button::R3], "top or bottom"),
+        ]);
     }
+    items
 }
 
 fn ease_out(since: Option<Instant>, length: Duration) -> f32 {
@@ -414,7 +423,7 @@ impl Render for KeyboardView {
                     .border_2()
                     .border_color(rgb(OVERLAY))
                     .child(grid)
-                    .child(div().text_size(u(18.)).text_color(rgb(SUBTEXT)).child(help(board.direct))),
+                    .child(icons::hints(help(board.direct), u(18.), rgb(SUBTEXT))),
             )
     }
 }
@@ -504,18 +513,19 @@ mod tests {
 
     #[test]
     fn help_names_the_buttons() {
+        let says = |direct: bool, button: Button, words: &str| help(direct).iter().any(|(buttons, what)| buttons == &[button] && *what == words);
+        let names = |direct: bool, button: Button| help(direct).iter().any(|(buttons, _)| buttons.contains(&button));
         for direct in [false, true] {
-            let help = help(direct);
-            for name in ["A press", "B close", "LB delete", "RB space", "LT shift"] {
-                assert!(help.contains(name), "{name} missing from {help}");
+            for (button, words) in [(Button::A, "press"), (Button::B, "close"), (Button::LB, "delete"), (Button::RB, "space"), (Button::LT, "shift")] {
+                assert!(says(direct, button, words), "{button:?} {words} missing");
             }
             // Alt is only offered where it works; the rest only where they do.
-            assert_eq!(help.contains("RT"), direct);
-            for elsewhere in ["X next field", "Y previous field", "right stick", "R3"] {
-                assert_eq!(help.contains(elsewhere), !direct, "{elsewhere}");
+            assert_eq!(names(direct, Button::RT), direct);
+            for elsewhere in [Button::X, Button::Y, Button::RightStick, Button::R3] {
+                assert_eq!(names(direct, elsewhere), !direct, "{elsewhere:?}");
             }
         }
-        assert!(help(false).contains("X next field") && help(false).contains("Y previous field"));
-        assert!(help(false).contains("Start enter") && help(true).contains("Start results"));
+        assert!(says(false, Button::X, "next field") && says(false, Button::Y, "previous field"));
+        assert!(says(false, Button::Start, "enter") && says(true, Button::Start, "results"));
     }
 }

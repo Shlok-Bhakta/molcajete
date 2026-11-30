@@ -68,7 +68,11 @@ copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
 The **Settings** tile, always last on the top row, opens a full-screen page
 with the sections down the left. Up and down pick a section, right or A go
 into its rows, B goes back out and then closes the page. Left and right
-change a choice or a slider; A opens, toggles or asks.
+change a choice or a slider; A opens, toggles or asks. Each section has its
+own colour and line icon. Rows are grouped under thin lines, and what a switch
+turns on (the networks under Wi-Fi, the devices under Bluetooth, the picture's
+settings under the screen) sits in under it. Facts such as Saved, Connected or
+a device's battery stand quieter on the right.
 
 - **Network:** the cable (A shows its address and can disconnect or
   reconnect it), the Wi-Fi switch, and the networks in range, strongest
@@ -80,7 +84,8 @@ change a choice or a slider; A opens, toggles or asks.
   forget), and "Look for devices", which lists what is nearby for 30 seconds;
   A on one pairs, trusts and connects it.
 - **Controllers:** the controllers plugged in or paired, a shortcut to pair a
-  Bluetooth one, and the buttons worth knowing.
+  Bluetooth one, and the buttons worth knowing, drawn as the controller's own
+  buttons.
 - **Sound:** the output, the volume, mute, and the interface sounds.
 - **Picture:** resolution, refresh rate, scale and variable refresh. Each
   change is tried first and goes back by itself after 15 seconds unless A
@@ -92,7 +97,9 @@ change a choice or a slider; A opens, toggles or asks.
   the home screen's picture cache.
 - **Activity:** live graphs of the last two minutes: processor, graphics,
   memory, temperatures, network and power, sampled once a second only while
-  the page is open.
+  the page is open. Over each graph is its peak in those two minutes. Power
+  is what the graphics card draws (from `nvidia-smi`), or without one, the
+  battery's charge or drain rate: not the whole machine.
 - **About:** the machine, its system and hardware, its address on the
   network, this home screen's version and the updater's status.
 
@@ -171,6 +178,10 @@ cargo run -- --windowed
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
 | Ctrl+Q | Quit |
 
+Hints on screen draw the buttons as an Xbox controller's, with A, B, X and Y
+in their own colours. `src/icons.rs` holds those glyphs and the line icons, for
+any screen to use.
+
 The on-screen keyboard has ES-DE's layout: digits, then qwerty, asdf and
 zxcv rows with every US symbol, a Delete key, a tall OK key, an Alt key, and
 Shift, Space, Clear and Cancel along the bottom. Left and right wrap around a
@@ -247,6 +258,11 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 
 MIT. The bundled Patrick Hand font is under the SIL Open Font License; see
 `assets/fonts/OFL.txt`. The interface sounds are generated in code.
+The controller button glyphs in `assets/glyphs` are from Kenney's
+[Input Prompts](https://kenney.nl/assets/input-prompts) (CC0, www.kenney.nl).
+The line icons in `assets/icons` are from [Lucide](https://lucide.dev)
+(ISC, © Lucide Contributors, portions © Cole Bemis as part of Feather; see
+`assets/icons/LICENSE`).
 The on-screen keyboard's layout, layers and controller map are ported from
 [ES-DE](https://gitlab.com/es-de/emulationstation-de)'s
 `GuiTextEditKeyboardPopup` (MIT, © 2014 Alec Lofquist, © 2020-2024 Leon

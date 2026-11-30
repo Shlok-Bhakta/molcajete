@@ -359,23 +359,17 @@ pub fn settings_tile() -> Item {
     }
 }
 
-/// A gear for the Settings tile, drawn like the magnifier: thin lavender
-/// lines only, written once to the cache as an SVG.
+/// A gear for the Settings tile: Lucide's (see src/icons.rs) in thin
+/// lavender lines like the magnifier's, written to the cache as an SVG so it
+/// is drawn like the app icons. Written again whenever the drawing changes.
 fn gear() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/settings.svg");
-    if !path.exists() {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/settings-gear.svg");
+    let svg = String::from_utf8_lossy(crate::icons::Icon::Gear.svg())
+        .replace("currentColor", "#b4befe")
+        .replace(r#"stroke-width="2""#, r#"stroke-width="1.9""#);
+    if fs::read_to_string(&path).ok().as_deref() != Some(svg.as_str()) {
         fs::create_dir_all(path.parent()?).ok()?;
-        let teeth: String = (0..8)
-            .map(|tooth| {
-                let angle = tooth as f32 * std::f32::consts::TAU / 8.;
-                let (sin, cos) = angle.sin_cos();
-                format!("M{:.1} {:.1} L{:.1} {:.1} ", 32. + cos * 17., 32. + sin * 17., 32. + cos * 25., 32. + sin * 25.)
-            })
-            .collect();
-        let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round"><circle cx="32" cy="32" r="15"/><circle cx="32" cy="32" r="6"/><path d="{teeth}"/></g></svg>"##
-        );
-        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+        write_atomic(&path, |temp| fs::write(temp, svg.as_bytes())).ok()?;
     }
     Some(path)
 }

@@ -12,6 +12,7 @@ use std::{
 };
 
 use super::run;
+use crate::icons::Icon;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
@@ -41,6 +42,22 @@ impl Device {
             "video-display" => "Screen",
             _ => "Device",
         }
+    }
+}
+
+/// The drawing for a kind of device (`Device::kind`).
+pub fn icon(kind: &str) -> Icon {
+    match kind {
+        "Controller" => Icon::Gamepad,
+        "Headphones" => Icon::Headphones,
+        "Speaker" => Icon::Speaker,
+        "Keyboard" => Icon::Keyboard,
+        "Mouse" => Icon::Mouse,
+        "Tablet" => Icon::Tablet,
+        "Phone" => Icon::Phone,
+        "Computer" => Icon::Laptop,
+        "Screen" => Icon::Monitor,
+        _ => Icon::Bluetooth,
     }
 }
 

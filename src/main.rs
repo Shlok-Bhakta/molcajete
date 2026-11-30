@@ -5,6 +5,7 @@
 mod detail;
 mod grab;
 mod home;
+mod icons;
 mod input;
 mod jellyfin;
 mod keyboard;
