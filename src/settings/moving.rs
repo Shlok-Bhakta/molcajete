@@ -265,149 +265,6 @@ impl Settings {
         }
     }
 
-    pub(super) fn connected_bluetooth(&self) -> usize {
-        match &self.state.bluetooth {
-            Some(Ok(bluetooth)) => bluetooth.devices.iter().filter(|device| device.connected).count(),
-            _ => 0,
-        }
-    }
-
-    pub(super) fn select_wifi(&mut self, ssid: String) -> Outcome {
-        let Some(Ok(network)) = &self.state.network else { return Outcome::Stay };
-        let Some(wifi) = network.networks.iter().find(|wifi| wifi.ssid == ssid).cloned() else { return Outcome::Stay };
-        let only = network.only_wifi_online();
-        // The one in use is found by the device's connection, whatever its
-        // profile is called.
-        let in_use = wifi.in_use.then(|| network.wifi_device.as_ref().map(|device| device.connection.clone())).flatten();
-        let profile = network
-            .profile_for(&ssid)
-            .or_else(|| in_use.and_then(|name| network.profiles.iter().find(|profile| profile.name == name)))
-            .cloned();
-        if wifi.in_use {
-            let mut body = vec![format!("Connected, signal {}%", wifi.signal)];
-            if let Some(address) = &network.wifi_details.address {
-                body.push(format!("Address {address}"));
-            }
-            if only {
-                body.push("Leaving it takes this console off the network.".into());
-            }
-            let mut buttons = Vec::new();
-            if let Some(profile) = profile {
-                buttons.push(("Disconnect".into(), Act::Down { uuid: profile.uuid.clone(), name: ssid.clone() }));
-                buttons.push(("Forget this network".into(), Act::Forget { uuid: profile.uuid, name: ssid.clone() }));
-            }
-            self.ask(&ssid, body, buttons);
-        } else if let Some(profile) = profile {
-            self.ask(
-                &ssid,
-                vec![format!("Saved, signal {}%", wifi.signal)],
-                vec![
-                    ("Connect".into(), Act::Up { uuid: profile.uuid.clone(), name: ssid.clone() }),
-                    ("Forget this network".into(), Act::Forget { uuid: profile.uuid, name: ssid.clone() }),
-                ],
-            );
-        } else if wifi.enterprise() {
-            self.say("This network needs a user name and a certificate. Set it up from a computer.", true);
-        } else if wifi.wep() {
-            self.say("This network uses old WEP security. Set it up from a computer.", true);
-        } else if wifi.secured() {
-            return self.ask_text(TextFor::Password { ssid, hidden: false });
-        } else {
-            self.join(ssid, None, false);
-        }
-        Outcome::Stay
-    }
-
-    pub(super) fn ask_cable(&mut self) {
-        let Some(Ok(network)) = &self.state.network else { return };
-        let Some(cable) = network.ethernet.clone() else { return };
-        let details = &network.ethernet_details;
-        let mut body = Vec::new();
-        if cable.connected() {
-            body.push(match &details.speed {
-                Some(speed) => format!("Connected at {}", network::speed_words(speed)),
-                None => "Connected".into(),
-            });
-            if let Some(address) = &details.address {
-                body.push(format!("Address {address}"));
-            }
-            if let Some(gateway) = &details.gateway {
-                body.push(format!("Router {gateway}"));
-            }
-        } else if cable.state == "unavailable" {
-            body.push("No cable is plugged in.".into());
-        } else {
-            body.push("A cable is plugged in but not connected.".into());
-        }
-        if let Some(hardware) = &details.hardware {
-            body.push(format!("Hardware address {hardware}"));
-        }
-        let mut buttons = Vec::new();
-        if cable.connected() {
-            if !network.wifi_device.as_ref().is_some_and(network::Device::connected) {
-                body.push("Disconnecting takes this console off the network.".into());
-            }
-            buttons.push(("Disconnect".into(), Act::DeviceDown(cable.name.clone())));
-        } else if cable.state != "unavailable" {
-            buttons.push(("Connect".into(), Act::DeviceUp(cable.name.clone())));
-        }
-        self.ask("Cable", body, buttons);
-    }
-
-    pub(super) fn select_bluetooth(&mut self, address: String) {
-        let Some(Ok(bluetooth)) = &self.state.bluetooth else { return };
-        let Some(device) = bluetooth.devices.iter().find(|device| device.address == address).cloned() else { return };
-        let name = device.name.clone();
-        if !device.paired {
-            // Keep looking while it pairs: a device that stops being seen
-            // cannot be paired with.
-            let _ = bluetooth::scan(40);
-            self.say(format!("Pairing with {name}. Keep it in pairing mode."), false);
-            let worked = format!("{name} is paired and connected");
-            self.spawn(Key::Bt(address.clone()), "Pairing…".into(), worked, part::BLUETOOTH | part::PADS, Failed::Say, move || {
-                bluetooth::pair(&address)
-            });
-            return;
-        }
-        let mut body = vec![format!("{}, {}", device.kind(), if device.connected { "connected" } else { "not connected" })];
-        if let Some(battery) = device.battery {
-            body.push(format!("Battery {battery}%"));
-        }
-        body.push("Forgetting it means pairing it again to use it.".into());
-        let toggle = if device.connected {
-            ("Disconnect".to_string(), Act::BtDisconnect { address: address.clone(), name: name.clone() })
-        } else {
-            ("Connect".to_string(), Act::BtConnect { address: address.clone(), name: name.clone() })
-        };
-        self.ask(&name, body, vec![toggle, ("Forget this device".into(), Act::BtForget { address, name: name.clone() })]);
-    }
-
-    pub(super) fn scan_bluetooth(&mut self) {
-        match bluetooth::scan(30) {
-            Ok(()) => {
-                sound::play(Sound::Select);
-                if let Some(Ok(bluetooth)) = &mut self.state.bluetooth {
-                    bluetooth.discovering = true;
-                }
-                self.refresh.fetch_or(part::BLUETOOTH, Ordering::Relaxed);
-            }
-            Err(error) => self.say(error, true),
-        }
-    }
-
-    /// Whether the picture can be changed now: not while a change is still
-    /// running or before the picture has been read again after one.
-    pub(super) fn picture_ready(&mut self) -> bool {
-        // The picture as read must be from after every change so far, from
-        // this page or a page closed before it.
-        let ready = PICTURE_PENDING.load(Ordering::SeqCst) == 0 && self.picture_read_after == Some(PICTURE_DONE.load(Ordering::SeqCst));
-        if !ready {
-            self.refresh.fetch_or(part::DISPLAY, Ordering::Relaxed);
-            self.say("One moment: the picture is still changing", false);
-        }
-        ready
-    }
-
     pub(super) fn open_pick(&mut self, key: &Key) {
         if !self.picture_ready() {
             return;
@@ -629,24 +486,6 @@ impl Settings {
         }
     }
 
-    pub(super) fn join(&mut self, ssid: String, password: Option<String>, hidden: bool) {
-        let device = match &self.state.network {
-            Some(Ok(network)) => network.wifi_device.as_ref().map(|device| device.name.clone()),
-            _ => None,
-        };
-        let failed = if password.is_some() { Failed::AskAgain { ssid: ssid.clone(), hidden } } else { Failed::Say };
-        // A WPA3-only network takes SAE, not a WPA2 key.
-        let sae = match &self.state.network {
-            Some(Ok(network)) => network.networks.iter().find(|wifi| wifi.ssid == ssid).is_some_and(network::Wifi::wpa3_only),
-            _ => false,
-        };
-        let key = if hidden { Key::WifiHidden } else { Key::Wifi(ssid.clone()) };
-        let worked = format!("Connected to {ssid}");
-        self.spawn(key, "Joining…".into(), worked, part::NETWORK, failed, move || {
-            network::join(&ssid, password.as_deref(), hidden, sae, device.as_deref()).map_err(|error| network::join_error(&error))
-        });
-    }
-
     /// Carries out a pop-up's choice.
     pub(super) fn act(&mut self, act: Act) -> Outcome {
         let say = Failed::Say;
@@ -737,21 +576,6 @@ impl Settings {
             }
         };
         self.try_picture(output.name.clone(), setup, next);
-    }
-
-    /// Applies a picture setup and asks whether to keep it.
-    pub(super) fn try_picture(&mut self, output: String, before: display::Setup, next: display::Setup) {
-        sound::play(Sound::Select);
-        let apply = output.clone();
-        let ticket =
-            self.start_change(Key::Screen, String::new(), String::new(), part::DISPLAY, Failed::EndTrial, move || display::apply(&apply, &next));
-        self.popup = Some(Popup::Trial { before, output, until: Instant::now() + TRIAL_TIME, at: 0, applied: false, ticket });
-        self.popup_at = Instant::now();
-    }
-
-    pub(super) fn revert_picture(&mut self, output: String, before: display::Setup, words: &str) {
-        let words = words.to_string();
-        self.spawn(Key::Screen, String::new(), words, part::DISPLAY, Failed::Say, move || display::apply(&output, &before));
     }
 
     /// Runs a change off the interface thread. The row says `busy` until it
