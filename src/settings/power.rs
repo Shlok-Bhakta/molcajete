@@ -81,6 +81,17 @@ pub fn parse_modes(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
 
+/// Whether this machine may go to sleep (its configuration can forbid it),
+/// or `None` when logind could not be asked.
+pub fn sleep_allowed() -> Option<bool> {
+    let out = run::read(
+        "busctl",
+        &["call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "CanSuspend"],
+    )
+    .ok()?;
+    Some(!matches!(parse_busctl_string(&out)?.as_str(), "no" | "na"))
+}
+
 /// Asks logind whether an action is allowed: "yes", "no", "challenge", "na".
 fn can(what: &str) -> String {
     let out = run::read(

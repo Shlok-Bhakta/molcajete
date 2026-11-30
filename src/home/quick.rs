@@ -10,7 +10,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +30,11 @@ use crate::{
 const CONFIRM_TIME: Duration = Duration::from_secs(4);
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
+/// What logind says about sleeping, as the panel learns it.
+const SLEEP_ASKING: u8 = 0;
+const SLEEP_ON: u8 = 1;
+const SLEEP_OFF: u8 = 2;
+const SLEEP_UNKNOWN: u8 = 3;
 /// How often the sound is read again while the panel is up.
 const AUDIO_EVERY: Duration = Duration::from_secs(3);
 /// One press of left or right on the volume.
@@ -78,6 +83,9 @@ pub(super) struct Quick {
     /// direction sends one change at a time instead of a pile of them.
     volume_wanted: Arc<Mutex<Option<f32>>>,
     alive: Arc<AtomicBool>,
+    /// What logind says about sleeping (`SLEEP_ASKING`...): when it is off,
+    /// Sleep now says so instead of offering it.
+    sleep: Arc<AtomicU8>,
 }
 
 impl Quick {
@@ -132,6 +140,19 @@ impl Home {
             std::thread::spawn(move || volume_loop(wanted, alive));
         }
         self.read_quick_audio(alive.clone());
+        let sleep = Arc::new(AtomicU8::new(SLEEP_ASKING));
+        {
+            let sleep = sleep.clone();
+            std::thread::spawn(move || {
+                let answer = match power::sleep_allowed() {
+                    Some(true) => SLEEP_ON,
+                    Some(false) => SLEEP_OFF,
+                    // Not known: offered as before, and a failure says so.
+                    None => SLEEP_UNKNOWN,
+                };
+                sleep.store(answer, Ordering::Relaxed);
+            });
+        }
         self.quick = Some(Quick {
             row,
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
@@ -142,6 +163,7 @@ impl Home {
             confirm: None,
             volume_wanted,
             alive,
+            sleep,
         });
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
@@ -285,7 +307,12 @@ impl Home {
                         self.open_settings(cx);
                     }
                     Row::SleepNow if nav == Nav::Select => {
-                        if quick.confirming() {
+                        let sleep = quick.sleep.load(Ordering::Relaxed);
+                        // Off, or still being asked when the second A comes:
+                        // stopping a video for a sleep that may not come.
+                        if sleep == SLEEP_OFF || (sleep == SLEEP_ASKING && quick.confirming()) {
+                            sound::play(Sound::Bump);
+                        } else if quick.confirming() {
                             self.close_quick();
                             self.go_to_sleep(cx);
                         } else {
@@ -394,6 +421,7 @@ impl Home {
     fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let quick = self.quick.as_ref().expect("the panel is open");
+        let sleep_off = quick.sleep.load(Ordering::Relaxed) == SLEEP_OFF;
         let hue = LAVENDER;
         let words = if focused { rgb(TEXT) } else { rgb(TEXT).opacity(0.66) };
         let tone = if focused { rgb(hue) } else { rgb(TEXT).opacity(0.6) };
@@ -434,14 +462,20 @@ impl Home {
                 ("Sleep timer", sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
             }
             Row::Settings => ("All settings", None, text(if focused { "›".into() } else { String::new() })),
+            Row::SleepNow if sleep_off => {
+                ("Sleep now", Some("This machine's settings don't allow it".to_string()), text("Off".into()))
+            }
             Row::SleepNow => {
                 ("Sleep now", None, text(if focused { "›".into() } else { String::new() }))
             }
         };
-        let label_color = if row == Row::SleepNow && quick.confirming() { rgb(RED) } else { words };
+        // A press before logind answered may have started the confirmation:
+        // with sleep off it is not shown.
+        let confirming = row == Row::SleepNow && quick.confirming() && !sleep_off;
+        let label_color = if confirming { rgb(RED) } else { words };
         let grow = if focused { moved } else { 0. };
         // "Press (A) again to sleep" under Sleep now, with the button drawn.
-        let confirm = (row == Row::SleepNow && quick.confirming())
+        let confirm = confirming
             .then(|| icons::line(["Press".into(), Button::A.into(), "again to sleep".into()], u(26.), rgb(TEXT).opacity(0.5)));
         let height = if sub.is_some() || confirm.is_some() { 112. } else { 84. };
         div()
