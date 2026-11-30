@@ -146,6 +146,17 @@ impl Home {
             Event::Status(status) => self.on_status(status, cx),
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),
+            Event::NotStarted(number, title, command, why) => {
+                // Not opening after all. If nothing has been handed over
+                // since, nothing is on its way either; otherwise the newer
+                // handoff is left alone.
+                self.opening.retain(|(_, started, _)| *started != command);
+                if number == self.launches {
+                    windows::handed_over_nothing();
+                    self.handed_over = None;
+                }
+                self.notify(format!("{title} did not start"), why, RED);
+            }
             Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
             Event::Failed(error) => {
                 self.connect_code = None;

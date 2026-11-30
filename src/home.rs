@@ -265,6 +265,9 @@ pub struct Home {
     /// What logind last said about sleeping (`quick::SLEEP_ASKING`...),
     /// asked when quick settings open.
     sleep_answer: Arc<AtomicU8>,
+    /// How many handoffs there have been (`hand_over`): an app's failure to
+    /// start only undoes the latest.
+    launches: u64,
     /// How many times that has been asked.
     sleep_asks: Arc<AtomicU64>,
 }
@@ -305,6 +308,8 @@ enum Event {
     Cast(crate::dial::Cast),
     /// The machine did not go to sleep, and why (quick.rs).
     SleepFailed(String),
+    /// App launch number `u64` did not start: its title, its command, and why.
+    NotStarted(u64, String, String, String),
 }
 
 impl Home {
@@ -468,6 +473,7 @@ impl Home {
             low_batteries: status::LowWatch::kept(),
             sleep_after_stop: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
+            launches: 0,
             sleep_asks: Arc::new(AtomicU64::new(0)),
         };
         home.start_jellyfin();
@@ -649,6 +655,9 @@ impl Home {
     /// Chrome would see them too while it opens.
     fn hand_over(&mut self, find: Option<&windows::Match>) {
         windows::handing_over();
+        // Numbered, so a late answer about an older launch leaves this
+        // handoff alone (`launch_app`).
+        self.launches += 1;
         self.stay_home = None;
         self.leave_steam = None;
         self.game_from_home = None;
@@ -750,9 +759,36 @@ impl Home {
                 self.hand_over(item.window.as_ref());
                 self.game_from_home =
                     item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
-                launch(&item.command)
+                self.launch_app(item);
             }
             _ => {}
+        }
+    }
+
+    /// Starts an app, and says so if its program is not there: the shell
+    /// that runs it ends at once with 127 (not found) or 126 (cannot run).
+    /// Without that, the tile only showed "opening" for a while and gave up.
+    fn launch_app(&mut self, item: &Item) {
+        if crate::dry_launch() {
+            return launch(&item.command);
+        }
+        // The handoff just made for it (`hand_over`).
+        let (number, events, title, command) = (self.launches, self.events.clone(), item.title.clone(), item.command.clone());
+        match std::process::Command::new("sh").arg("-c").arg(&item.command).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let why = match child.wait().ok().and_then(|status| status.code()) {
+                        Some(127) => "Its program is not installed here",
+                        Some(126) => "Its program cannot be run",
+                        _ => return,
+                    };
+                    let _ = events.unbounded_send(Event::NotStarted(number, title, command, why.into()));
+                });
+            }
+            Err(error) => {
+                eprintln!("molcajete: could not start `{}`: {error}", item.command);
+                let _ = events.unbounded_send(Event::NotStarted(number, title, command, error.to_string()));
+            }
         }
     }
 

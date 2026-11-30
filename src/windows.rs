@@ -402,6 +402,12 @@ pub fn handing_over() {
     note_front(false);
 }
 
+/// What `handing_over` waited for is not coming (its program was not
+/// there): the home screen keeps the TV.
+pub fn handed_over_nothing() {
+    *HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// The window that has focus right now, asked once.
 pub fn active_now() -> Option<Window> {
     list(&["state:active"])?.into_iter().next()
