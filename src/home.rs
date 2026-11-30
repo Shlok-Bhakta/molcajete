@@ -339,6 +339,9 @@ impl Home {
                     // Only a change in what the watcher sees moves the
                     // controls: mpv's first report may already have put
                     // them in front before the watcher noticed mpv.
+                    if player_in_front != player_was_in_front {
+                        crate::timing::note(|| format!("mpv {}", if player_in_front { "in front" } else { "no longer in front" }));
+                    }
                     if let Some(handle) = this.player
                         && player_in_front != player_was_in_front
                     {
@@ -926,6 +929,8 @@ impl Home {
                 }
                 self.load_library(session.clone());
                 self.jellyfin = Some(session);
+                // A video chosen from here starts in an mpv already open.
+                jellyfin::keep_spare_player();
             }
             // A read that started earlier but finished later is stale.
             // Reads are numbered from 1; 0 is the shelves remembered from
@@ -1038,6 +1043,18 @@ impl Home {
 
     /// Starts playing, with the controls window over the picture.
     fn play(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        // The mpv already open plays it, and may be behind the home screen
+        // (the home button was pressed during the last video): forward.
+        if jellyfin::player_open() && !self.screen.player_in_front() {
+            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+        }
+        // mpv first: it starts on its own thread while the controls window
+        // opens here, rather than after it.
+        let events = self.events.clone();
+        let playback = jellyfin::play(session.clone(), media.clone(), move |playback, event| {
+            let _ = events.unbounded_send(Event::Player(playback, event));
+        });
+        self.playback = Some(playback);
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
@@ -1077,16 +1094,6 @@ impl Home {
                 .detach();
             }
         }
-        // The mpv already open plays it, and may be behind the home screen
-        // (the home button was pressed during the last video): forward.
-        if jellyfin::player_open() && !self.screen.player_in_front() {
-            launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
-        }
-        let events = self.events.clone();
-        let playback = jellyfin::play(session, media, move |playback, event| {
-            let _ = events.unbounded_send(Event::Player(playback, event));
-        });
-        self.playback = Some(playback);
     }
 
     /// Continue watching, Next up and an open details page change after
