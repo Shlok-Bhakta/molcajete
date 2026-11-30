@@ -91,6 +91,13 @@ const STAY_HOME: Duration = Duration::from_secs(2);
 const LEAVE_STEAM: Duration = Duration::from_secs(10);
 /// Long enough for the home screen's window to come up after a restart.
 const STAY_HOME_AT_START: Duration = Duration::from_secs(5);
+/// After B stops a video the home screen is in front at once, and counts as
+/// in front this long even while the window watcher still sees mpv, which
+/// is being ended behind it.
+const LEFT_VIDEO_FOR: Duration = Duration::from_secs(3);
+/// For this long after B stops a video, more B presses do nothing: the
+/// presses that stopped it must not also close the details page under it.
+const BACK_GUARD: Duration = Duration::from_millis(1000);
 
 /// A short message that slides in from a corner and leaves on its own.
 struct Notice {
@@ -182,6 +189,8 @@ pub struct Home {
     player: Option<WindowHandle<PlayerView>>,
     /// Which playback the controls belong to.
     playback: Option<u64>,
+    /// When B last stopped a video (see `LEFT_VIDEO_FOR`, `BACK_GUARD`).
+    left_video: Option<Instant>,
     /// The number of the newest short-list read applied.
     shelves_asked: u64,
     /// The search page, while it is open (search.rs), and after it is
@@ -352,6 +361,12 @@ impl Home {
                     if (this.screen.home_in_front() || this.screen.player_in_front()) && this.snooze(cx) {
                         return;
                     }
+                    // The B presses that stopped a video (mashed while it was
+                    // slow to go) must not also back out of what is under it,
+                    // or cancel a video started right after.
+                    if this.back_guarded(nav) {
+                        return;
+                    }
                     // Steam borrows the controllers while it is in front:
                     // Big Picture and Steam games handle the home button
                     // themselves. Select + Start always comes back.
@@ -365,7 +380,7 @@ impl Home {
                         if !this.screen.steam_in_front() {
                             this.open_keyboard(cx);
                         }
-                    } else if nav == Nav::HomeButton && this.screen.home_in_front() {
+                    } else if nav == Nav::HomeButton && this.home_in_front() {
                         // Already home: the home button opens quick settings.
                         this.toggle_quick(cx);
                     } else if go_home {
@@ -385,7 +400,7 @@ impl Home {
                         }
                     } else {
                         let video = this.video_takes_presses(cx);
-                        match press_for(nav, this.screen.home_in_front(), this.screen.player_in_front(), video) {
+                        match press_for(nav, this.home_in_front(), this.screen.player_in_front(), video) {
                             PressFor::Home => this.nav(nav, cx),
                             PressFor::Video => this.player_nav(nav, cx),
                             PressFor::Nobody => {}
@@ -487,6 +502,7 @@ impl Home {
             was_idle: false,
             player: None,
             playback: None,
+            left_video: None,
             shelves_asked: 0,
             search: None,
             search_leaving: None,
@@ -957,6 +973,37 @@ impl Home {
         self.playback.is_some() && self.player.is_some_and(|handle| handle.read(cx).is_ok_and(PlayerView::takes_presses))
     }
 
+    /// B stops the video: the controls go and the home screen comes to the
+    /// front now, while mpv is ended and Jellyfin told behind it. Waiting
+    /// for mpv to close its full-screen window first took a second or more
+    /// at 4K.
+    fn leave_video(&mut self, cx: &mut Context<Self>) {
+        jellyfin::stop_player();
+        self.close_player(cx);
+        launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
+        self.handed_over = None;
+        self.own_pads.store(true, Ordering::Relaxed);
+        self.left_video = Some(Instant::now());
+    }
+
+    /// Whether B stopped a video less than `BACK_GUARD` ago: more B presses
+    /// then do nothing.
+    fn back_guarded(&self, nav: Nav) -> bool {
+        nav == Nav::Back && self.left_video.is_some_and(|at| at.elapsed() < BACK_GUARD)
+    }
+
+    /// Whether a video B stopped is still on its way out (see
+    /// `LEFT_VIDEO_FOR`), and no other has been started since.
+    fn leaving_video(&self) -> bool {
+        self.playback.is_none() && self.left_video.is_some_and(|at| at.elapsed() < LEFT_VIDEO_FOR)
+    }
+
+    /// Whether the home screen has the presses: in front as the watcher saw
+    /// it, or in front of a video B stopped that the watcher still sees.
+    fn home_in_front(&self) -> bool {
+        self.screen.home_in_front() || (self.leaving_video() && self.screen.player_in_front())
+    }
+
     /// The home screen was asked for over the video: its controls hide now
     /// rather than when the watcher next looks.
     fn player_behind(&mut self, cx: &mut Context<Self>) {
@@ -996,6 +1043,7 @@ impl Home {
         let events = self.events.clone();
         let mut play_next = None;
         let mut close = false;
+        let mut leave = false;
         let _ = handle.update(cx, |view, _, cx| {
             view.tick();
             cx.notify();
@@ -1013,9 +1061,8 @@ impl Home {
                     if demo {
                         close = true;
                     } else {
-                        jellyfin::stop_player();
+                        leave = true;
                     }
-                    cx.notify();
                 }
                 return;
             }
@@ -1126,7 +1173,7 @@ impl Home {
                         if demo {
                             close = true;
                         } else {
-                            jellyfin::stop_player();
+                            leave = true;
                         }
                     }
                 }
@@ -1135,6 +1182,8 @@ impl Home {
         });
         if let (Some(media), Some(session)) = (play_next, self.jellyfin.clone()) {
             self.play(session, media, cx);
+        } else if leave {
+            self.leave_video(cx);
         } else if close {
             self.close_player(cx);
         }
@@ -1575,7 +1624,10 @@ impl Home {
         self.leave_steam = self.leave_steam.filter(|&until| now < until);
         let big_picture = self.screen.active.as_ref().is_some_and(|window| window.app_id == "steamwebhelper");
         let away = !self.screen.home_in_front() && !self.screen.player_in_front();
-        if away && (self.stay_home.is_some() || (self.leave_steam.is_some() && big_picture)) {
+        // A video B stopped can still take the focus as it goes (its window
+        // was only just opening): the home screen takes it back.
+        let video_back = self.screen.player_in_front() && self.leaving_video();
+        if video_back || (away && (self.stay_home.is_some() || (self.leave_steam.is_some() && big_picture))) {
             launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
         }
     }
@@ -1678,6 +1730,10 @@ impl Home {
 
     fn nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         crate::timing::note(|| format!("nav {nav:?}"));
+        // Mashed B after stopping a video (see the controllers' loop).
+        if self.back_guarded(nav) {
+            return;
+        }
         // The made-up playback for screenshots takes the keys, and so does a
         // video starting from here (the keyboard reaches this window while
         // the home screen is still in front).

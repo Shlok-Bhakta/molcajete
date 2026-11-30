@@ -171,7 +171,8 @@ position back so Jellyfin's own apps stay in step. Series and other movies
 open their details page. While it plays: A pauses, left and right scrub (10
 second steps, growing to 30 and then 60 seconds while held), up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
-the controls and then stops. The audio and subtitles picked with X are kept
+the controls and then stops: the home screen is back at once, while the player
+closes behind it (more B presses in that second do nothing). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
 kind of subtitles, and subtitles turned off stay off, also after a restart
 (`~/.local/state/molcajete/tracks.json`). Tracks are matched by language and
