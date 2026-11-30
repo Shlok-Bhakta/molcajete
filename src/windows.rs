@@ -112,15 +112,12 @@ pub fn stop(target: Match) {
 /// yes when the request is about to go: through the compositor's window
 /// list, or with `wlrctl` where that cannot be used. Back within twice
 /// `WLRCTL_TIME` at most.
-/// False when the compositor could not be asked at all.
-fn act_now(target: &Match, action: Action, go: fn() -> bool) -> bool {
-    match crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, go) {
-        Ok(_) => true,
-        Err(error) if go() => {
-            eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
-            crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME).is_some_and(|out| out.status.success())
-        }
-        Err(_) => true,
+fn act_now(target: &Match, action: Action, go: fn() -> bool) {
+    if let Err(error) = crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
+        && go()
+    {
+        eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
+        let _ = crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME);
     }
 }
 
@@ -214,7 +211,7 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                 let windowed: Vec<Window> =
                     windows.iter().filter(|toplevel| !toplevel.minimized && !toplevel.fullscreen).map(window).collect();
                 let Some(snapshot) = watcher.see(Snapshot { windows: all, active }) else { return false };
-                tidy(Some(&visible), Some(&windowed));
+                tidy(Some(&visible), Some(&windowed), true);
                 watcher.check_bare(&snapshot, || Some(visible), tick);
                 true
             });
@@ -229,8 +226,8 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                     let Some(snapshot) = watcher.see(snapshot) else { return };
                     // Steam's pop-ups first, then full screen, each from a
                     // fresh look.
-                    tidy(list(&["state:unminimized"]).as_deref(), None);
-                    tidy(None, list(&["state:unfullscreen", "state:unminimized"]).as_deref());
+                    tidy(list(&["state:unminimized"]).as_deref(), None, false);
+                    tidy(None, list(&["state:unfullscreen", "state:unminimized"]).as_deref(), false);
                     watcher.check_bare(&snapshot, || list(&["state:unminimized"]), true);
                 }
                 std::thread::sleep(TICK);
@@ -416,19 +413,33 @@ fn snapshot() -> Option<Snapshot> {
     Some(Snapshot { windows, active })
 }
 
-/// Hides Steam's pop-ups and keeps full-screen apps full screen.
-///
-/// On the watcher's thread: a compositor that cannot be asked ends the
-/// tidying for this look, so the watcher is held up once, not once per window.
-fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
+/// Hides Steam's pop-ups and keeps full-screen apps full screen. On the
+/// watcher's thread, so a compositor that stops answering holds it up once
+/// per look at most: after one request through its window list fails (or
+/// with `native` false, when the list is polled with `wlrctl` because the
+/// compositor does not offer it), the rest go straight to `wlrctl`, and a
+/// `wlrctl` that fails ends the tidying for this look.
+fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, mut native: bool) {
+    let mut ask = |target: Match, action: Action| -> bool {
+        if native {
+            match crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, || true) {
+                Ok(_) => return true,
+                Err(error) => {
+                    eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
+                    native = false;
+                }
+            }
+        }
+        crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME).is_some_and(|out| out.status.success())
+    };
     for window in visible.unwrap_or_default() {
-        if is_steam_clutter(window) && !act_now(&Match::titled(&window.app_id, &window.title), Action::Minimize, || true) {
+        if is_steam_clutter(window) && !ask(Match::titled(&window.app_id, &window.title), Action::Minimize) {
             return;
         }
     }
     for window in windowed.unwrap_or_default() {
         let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
-        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars && !act_now(&Match::app(&window.app_id), Action::Fullscreen, || true) {
+        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars && !ask(Match::app(&window.app_id), Action::Fullscreen) {
             return;
         }
     }
