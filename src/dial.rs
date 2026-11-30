@@ -119,12 +119,33 @@ struct Device {
 }
 
 /// Listens for SSDP searches and answers the ones looking for DIAL.
+/// How often the SSDP group is joined again. A network interface that goes
+/// away and comes back (Wi-Fi reconnecting through a driver reset, a USB
+/// adapter) takes the membership with it, and searches then never arrive,
+/// with no error to say so.
+const REJOIN_EVERY: Duration = Duration::from_secs(30);
+
 fn answer_searches(device: &Device) -> std::io::Result<()> {
     let socket = shared_udp(SSDP_PORT)?;
     socket.join_multicast_v4(&SSDP_GROUP, &Ipv4Addr::UNSPECIFIED)?;
+    socket.set_read_timeout(Some(REJOIN_EVERY))?;
+    let mut joined = std::time::Instant::now();
     let mut buffer = [0u8; 2048];
     loop {
-        let (len, from) = socket.recv_from(&mut buffer)?;
+        if joined.elapsed() >= REJOIN_EVERY {
+            joined = std::time::Instant::now();
+            // Still a member: the system says so, and nothing changes. No
+            // network at all: the caller tries again later.
+            match socket.join_multicast_v4(&SSDP_GROUP, &Ipv4Addr::UNSPECIFIED) {
+                Err(error) if error.raw_os_error() != Some(libc::EADDRINUSE) => return Err(error),
+                _ => {}
+            }
+        }
+        let (len, from) = match socket.recv_from(&mut buffer) {
+            Ok(received) => received,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(error) => return Err(error),
+        };
         let request = String::from_utf8_lossy(&buffer[..len]);
         if !wants_dial(&request) {
             continue;
