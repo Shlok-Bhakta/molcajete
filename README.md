@@ -406,6 +406,10 @@ for does this in
 - **gilrs** reads controllers. GPUI itself only knows keyboards and pointers.
 - No web view and no Electron.
 
+How the parts fit together (the folders, threads, how a press travels, how
+the home screen tracks what is in front, and deploys) is in
+[ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Rules for the screen
 
 These exist to protect an OLED panel and apply to every screen that gets added:

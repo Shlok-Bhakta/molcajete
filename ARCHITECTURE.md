@@ -1,0 +1,92 @@
+# How molcajete is put together
+
+A map for working on it: what each part does, how a press travels, how the
+home screen knows what is on the TV, and how a merge reaches the TV. The
+README says what it does; each file's header says how.
+
+## The parts
+
+One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
+
+| Where | What it does |
+|---|---|
+| `home.rs`, `home/` | The home screen and everything that opens over it. `Home` is one GPUI view holding all the state; its methods are split by feature: `view.rs` draws, `nav.rs` routes a press, `listen.rs` handles the window list, pad presses and the tick, `events.rs` handles news from background threads, `video.rs` starts and steers videos, `search.rs` and `search/view.rs` the search and All apps page, `quick.rs` quick settings, `settings.rs` the Settings page's home-side glue, `keys.rs` the on-screen keyboard, `browser.rs` the pointer and YouTube's remote keys, `connect.rs` Jellyfin sign-in and shelf reading, `browse.rs` whole-library shelves, `games.rs` Steam's shelves, `ribbon.rs`/`backdrop.rs`/`corner.rs`/`logo.rs` the row of tiles, the picture behind, the clock corner and game logos, `idle.rs` and `sleep.rs` panel care and the sleep timer, `previews.rs` the `MOLCAJETE_PREVIEW_*` screenshot scenes. |
+| `detail/` | The details page of a show or movie (`mod.rs` state and presses, `view.rs` drawing, `ahead.rs` reading a page ahead while focus rests on its tile). |
+| `player/` | The controls window drawn over mpv: timeline, scrubbing, Skip opening, next episode card (`mod.rs`), the Starting card (`start.rs`), the tracks panel (`tracks.rs`), chapter and track names (`names.rs`), drawing (`view.rs`). |
+| `settings/` | The Settings page: sections and rows (`types.rs`, `rows.rs`, `pages/`), moving and changes (`moving.rs`, `nav.rs`), drawing (`view.rs`), and one file per system tool it drives (`network.rs` nmcli, `bluetooth.rs`, `audio.rs` wpctl, `display.rs` wlr-randr, `power.rs`, `storage.rs`, `stats.rs`), all run through `run.rs` (reads with a time limit). |
+| `jellyfin/` | The server: sign-in and requests (`mod.rs`), shelves, search and pictures (`library.rs`), details (`details.rs`), and `playback/`: one mpv at a time (`slot.rs`), the spare mpv kept ready (`spare.rs`), following mpv over its socket (`reader.rs`), progress reports in order (`reports.rs`). |
+| `input.rs`, `grab.rs`, `pointer.rs`, `cursor.rs` | Controllers: reading pads (gilrs), held-direction repeats, who holds the pads, the keyboard's exclusive grab, the browser pointer and its drawing. |
+| `keyboard.rs`, `keyboard/` | The on-screen keyboard window and layout; it types through a uinput keyboard. |
+| `windows.rs`, `toplevel.rs` | What is on screen: the compositor's window list and the front file (below). |
+| `library.rs`, `apps.rs`, `steam/` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them). |
+| `dial.rs`, `youtube.rs` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome. |
+| `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show. |
+| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache, motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit. |
+
+## Threads and news
+
+The interface runs on GPUI's thread. Anything slow runs on a thread of its
+own and sends an `Event` (home.rs) down one channel. `Home::new` starts one
+`follow` loop per stream (the window list, pad presses, the on-screen
+keyboard's keys, the browser pointer, update status, events), each of which
+hands what arrives to a `Home` method on the interface thread. Long-running
+threads: `windows` (window list), `controllers` and `gilrs` (pads), `updates`
+(status file, once a second), `status` (nmcli and batteries, every 20 s),
+`dial` and `ssdp` (casting), the shelf reader (every 2 minutes), and one per
+mpv (the spare's, or a video's). Anything that can fail retries with a
+growing pause rather than spinning or giving up for good.
+
+## How a press travels
+
+1. A controller: `input.rs` reads it with gilrs, turns sticks and the d-pad
+   into `Nav` moves with repeats while held, and sends `(Nav, repeat)`.
+2. A keyboard: GPUI key bindings (main.rs) become the same `Nav` moves.
+3. `Home::on_pad` (listen.rs) handles the home button and Select + Start
+   first, then `press_for` decides whose the press is from what is in
+   front: the home screen, the video (`player_nav`, video.rs), YouTube (sent
+   on as remote keys) or nobody (a game or Steam has the pads).
+4. `Home::nav` (nav.rs) gives a home-screen press to whatever is open on
+   top: a video's Starting card, quick settings, Settings, search, a details
+   page, else the shelves and the ribbon.
+
+While the on-screen keyboard is open, `grab.rs` holds every pad exclusively
+and its presses come in as `Key`s instead (`Home::keyboard_key`, keys.rs).
+
+Who gets the raw pads: `input.rs` grabs them (EVIOCGRAB) while the home
+screen, its video or YouTube is in front (`own_pads`), and lets go when
+another app is in front, so games and Steam read them themselves.
+
+## What is in front
+
+`windows.rs` follows the compositor's window list over the wlr
+foreign-toplevel protocol (`toplevel.rs`), or `wlrctl` if that fails, and
+sends a `Snapshot` (every window, and the active one) to
+`Home::on_screen`. From it the home screen knows when a game, Steam, mpv or
+Chrome is in front, keeps full-screen apps full screen, hides Steam's
+pop-ups and takes the TV back when nothing else is open. It writes
+`$XDG_RUNTIME_DIR/molcajete-front-<display>` ("home" or "other") so the next
+copy, after an update or a crash, knows whether to take the screen or stay
+behind the game that was in front.
+
+Videos: mpv runs as its own full-screen window (app id `mpv`) under the
+controls window, a GPUI layer-shell overlay. A spare mpv waits minimized
+with its GPU ready; the home screen brings it forward on the video's first
+report. Every mpv dies with the home screen.
+
+## How a merge reaches the TV
+
+1. A push to `main` is built by CI (`.github/workflows/build.yml`), which
+   signs the result into a binary cache published on GitHub Pages.
+2. On guac a systemd timer (nixos-config, `molcajete-update`) checks `main`
+   once a minute, builds it from that cache into
+   `~/.local/state/molcajete/profile`, and writes the status file
+   `~/.local/state/molcajete/update`.
+3. The home screen reads that file (`update.rs`), shows a notice, and quits
+   once it is idle and in front (see the README's Updates).
+4. labwc's `console-app` loop (nixos-config, `console-session`) starts the
+   next copy: `~/.local/bin/molcajete-dev` if present, else the downloaded
+   profile, else the copy built into the system. Three exits within ten
+   seconds of starting move it down a step.
+
+To try a build on the TV without merging, put a wrapper at
+`~/.local/bin/molcajete-dev` and stop the running copy; remove it after.
