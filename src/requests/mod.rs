@@ -838,6 +838,8 @@ fn poll_loop(
     // Lookups that failed, tried again a minute later so they do not keep
     // the others waiting.
     let mut failed: HashMap<(MediaType, u64), Instant> = HashMap::new();
+    // Download ids held back, kept through a failed read of the requests.
+    let mut excluded: HashSet<String> = HashSet::new();
     while alive.load(Ordering::Relaxed) {
         poll_now.store(false, Ordering::Relaxed);
         let servers = servers.lock().map(|servers| servers.clone()).unwrap_or_default();
@@ -894,15 +896,11 @@ fn poll_loop(
         // A request's downloads show only once its details were read and it
         // is not adult; until then they stay out, whichever service lists them.
         let known = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
-        let (processing, excluded) = match processing {
-            Ok(list) => {
-                let (shown, held): (Vec<Tracked>, Vec<Tracked>) = list.into_iter().partition(|request| known.contains_key(&(request.kind, request.tmdb_id)));
-                let excluded: HashSet<String> =
-                    held.iter().flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from))).collect();
-                (Ok(shown), excluded)
-            }
-            Err(error) => (Err(error), HashSet::new()),
-        };
+        let processing = processing.map(|list| {
+            let (shown, held): (Vec<Tracked>, Vec<Tracked>) = list.into_iter().partition(|request| known.contains_key(&(request.kind, request.tmdb_id)));
+            excluded = held.iter().flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from))).collect();
+            shown
+        });
 
         // Downloads: Jellyseerr first, then each queue that has a key.
         let mut errors = Vec::new();
