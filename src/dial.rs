@@ -68,9 +68,18 @@ pub fn serve(send: UnboundedSender<Cast>) {
     };
     let device = Device { uuid: uuid(), name: friendly_name(), port };
     let ssdp = device.clone();
+    // Joining the group fails while the network is not up yet (just after
+    // a boot), and an answer can fail if the network goes away: phones would
+    // not find the TV again until a restart. Tried again, more slowly each
+    // time, up to every five minutes.
     let _ = std::thread::Builder::new().name("ssdp".into()).spawn(move || {
-        if let Err(error) = answer_searches(&ssdp) {
-            eprintln!("molcajete: casting: no SSDP on port {SSDP_PORT}: {error}");
+        let mut wait = Duration::from_secs(5);
+        loop {
+            if let Err(error) = answer_searches(&ssdp) {
+                eprintln!("molcajete: casting: no SSDP on port {SSDP_PORT}: {error}; trying again in {} s", wait.as_secs());
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_secs(300));
         }
     });
     let _ = std::thread::Builder::new().name("dial".into()).spawn(move || {
