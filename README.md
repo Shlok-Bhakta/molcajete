@@ -370,9 +370,13 @@ names a pipe that takes made-up pad events (`axis LeftStickX 0.8`,
 Every push to `main` is built by CI. On the machine it was written for, a
 timer checks GitHub once a minute, downloads a new build as soon as CI has
 published it, and the home screen restarts into it the next time it is in
-front and idle: not while Settings, quick settings, a details page, a
-search, the on-screen keyboard or a Jellyfin sign-in code is up, nor while
-the sleep timer runs. A notice in the top right says what is happening. The NixOS
+front and idle: once four seconds have passed since it was last used (a
+held direction counts) or came back to the front, not while something it
+launched is still coming up (for up to a minute), and not while Settings,
+quick settings, a details page, a search, the on-screen keyboard or a
+Jellyfin sign-in code is up, nor while the sleep timer runs or waits for a
+video to stop. A notice in the top right says what is happening; the
+restart lets any notice stay up three seconds first. The NixOS
 side is in
 [`system/features/molcajete-update`](https://github.com/Shlok-Bhakta/nixos-config/tree/main/system/features/molcajete-update).
 The home screen only reads the status file the updater writes
