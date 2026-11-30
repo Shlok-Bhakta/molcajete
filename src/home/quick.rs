@@ -31,9 +31,9 @@ const CONFIRM_TIME: Duration = Duration::from_secs(4);
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 /// What logind says about sleeping, as the panel learns it.
-const SLEEP_ASKING: u8 = 0;
+pub(super) const SLEEP_ASKING: u8 = 0;
 const SLEEP_ON: u8 = 1;
-const SLEEP_OFF: u8 = 2;
+pub(super) const SLEEP_OFF: u8 = 2;
 const SLEEP_UNKNOWN: u8 = 3;
 /// How often the sound is read again while the panel is up.
 const AUDIO_EVERY: Duration = Duration::from_secs(3);
@@ -140,9 +140,14 @@ impl Home {
             std::thread::spawn(move || volume_loop(wanted, alive));
         }
         self.read_quick_audio(alive.clone());
-        let sleep = Arc::new(AtomicU8::new(SLEEP_ASKING));
+        // Kept on the home screen after the panel closes: a timer set before
+        // the answer came must still know it at the end (`sleep_tick`).
+        let sleep = self.sleep_answer.clone();
         {
             let sleep = sleep.clone();
+            // Only the latest ask's answer counts.
+            let asks = self.sleep_asks.clone();
+            let ask = asks.fetch_add(1, Ordering::Relaxed) + 1;
             std::thread::spawn(move || {
                 let answer = match power::sleep_allowed() {
                     Some(true) => SLEEP_ON,
@@ -150,7 +155,13 @@ impl Home {
                     // Not known: offered as before, and a failure says so.
                     None => SLEEP_UNKNOWN,
                 };
-                sleep.store(answer, Ordering::Relaxed);
+                if asks.load(Ordering::Relaxed) != ask {
+                    return;
+                }
+                // A failed ask does not forget what logind said before.
+                let _ = sleep.try_update(Ordering::Relaxed, Ordering::Relaxed, |was| {
+                    (answer != SLEEP_UNKNOWN || was == SLEEP_ASKING).then_some(answer)
+                });
             });
         }
         self.quick = Some(Quick {
@@ -304,6 +315,11 @@ impl Home {
                         let current = self.sleep.choice() as i32;
                         // A goes round; left and right stop at the ends.
                         let next = if nav == Nav::Select { (current + 1).rem_euclid(count) } else { (current + step).clamp(0, count - 1) };
+                        // On a machine that may not sleep, a timer would only
+                        // stop the video and then fail: any press turns a
+                        // running one off, and none turns one on.
+                        let sleep_off = quick.sleep.load(Ordering::Relaxed) == SLEEP_OFF;
+                        let next = if sleep_off { 0 } else { next };
                         if next == current {
                             sound::play(Sound::Bump);
                         } else {
@@ -474,6 +490,9 @@ impl Home {
                     .child(div().min_w_0().truncate().child(name))
                     .children(arrow("›"));
                 ("Sound to", None, value)
+            }
+            Row::Timer if sleep_off && self.sleep.choice() == 0 => {
+                ("Sleep timer", Some("This machine's settings don't allow sleep".to_string()), text("Off".into()))
             }
             Row::Timer => {
                 let now = Instant::now();
