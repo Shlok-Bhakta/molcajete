@@ -62,6 +62,12 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // A window that closed while the list was read is no match.
+        if let zwlr_foreign_toplevel_handle_v1::Event::Closed = event {
+            state.found.retain(|(known, ..)| known.id() != handle.id());
+            handle.destroy();
+            return;
+        }
         let Some(found) = state.found.iter_mut().find(|(known, ..)| known.id() == handle.id()) else { return };
         match event {
             zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => found.1 = Some(app_id),
@@ -109,10 +115,33 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
 
 /// Brings the first window of `app_id` (with `title`, when given) to the
 /// front, the request `wlrctl toplevel focus` makes. Waits for the
-/// compositor, so not on the interface thread. `Ok(false)` when no window
-/// matches; an error when the compositor does not list windows.
-pub fn activate(app_id: &str, title: Option<&str>) -> Result<bool, String> {
-    let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
+/// compositor, so not on the interface thread, but never longer than
+/// `limit`: a compositor that stops answering has its connection shut.
+/// `Ok(false)` when no window matches; an error when the compositor does not
+/// list windows or did not answer in time.
+pub fn activate(app_id: &str, title: Option<&str>, limit: Duration) -> Result<bool, String> {
+    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let socket = match std::path::Path::new(&display) {
+        path if path.is_absolute() => path.to_path_buf(),
+        name => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime folder")?).join(name),
+    };
+    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| error.to_string())?;
+    // Kept to shut the connection from here if the compositor hangs: the
+    // waiting thread then wakes, fails and drops it.
+    let shut = stream.try_clone().map_err(|error| error.to_string())?;
+    let (app_id, title) = (app_id.to_string(), title.map(str::to_string));
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(activate_on(stream, &app_id, title.as_deref()));
+    });
+    receive.recv_timeout(limit).unwrap_or_else(|_| {
+        let _ = shut.shutdown(std::net::Shutdown::Both);
+        Err("the compositor did not answer".to_string())
+    })
+}
+
+fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Option<&str>) -> Result<bool, String> {
+    let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
     let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
     let handle = queue.handle();
     let manager: ZwlrForeignToplevelManagerV1 =
