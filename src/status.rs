@@ -244,11 +244,35 @@ pub fn band(pad: &PadBattery) -> Band {
 #[derive(Default)]
 pub struct LowWatch {
     warned: HashMap<String, Band>,
+    /// Where what was said is kept, so a restart of the home screen (an
+    /// update) does not say it again. None in tests.
+    file: Option<PathBuf>,
+    /// What was said has changed since it was last written down.
+    unsaved: bool,
 }
 
 impl LowWatch {
+    /// The watch, with what was said earlier in this session: kept in the
+    /// session's runtime folder, so it lasts until the machine restarts.
+    pub fn kept() -> LowWatch {
+        let file = std::env::var_os("XDG_RUNTIME_DIR").and_then(|dir| {
+            // The display may be a socket's whole path: kept as one name. One
+            // that is not text is not kept at all.
+            let display = match std::env::var("WAYLAND_DISPLAY") {
+                Ok(display) => display,
+                Err(std::env::VarError::NotPresent) => String::new(),
+                Err(std::env::VarError::NotUnicode(_)) => return None,
+            };
+            let display = display.replace('%', "%25").replace('/', "%2F");
+            Some(PathBuf::from(dir).join(format!("molcajete-low-batteries-{display}")))
+        });
+        let text = file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+        LowWatch { warned: parse_warned(&text), file, unsaved: false }
+    }
+
     /// The controllers to warn about now.
     pub fn check(&mut self, pads: &[PadBattery]) -> Vec<(PadBattery, Band)> {
+        let before = self.warned.clone();
         let mut warn = Vec::new();
         for pad in pads {
             let now = band(pad);
@@ -260,8 +284,46 @@ impl LowWatch {
                 warn.push((pad.clone(), now));
             }
         }
+        self.unsaved |= self.warned != before;
+        if self.unsaved
+            && let Some(file) = &self.file
+        {
+            // Written whole and then moved into place, so a restart never
+            // reads half of it; a failed write is tried again next time.
+            // Named so no display's own file could be it.
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let part = file.with_file_name(name.replacen("molcajete-low-batteries-", "molcajete-low-batteries.part-", 1));
+            match std::fs::write(&part, warned_text(&self.warned)).and_then(|()| std::fs::rename(&part, file)) {
+                Ok(()) => self.unsaved = false,
+                Err(error) => eprintln!("could not keep the low batteries said in {}: {error}", file.display()),
+            }
+        }
         warn
     }
+}
+
+/// What was said, as JSON: each controller's id and "low" or "critical".
+fn warned_text(warned: &HashMap<String, Band>) -> String {
+    let said: std::collections::BTreeMap<&str, &str> = warned
+        .iter()
+        .filter_map(|(id, band)| match band {
+            Band::Low => Some((id.as_str(), "low")),
+            Band::Critical => Some((id.as_str(), "critical")),
+            Band::Fine => None,
+        })
+        .collect();
+    serde_json::to_string(&said).unwrap_or_default()
+}
+
+fn parse_warned(text: &str) -> HashMap<String, Band> {
+    let said: HashMap<String, String> = serde_json::from_str(text).unwrap_or_default();
+    said.into_iter()
+        .filter_map(|(id, band)| match band.as_str() {
+            "low" => Some((id, Band::Low)),
+            "critical" => Some((id, Band::Critical)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -395,6 +457,27 @@ H: Handlers=event40 js3 \n";
         assert_eq!(watch.check(&[pad(10, false), other(90)]).len(), 1);
         assert!(watch.check(&[pad(10, false), other(90)]).is_empty());
         assert_eq!(watch.check(&[pad(10, false), other(12)]), vec![(other(12), Band::Low)]);
+    }
+
+    #[test]
+    fn what_was_said_is_not_said_again_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("molcajete-low-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("molcajete-low-batteries-test");
+        let _ = std::fs::remove_file(&file);
+        let mut watch = LowWatch { file: Some(file.clone()), ..LowWatch::default() };
+        assert_eq!(watch.check(&[pad(12, false)]).len(), 1);
+        assert!(!dir.join("molcajete-low-batteries.part-test").exists());
+        // The next copy reads what was said and stays quiet.
+        let mut next = LowWatch { warned: parse_warned(&std::fs::read_to_string(&file).unwrap()), file: Some(file.clone()), ..LowWatch::default() };
+        assert!(next.check(&[pad(12, false)]).is_empty());
+        // Nearly empty is still said once.
+        assert_eq!(next.check(&[pad(4, false)]).len(), 1);
+        // Any id comes back as it was.
+        let odd = HashMap::from([("a b\nlow c".to_string(), Band::Critical)]);
+        assert_eq!(parse_warned(&warned_text(&odd)), odd);
+        assert!(parse_warned("not json").is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
