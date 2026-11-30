@@ -1,0 +1,100 @@
+//! The top right corner of the home screen: the clock, and beside it how
+//! the machine is on the network, how charged each wireless controller is,
+//! and the sleep timer while it runs. Small dim marks in thin lines, which
+//! drift with everything else.
+
+use std::time::Instant;
+
+use gpui::{Div, div, hsla, prelude::*, px, rgb};
+
+use super::{GREEN, Home, OVERLAY, RED, SUBTEXT, YELLOW, clock, sleep};
+use crate::status::{self, Link, PadBattery};
+
+/// Four rising bars, as many lit as the signal is strong.
+pub(super) fn wifi_glyph(bars: u8, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    div().h(u(22.)).flex().items_end().gap(u(4.)).children((1..=4u8).map(|bar| {
+        let lit = bar <= bars;
+        div().w(u(6.)).h(u(4. + 4.5 * bar as f32)).rounded(u(2.)).bg(if lit { rgb(SUBTEXT).into() } else { hsla(0., 0., 1., 0.14) })
+    }))
+}
+
+/// The colour a controller's charge is drawn in: dim when fine, yellow when
+/// low, red when nearly empty, green while it charges.
+pub(super) fn battery_color(pad: &PadBattery) -> u32 {
+    if pad.charging {
+        return GREEN;
+    }
+    match status::band(pad) {
+        status::Band::Fine => SUBTEXT,
+        status::Band::Low => YELLOW,
+        status::Band::Critical => RED,
+    }
+}
+
+/// A battery: a thin outline with a nub, filled as far as it is charged.
+pub(super) fn battery_glyph(pad: &PadBattery, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let tone = battery_color(pad);
+    let inner = 26. * (pad.percent as f32 / 100.).clamp(0.08, 1.);
+    div()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w(u(34.))
+                .h(u(18.))
+                .p(u(2.))
+                .rounded(u(4.))
+                .border_1()
+                .border_color(rgb(tone))
+                .child(div().h_full().w(u(inner)).rounded(u(2.)).bg(rgb(tone).opacity(0.8))),
+        )
+        .child(div().w(u(3.)).h(u(8.)).rounded_r(u(2.)).bg(rgb(tone)))
+}
+
+/// The network as a mark and a word or two.
+pub(super) fn link_view(link: &Link, k: f32, with_name: bool) -> Div {
+    let u = |x: f32| px(x * k);
+    let words = |text: String, tone: u32| div().text_size(u(28.)).text_color(rgb(tone)).child(text);
+    match link {
+        Link::Wifi { ssid, bars } => {
+            div().flex().items_center().gap(u(10.)).child(wifi_glyph(*bars, k)).children(with_name.then(|| words(ssid.clone(), SUBTEXT)))
+        }
+        Link::Wired => div().child(words("Wired".into(), SUBTEXT)),
+        Link::Offline => div().child(words("Offline".into(), OVERLAY)),
+    }
+}
+
+/// One controller's charge: the battery, and the number beside it.
+pub(super) fn pad_view(pad: &PadBattery, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let percent = format!("{}%", pad.percent);
+    div()
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .child(battery_glyph(pad, k))
+        .child(div().text_size(u(28.)).text_color(rgb(battery_color(pad))).child(percent))
+}
+
+impl Home {
+    /// The row along the top right: timer, controllers, network, clock.
+    pub(super) fn corner_view(&self, k: f32) -> Div {
+        let u = |x: f32| px(x * k);
+        let now = Instant::now();
+        let timer = self.sleep.left(now).map(|left| {
+            let tone = if self.sleep.warning() { YELLOW } else { SUBTEXT };
+            div().text_size(u(28.)).text_color(rgb(tone)).child(format!("Sleep in {}", sleep::left_words(left)))
+        });
+        div()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(u(30.))
+            .children(timer)
+            .children(self.status.pads.iter().map(|pad| pad_view(pad, k)))
+            .child(link_view(&self.status.link, k, false))
+            .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()))
+    }
+}
