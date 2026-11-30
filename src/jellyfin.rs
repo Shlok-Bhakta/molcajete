@@ -263,25 +263,37 @@ pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let fields = "Fields=Path,ParentId,Chapters,Trickplay";
-    let mut shelves = Vec::new();
-
-    let resume = get(&format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), token)?;
-    shelves.push(("Continue watching", list(&resume["Items"])));
-    let next = get(&format!("/Shows/NextUp?userId={user}&limit=12&{fields}"), token)?;
-    shelves.push(("Next up", list(&next["Items"])));
-    let latest = get(&format!("/Items/Latest?userId={user}&limit=16&{fields}"), token)?;
-    shelves.push(("Recently added", list(&latest)));
+    // All three asked at once: each is a round trip, and a server woken from
+    // swap can take seconds over the first.
+    let resume = ask(format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), &session.token);
+    let next = ask(format!("/Shows/NextUp?userId={user}&limit=12&{fields}"), &session.token);
+    let latest = ask(format!("/Items/Latest?userId={user}&limit=16&{fields}"), &session.token);
+    let shelves = [
+        ("Continue watching", list(&answer(resume)?["Items"])),
+        ("Next up", list(&answer(next)?["Items"])),
+        ("Recently added", list(&answer(latest)?)),
+    ];
 
     Ok(shelves
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
-        .map(|(name, items)| MediaShelf {
-            name: name.into(),
-            items: items.iter().filter_map(|item| media(item, token, true)).collect(),
-            library: None,
-        })
+        .map(|(name, items)| MediaShelf { name: name.into(), items: read_all(&items, token), library: None })
         .filter(|shelf| !shelf.items.is_empty())
         .collect())
+}
+
+/// `media` for each item, downloading pictures not yet kept a few at a time
+/// rather than one after another.
+fn read_all(items: &[Value], token: Option<&str>) -> Vec<Media> {
+    items
+        .chunks(8)
+        .flat_map(|chunk| {
+            std::thread::scope(|scope| {
+                let reads: Vec<_> = chunk.iter().map(|item| scope.spawn(move || media(item, token, true))).collect();
+                reads.into_iter().filter_map(|read| read.join().ok().flatten()).collect::<Vec<_>>()
+            })
+        })
+        .collect()
 }
 
 fn list(value: &Value) -> Vec<Value> {
