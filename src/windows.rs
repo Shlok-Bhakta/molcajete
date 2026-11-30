@@ -240,15 +240,19 @@ impl Watcher {
     /// Nothing has the focus and nothing but the home screen is open (of
     /// `visible`, the windows not minimized), as when Steam quits while the
     /// home screen is minimized (it steps back that way when it starts
-    /// behind a game). The TV would stay black: bring it back. Seen on two
+    /// behind a game). The TV would stay black: bring it back. Steam's
+    /// pop-ups, hidden as they come (`tidy`), do not count: a game that quits
+    /// with Steam still running leaves them behind. Seen on two
     /// ticks in a row, so a window that is just changing hands is left
     /// alone, and never while a video is starting or playing: between two
     /// episodes there is a moment with no mpv window, and the home screen
     /// must not take the TV.
     fn check_bare(&mut self, snapshot: &Snapshot, visible: impl FnOnce() -> Option<Vec<Window>>, tick: bool) {
         let lone = snapshot.active.is_none()
-            // With no video wanted, an mpv is the spare, minimized.
-            && snapshot.windows.iter().all(|window| [HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID].contains(&window.app_id.as_str()))
+            && only_home_left(&snapshot.windows)
+            // Steam's "Launching..." is hidden too: a game on its way may
+            // show nothing for a while.
+            && !handoff_pending()
             && !crate::jellyfin::player_wanted()
             && visible().is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
         if !lone {
@@ -260,6 +264,14 @@ impl Watcher {
             }
         }
     }
+}
+
+/// Nothing open but the home screen, the spare mpv (with no video wanted, it
+/// waits minimized) and Steam's hidden pop-ups.
+fn only_home_left(windows: &[Window]) -> bool {
+    windows
+        .iter()
+        .all(|window| [HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID].contains(&window.app_id.as_str()) || is_steam_clutter(window))
 }
 
 /// Set once this copy is on its way out, so its last look at the screen
@@ -476,7 +488,19 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer, front_note};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, Window, answer, front_note, only_home_left};
+
+    #[test]
+    fn steams_hidden_pop_ups_do_not_keep_the_tv_black() {
+        let window = |app_id: &str, title: &str| Window { app_id: app_id.into(), title: title.into(), game: None };
+        let home = window(HOME_APP_ID, "");
+        assert!(only_home_left(&[home.clone(), window("mpv", "")]));
+        assert!(only_home_left(&[home.clone(), window("steamwebhelper", "Steam"), window("steamwebhelper", "Special Offers")]));
+        // Big Picture, a game or an app still open is not the home screen alone.
+        assert!(!only_home_left(&[home.clone(), window("steamwebhelper", "Steam Big Picture Mode")]));
+        assert!(!only_home_left(&[home.clone(), window("steam_app_123", "Game")]));
+        assert!(!only_home_left(&[home, window(BROWSER_APP_ID, "")]));
+    }
 
     #[test]
     fn the_home_screen_is_noted_in_front_only_once_nothing_it_started_is_on_its_way() {
