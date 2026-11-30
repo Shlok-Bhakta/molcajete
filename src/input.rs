@@ -334,8 +334,10 @@ fn dpad(button: Button) -> Option<Nav> {
 
 /// The controllers, read on a thread of their own.
 pub struct Controllers {
-    /// Moves for the home screen and the video player.
-    pub nav: UnboundedReceiver<Nav>,
+    /// Moves for the home screen and the video player, each with whether it
+    /// is a held direction repeating (true) or a fresh press (false): lists
+    /// wrap around on a fresh press only.
+    pub nav: UnboundedReceiver<(Nav, bool)>,
     /// The pointer and the browser keys, while `browser` is set.
     pub browse: UnboundedReceiver<Browse>,
 }
@@ -384,7 +386,7 @@ fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<bool
 }
 
 fn read_pads(
-    send: UnboundedSender<Nav>,
+    send: UnboundedSender<(Nav, bool)>,
     browse: UnboundedSender<Browse>,
     keyboard_open: Arc<AtomicBool>,
     own: Arc<AtomicBool>,
@@ -552,7 +554,7 @@ fn read_pads(
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
                 }
-                if send.unbounded_send(nav).is_err() {
+                if send.unbounded_send((nav, false)).is_err() {
                     return;
                 }
             }
@@ -576,7 +578,7 @@ fn read_pads(
                     if debug {
                         eprintln!("molcajete: pad {id:?} repeat -> {nav:?} (stick {x:.2}, {y:.2})");
                     }
-                    if send.unbounded_send(nav).is_err() {
+                    if send.unbounded_send((nav, true)).is_err() {
                         return;
                     }
                 }
