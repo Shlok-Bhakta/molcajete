@@ -21,6 +21,7 @@ Needs python-evdev and write access to /dev/uinput:
 
 import os
 import sys
+import threading
 import time
 
 FIFO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "virtual-pad")
@@ -59,6 +60,26 @@ def serve():
     if not os.path.exists(FIFO):
         os.mkfifo(FIFO)
     print(f"virtual pad at {pad.device.path}, commands on {FIFO}", flush=True)
+
+    # A pad with rumble has to answer when a program uploads an effect, as a
+    # real one's driver does. Unanswered, the program's upload waits 30
+    # seconds: gilrs uploads one as it opens each pad, on the home screen's
+    # controller thread, so every start of the home screen and every pad
+    # plugged in would leave the controllers dead for half a minute.
+    def answer_rumble():
+        for event in pad.read_loop():
+            if event.type != e.EV_UINPUT:
+                continue
+            if event.code == e.UI_FF_UPLOAD:
+                upload = pad.begin_upload(event.value)
+                upload.retval = 0
+                pad.end_upload(upload)
+            elif event.code == e.UI_FF_ERASE:
+                erase = pad.begin_erase(event.value)
+                erase.retval = 0
+                pad.end_erase(erase)
+
+    threading.Thread(target=answer_rumble, daemon=True).start()
 
     def key(code, down):
         pad.write(e.EV_KEY, code, int(down))
