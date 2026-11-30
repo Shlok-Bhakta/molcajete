@@ -113,14 +113,36 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Brings the first window of `app_id` (with `title`, when given) to the
-/// front, the request `wlrctl toplevel focus` makes. Waits for the
+/// What `act` asks of a window: the requests `wlrctl toplevel` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Focus,
+    Close,
+    Minimize,
+    Fullscreen,
+}
+
+impl Action {
+    /// The same request as a `wlrctl toplevel` action.
+    pub fn wlrctl(self) -> &'static str {
+        match self {
+            Action::Focus => "focus",
+            Action::Close => "close",
+            Action::Minimize => "minimize",
+            Action::Fullscreen => "fullscreen",
+        }
+    }
+}
+
+/// Asks the first window of `app_id` (with `title`, when given) to come to
+/// the front, close, minimize or go full screen, as `wlrctl toplevel` would.
+/// Waits for the
 /// compositor, so not on the interface thread, but never longer than
 /// `limit`: a compositor that stops answering has its connection shut.
 /// `Ok(false)` when no window matches or `go` says no just before the
 /// request; an error when the compositor does not list windows, did not
 /// answer in time, or cannot be reached by name.
-pub fn activate(app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+pub fn act(action: Action, app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
     // A connection handed down by the parent belongs to it; a fresh one by
     // name could reach another compositor.
     if std::env::var_os("WAYLAND_SOCKET").is_some() {
@@ -131,10 +153,10 @@ pub fn activate(app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> 
         path if path.is_absolute() => path.to_path_buf(),
         name => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime folder")?).join(name),
     };
-    activate_via(&socket, app_id, title, limit, go)
+    act_via(&socket, action, app_id, title, limit, go)
 }
 
-fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+fn act_via(socket: &std::path::Path, action: Action, app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
     let stream = connect_now(socket)?;
     // Kept to shut the connection from here if the compositor hangs: the
     // waiting thread then wakes, fails and drops it.
@@ -142,7 +164,7 @@ fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, lim
     let (app_id, title) = (app_id.to_string(), title.map(str::to_string));
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(activate_on(stream, &app_id, title.as_deref(), go));
+        let _ = send.send(act_on(stream, action, &app_id, title.as_deref(), go));
     });
     receive.recv_timeout(limit).unwrap_or_else(|_| {
         let _ = shut.shutdown(std::net::Shutdown::Both);
@@ -181,12 +203,14 @@ fn connect_now(socket: &std::path::Path) -> Result<std::os::unix::net::UnixStrea
     }
 }
 
-fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Option<&str>, go: fn() -> bool) -> Result<bool, String> {
+fn act_on(stream: std::os::unix::net::UnixStream, action: Action, app_id: &str, title: Option<&str>, go: fn() -> bool) -> Result<bool, String> {
     let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
     let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
     let handle = queue.handle();
+    // Full screen came with version 2.
+    let lowest = if action == Action::Fullscreen { 2 } else { 1 };
     let manager: ZwlrForeignToplevelManagerV1 =
-        globals.bind(&handle, 1..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
+        globals.bind(&handle, lowest..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
     let seat: WlSeat = globals.bind(&handle, 1..=1, ()).map_err(|_| "no seat".to_string())?;
     let mut state = Toplevels::default();
     // Once for the windows, once more for their names.
@@ -201,7 +225,12 @@ fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Opti
     // caller decided.
     let activated = found.is_some() && go();
     if let (Some((window, ..)), true) = (found, activated) {
-        window.activate(&seat);
+        match action {
+            Action::Focus => window.activate(&seat),
+            Action::Close => window.close(),
+            Action::Minimize => window.set_minimized(),
+            Action::Fullscreen => window.set_fullscreen(None),
+        }
     }
     manager.stop();
     queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
@@ -367,7 +396,7 @@ mod activate_tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let held = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
         let started = Instant::now();
-        let answer = activate_via(&socket, "mpv", None, Duration::from_millis(300), || true);
+        let answer = act_via(&socket, Action::Focus, "mpv", None, Duration::from_millis(300), || true);
         assert!(answer.is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
         drop(held);

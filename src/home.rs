@@ -735,7 +735,7 @@ impl Home {
             Some(find) if self.running(item) => {
                 self.hand_over(Some(find));
                 self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
-                launch(&find.focus(&self.screen.windows))
+                windows::bring_forward(find.front(&self.screen.windows))
             }
             // Already on its way: a second press would start it twice.
             _ if self.opening_now(item) => {}

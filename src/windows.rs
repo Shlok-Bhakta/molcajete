@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::toplevel::Action;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,17 +88,36 @@ pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 /// straight through the compositor's window list (toplevel.rs), or with
 /// `wlrctl` where that cannot be used, so neither is needed for both.
 pub fn bring_forward(target: Match) {
-    std::thread::spawn(move || focus_now(&target, || true));
+    std::thread::spawn(move || act_now(&target, Action::Focus, || true));
 }
 
-/// `bring_forward` on this thread, if `go` still says yes when the request
-/// is about to go: back within twice `WLRCTL_TIME` at most.
-fn focus_now(target: &Match, go: fn() -> bool) {
-    if let Err(error) = crate::toplevel::activate(&target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
+/// Closes the app `target` finds: a Steam game by ending its processes
+/// (many ignore a polite close), anything else by asking its window to
+/// close. On a thread of its own. A test copy only says it would end a game.
+pub fn stop(target: Match) {
+    match target.steam_stop() {
+        Some(command) if crate::dry_launch() => eprintln!("molcajete: would run: {command}"),
+        Some(command) => {
+            std::thread::spawn(move || {
+                let _ = Command::new("sh").arg("-c").arg(command).status();
+            });
+        }
+        None => {
+            std::thread::spawn(move || act_now(&target, Action::Close, || true));
+        }
+    }
+}
+
+/// Asks `target`'s window for `action` on this thread, if `go` still says
+/// yes when the request is about to go: through the compositor's window
+/// list, or with `wlrctl` where that cannot be used. Back within twice
+/// `WLRCTL_TIME` at most.
+fn act_now(target: &Match, action: Action, go: fn() -> bool) {
+    if let Err(error) = crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
         && go()
     {
-        eprintln!("molcajete: bringing {} forward with wlrctl: {error}", target.app_id);
-        let _ = crate::tools::sh_within(&target.wlrctl("focus"), WLRCTL_TIME);
+        eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
+        let _ = crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME);
     }
 }
 
@@ -127,29 +147,28 @@ impl Match {
             && self.title.as_ref().is_none_or(|title| &window.title == title)
     }
 
-    /// A shell command that brings the window this finds to the front, by
-    /// the name the compositor knows it by.
-    pub fn focus(&self, windows: &[Window]) -> String {
+    /// The window to bring forward for this, by the name the compositor
+    /// knows it by (a game found through Steam's id has an app id of its
+    /// own).
+    pub fn front(&self, windows: &[Window]) -> Match {
         match windows.iter().find(|window| self.title.is_none() && self.finds(window)) {
-            Some(window) => Match::app(&window.app_id).wlrctl("focus"),
-            None => self.wlrctl("focus"),
+            Some(window) => Match::app(&window.app_id),
+            None => self.clone(),
         }
     }
 
-    /// A shell command that closes this app. Many games ignore a polite
-    /// close request, so a Steam game's processes are ended directly: Steam
-    /// puts `SteamAppId=<id>` in the environment of everything it launches.
-    pub fn stop(&self) -> String {
-        match self.app_id.strip_prefix("steam_app_").filter(|id| id.chars().all(|c| c.is_ascii_digit())) {
-            Some(id) => format!(
+    /// For a Steam game, a shell command that ends it. Many games ignore a
+    /// polite close request, so its processes are ended directly: Steam puts
+    /// `SteamAppId=<id>` in the environment of everything it launches.
+    pub fn steam_stop(&self) -> Option<String> {
+        let id = self.app_id.strip_prefix("steam_app_").filter(|id| id.chars().all(|c| c.is_ascii_digit()))?;
+        Some(format!(
                 "pids=; for p in /proc/[0-9]*; do \
                    grep -qxz 'SteamAppId={id}' \"$p/environ\" 2>/dev/null && pids=\"$pids ${{p#/proc/}}\"; \
                  done; \
                  [ -n \"$pids\" ] && kill -TERM $pids; sleep 4; \
                  [ -n \"$pids\" ] && kill -KILL $pids 2>/dev/null; true"
-            ),
-            None => self.wlrctl("close"),
-        }
+        ))
     }
 
     /// Arguments for `wlrctl toplevel <action>` that pick this window.
@@ -285,7 +304,7 @@ impl Watcher {
             // On this thread, and only if nothing started meanwhile, so a
             // game or video on its way is never covered.
             if self.bare == 2 && nothing_coming() {
-                focus_now(&Match::app(HOME_APP_ID), nothing_coming);
+                act_now(&Match::app(HOME_APP_ID), Action::Focus, nothing_coming);
             }
         }
     }
@@ -396,18 +415,15 @@ fn snapshot() -> Option<Snapshot> {
 
 /// Hides Steam's pop-ups and keeps full-screen apps full screen.
 fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
-    let run = |command: String| {
-        let _ = crate::tools::sh_within(&command, WLRCTL_TIME);
-    };
     for window in visible.unwrap_or_default() {
         if is_steam_clutter(window) {
-            run(Match::titled(&window.app_id, &window.title).wlrctl("minimize"));
+            act_now(&Match::titled(&window.app_id, &window.title), Action::Minimize, || true);
         }
     }
     for window in windowed.unwrap_or_default() {
         let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
         if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars {
-            run(Match::app(&window.app_id).wlrctl("fullscreen"));
+            act_now(&Match::app(&window.app_id), Action::Fullscreen, || true);
         }
     }
 }
