@@ -19,6 +19,12 @@ impl Home {
         }
         let player_was_in_front = self.screen.player_in_front();
         self.screen = snapshot;
+        // Something else came forward over quick settings (a phone's cast
+        // opening YouTube): the panel goes rather than wait behind it, still
+        // open on coming back and holding an update's restart meanwhile.
+        if !self.screen.home_in_front() {
+            self.put_quick_away();
+        }
         self.settle_opening();
         crate::dial::RUNNING.store(self.screen.youtube_open(), Ordering::Relaxed);
         let player_in_front = self.screen.player_in_front();
