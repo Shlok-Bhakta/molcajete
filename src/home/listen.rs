@@ -97,6 +97,9 @@ impl Home {
                 self.stay_home = Some(Instant::now() + STAY_HOME);
             }
             if video {
+                if let Some(playback) = self.playback {
+                    self.hidden = Some((playback, false));
+                }
                 self.player_behind(cx);
             }
         } else {

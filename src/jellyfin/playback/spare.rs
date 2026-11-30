@@ -1,12 +1,12 @@
-//! The spare mpv, waiting with no window while the home screen is up, so
-//! a video starts without first starting a player.
+//! The spare mpv, waiting out of sight while the home screen is up, so a
+//! video starts without first starting a player.
 
 use super::*;
 
 /// A spare mpv, kept open while the home screen waits so a video chosen
-/// there skips starting a process (100 to 700 ms, more under load). It is
-/// idle with no window and no sound until a video is handed to it: mpv
-/// opens both, and the GPU, only for a file. At most one, and only while
+/// there skips starting a process (100 to 700 ms, more under load) and
+/// opening the GPU (300 ms or more). It is idle with its window minimized
+/// and no sound until a video is handed to it. At most one, and only while
 /// no video wants the player (it holds the player slot like any mpv).
 pub(super) enum Spare {
     None,
@@ -104,11 +104,6 @@ pub(super) fn run_spare() {
         None
     };
     let used = first.is_some();
-    if used && stream.is_some() {
-        // From now on it keeps its window between videos, as when the
-        // next episode is on its way.
-        mpv.send(&json!(["set_property", "force-window", "yes"]));
-    }
     run(&mpv, stream, first, &gone, on_exit);
     // A spare that was used, even if stopped before its video loaded, gets
     // a successor (the reaper only sees videos that loaded).
@@ -151,6 +146,7 @@ pub(super) fn hand_to_spare(video: Video, source: String, options: String) -> Op
         }
     };
     crate::timing::note(|| format!("play {playback}: handed to the spare mpv"));
+    (video.on_event)(playback, PlayerEvent::Minimized);
     match hand.send((video, source, options)) {
         Ok(()) => None,
         // Its thread has finished (the spare died): start a new one.

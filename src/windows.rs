@@ -247,7 +247,8 @@ impl Watcher {
     /// must not take the TV.
     fn check_bare(&mut self, snapshot: &Snapshot, visible: impl FnOnce() -> Option<Vec<Window>>, tick: bool) {
         let lone = snapshot.active.is_none()
-            && snapshot.windows.iter().all(|window| window.app_id == HOME_APP_ID)
+            // With no video wanted, an mpv is the spare, minimized.
+            && snapshot.windows.iter().all(|window| [HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID].contains(&window.app_id.as_str()))
             && !crate::jellyfin::player_wanted()
             && visible().is_some_and(|open| open.iter().all(|window| window.app_id == HOME_APP_ID));
         if !lone {

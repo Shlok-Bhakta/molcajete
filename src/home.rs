@@ -223,6 +223,11 @@ pub struct Home {
     player: Option<WindowHandle<PlayerView>>,
     /// Which playback the controls belong to.
     playback: Option<u64>,
+    /// A playback whose mpv may wait minimized (it went to the spare), and
+    /// whether to bring it forward on its first report: not if the home
+    /// screen was chosen while it started, which can be before the spare
+    /// has taken it.
+    hidden: Option<(u64, bool)>,
     /// When B last stopped a video (see `LEFT_VIDEO_FOR`, `BACK_GUARD`).
     left_video: Option<Instant>,
     /// The number of the newest short-list read applied.
@@ -436,6 +441,7 @@ impl Home {
             was_idle: false,
             player: None,
             playback: None,
+            hidden: None,
             left_video: None,
             shelves_asked: 0,
             search: None,
