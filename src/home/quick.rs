@@ -296,7 +296,7 @@ impl Home {
         if self.player.is_some() {
             // Sleeps once its last position has reached Jellyfin (the
             // playback's Stopped), or after `STOP_WAIT` if that never comes.
-            self.sleep_after_stop = Some(Instant::now() + STOP_WAIT);
+            self.sleep_after_stop = Some((self.playback, Instant::now() + STOP_WAIT));
             crate::jellyfin::stop_player();
             self.close_player(cx);
         } else {

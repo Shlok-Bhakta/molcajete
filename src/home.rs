@@ -192,8 +192,9 @@ pub struct Home {
     /// The network and the controllers' batteries, for the corner (corner.rs).
     status: status::Status,
     low_batteries: status::LowWatch,
-    /// Set while a video stops before sleeping, until when to wait for it.
-    sleep_after_stop: Option<Instant>,
+    /// Set while a video stops before sleeping: which playback, and until
+    /// when to wait for it.
+    sleep_after_stop: Option<(Option<u64>, Instant)>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -749,9 +750,11 @@ impl Home {
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
             // Reloading watch data is right whichever playback stopped.
-            Event::Player(_, PlayerEvent::Stopped) => {
-                // The last position has reached Jellyfin: now it can sleep.
-                if self.sleep_after_stop.take().is_some() {
+            Event::Player(playback, PlayerEvent::Stopped) => {
+                // The stopped video's last position has reached Jellyfin:
+                // now it can sleep. An earlier video's late stop does not count.
+                if self.sleep_after_stop.is_some_and(|(waiting, _)| waiting == Some(playback)) {
+                    self.sleep_after_stop = None;
                     quick::suspend();
                 }
                 self.reload_watch_data()
@@ -1288,7 +1291,7 @@ impl Home {
     /// then sleep.
     fn sleep_tick(&mut self, cx: &mut Context<Self>) {
         // The video's stop never came back: sleep anyway.
-        if self.sleep_after_stop.is_some_and(|until| Instant::now() >= until) {
+        if self.sleep_after_stop.is_some_and(|(_, until)| Instant::now() >= until) {
             self.sleep_after_stop = None;
             quick::suspend();
         }
