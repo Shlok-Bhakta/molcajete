@@ -9,6 +9,8 @@ screen see one steady controller rather than one per press:
     virtual-pad.py hold home 0.2      # hold the guide button 0.2 s
     virtual-pad.py combo select start # hold both, then let go
     virtual-pad.py tilt left 0.5      # left stick to the left for 0.5 s
+    virtual-pad.py tilt left 0.5 0.4  # ...pushed 40% of the way
+    virtual-pad.py rtilt down 1       # right stick down for 1 s (scrolls the browser)
     virtual-pad.py stop
     virtual-pad.py grabs              # which pads some program holds (EVIOCGRAB)
 
@@ -34,6 +36,8 @@ BUTTONS = {
 HAT = {"left": (16, -1), "right": (16, 1), "up": (17, -1), "down": (17, 1)}
 TRIGGERS = {"lt": 2, "rt": 5}
 STICK = {"left": (0, -32767), "right": (0, 32767), "up": (1, -32767), "down": (1, 32767)}
+# The right stick's axes are ABS_RX (3) and ABS_RY (4).
+RIGHT_STICK = {name: (code + 3, value) for name, (code, value) in STICK.items()}
 
 
 def serve():
@@ -90,8 +94,10 @@ def serve():
                             names, seconds = args[:-1], float(args[-1])
                         elif verb == "combo":
                             names, seconds = args, 0.25
-                        elif verb == "tilt":
-                            code, value = STICK[args[0]]
+                        elif verb in ("tilt", "rtilt"):
+                            code, value = (STICK if verb == "tilt" else RIGHT_STICK)[args[0]]
+                            if len(args) > 2:
+                                value = int(value * float(args[2]))
                             axis(code, value)
                             pad.syn()
                             time.sleep(float(args[1]) if len(args) > 1 else 0.3)
@@ -146,7 +152,7 @@ def main():
         commands.write(" ".join(sys.argv[1:]) + "\n")
     # Return once the press is over, so scripts can wait between presses.
     verb, args = sys.argv[1], sys.argv[2:]
-    time.sleep({"hold": float(args[-1]) if verb == "hold" and args else 0, "tilt": float(args[1]) if verb == "tilt" and len(args) > 1 else 0.3}.get(verb, 0.25) + 0.1)
+    time.sleep({"hold": float(args[-1]) if verb == "hold" and args else 0, "tilt": float(args[1]) if verb in ("tilt", "rtilt") and len(args) > 1 else 0.3}.get("tilt" if verb == "rtilt" else verb, 0.25) + 0.1)
 
 
 if __name__ == "__main__":

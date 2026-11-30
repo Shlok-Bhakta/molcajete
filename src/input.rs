@@ -7,6 +7,10 @@
 //! Picture, and the A that brings a game forward would reach the game too.
 //! So while the home screen is in front, the pads are grabbed (EVIOCGRAB) and
 //! their presses come only here.
+//!
+//! While the web browser is in front, the same thread also drives a pointer
+//! (pointer.rs): the left stick moves it, A clicks, the right stick scrolls,
+//! and B, LB, RB and Y go to the home screen as browser keys.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +24,8 @@ use std::{
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, LinuxGamepadExt};
+
+use crate::pointer::{self, Browse, Pointer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -45,6 +51,115 @@ pub enum Nav {
     /// Y (the top face button) alone: the details page of the focused show
     /// or movie.
     Details,
+}
+
+/// Which pad an event came from: a real one, or the made-up one a test copy
+/// can be driven with (`MOLCAJETE_PREVIEW_PAD`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PadId {
+    Real(GamepadId),
+    Preview,
+}
+
+/// What a pad did: the part of gilrs' events this file uses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ev {
+    Pressed(Button),
+    Released(Button),
+    Axis(Axis, f32),
+    Connected,
+    Disconnected,
+}
+
+impl Ev {
+    fn from_gilrs(event: EventType) -> Option<Ev> {
+        Some(match event {
+            EventType::ButtonPressed(button, _) => Ev::Pressed(button),
+            EventType::ButtonReleased(button, _) => Ev::Released(button),
+            EventType::AxisChanged(axis, value, _) => Ev::Axis(axis, value),
+            EventType::Connected => Ev::Connected,
+            EventType::Disconnected => Ev::Disconnected,
+            _ => return None,
+        })
+    }
+
+    /// One line of the made-up pad's script: `press South`, `release South`
+    /// or `axis LeftStickX 0.7` (gilrs' names; up is positive).
+    fn parse(line: &str) -> Option<Ev> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let button = |name: &str| {
+            Some(match name {
+                "South" => Button::South,
+                "East" => Button::East,
+                "North" => Button::North,
+                "West" => Button::West,
+                "LeftTrigger" => Button::LeftTrigger,
+                "RightTrigger" => Button::RightTrigger,
+                "Select" => Button::Select,
+                "Start" => Button::Start,
+                "Mode" => Button::Mode,
+                "DPadUp" => Button::DPadUp,
+                "DPadDown" => Button::DPadDown,
+                "DPadLeft" => Button::DPadLeft,
+                "DPadRight" => Button::DPadRight,
+                _ => return None,
+            })
+        };
+        match words.as_slice() {
+            ["press", name] => button(name).map(Ev::Pressed),
+            ["release", name] => button(name).map(Ev::Released),
+            ["axis", name, value] => {
+                let axis = match *name {
+                    "LeftStickX" => Axis::LeftStickX,
+                    "LeftStickY" => Axis::LeftStickY,
+                    "RightStickX" => Axis::RightStickX,
+                    "RightStickY" => Axis::RightStickY,
+                    _ => return None,
+                };
+                Some(Ev::Axis(axis, value.parse().ok()?))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// For tests in a hidden session: a made-up pad, driven by lines written to
+/// the named pipe in `MOLCAJETE_PREVIEW_PAD` (see `Ev::parse`). Only in a
+/// test copy, which then reads no real pads at all, so neither the real
+/// session nor anyone else testing on the machine is touched.
+fn preview_pad() -> Option<std::sync::mpsc::Receiver<Ev>> {
+    let path = std::env::var_os("MOLCAJETE_PREVIEW_PAD").filter(|_| crate::dry_launch())?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("preview pad".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            // Opened again after each writer closes it, like virtual-pad.py.
+            while let Ok(file) = std::fs::File::open(&path) {
+                for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+                    match Ev::parse(&line) {
+                        Some(event) => {
+                            if send.send(event).is_err() {
+                                return;
+                            }
+                        }
+                        None => eprintln!("molcajete: preview pad: what is {line:?}?"),
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(receive)
+}
+
+/// The next event from the real pads or the made-up one, waiting at most
+/// `wait`.
+fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Receiver<Ev>>, wait: Duration) -> Option<(PadId, Ev)> {
+    if let Some(preview) = preview {
+        return preview.recv_timeout(wait).ok().map(|event| (PadId::Preview, event));
+    }
+    let event = gilrs?.next_event_blocking(Some(wait))?;
+    Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?))
 }
 
 /// How often the grab on the pads is brought in line with what is in front.
@@ -105,6 +220,9 @@ impl<T: Copy> Held<T> {
 struct Pad {
     x: f32,
     y: f32,
+    /// The right stick, which scrolls in the browser.
+    rx: f32,
+    ry: f32,
     /// Direction the left stick is held in.
     stick: Option<Held<Nav>>,
     /// D-pad direction held down; the latest pressed wins.
@@ -140,11 +258,11 @@ impl Pad {
 /// changes hands with no button down, so the A that starts a game is not
 /// also seen by the game, and Start held to come home is let go of in the
 /// game too. The keyboard takes the pads at once.
-fn hold_pads(gilrs: &Gilrs, pads: &HashMap<GamepadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
+fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
     let files = pad_files();
     for (id, gamepad) in gilrs.gamepads() {
         let idle = pads
-            .get(&id)
+            .get(&PadId::Real(id))
             .is_none_or(|pad| pad.down.is_empty() || pad.pressed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(5)));
         let file = files.get(gamepad.devpath()).filter(|fds| fds.len() == 1).map(|fds| fds[0]);
         match held.get(&id) {
@@ -214,46 +332,109 @@ fn dpad(button: Button) -> Option<Nav> {
     }
 }
 
+/// The controllers, read on a thread of their own.
+pub struct Controllers {
+    /// Moves for the home screen and the video player.
+    pub nav: UnboundedReceiver<Nav>,
+    /// The pointer and the browser keys, while `browser` is set.
+    pub browse: UnboundedReceiver<Browse>,
+}
+
 /// `keyboard_open` is set while the on-screen keyboard has the controllers
 /// grabbed; their events then go to the keyboard instead of here.
 /// `own` is set while the home screen is in front: the pads are then grabbed,
 /// so their presses reach nothing else.
-pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>) -> UnboundedReceiver<Nav> {
-    let (send, receive) = unbounded();
+/// `browser` is set while the web browser is in front: the pads then also
+/// drive a pointer.
+pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>) -> Controllers {
+    let (send, nav) = unbounded();
+    let (send_browse, browse) = unbounded();
     // Test copies (screenshots in a hidden session) must not react to the
     // controllers of the real session.
-    if std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some() {
+    let preview = preview_pad();
+    if std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some() && preview.is_none() {
         std::mem::forget(send);
-        return receive;
+        std::mem::forget(send_browse);
+        return Controllers { nav, browse };
     }
     std::thread::Builder::new()
         .name("controllers".into())
-        .spawn(move || read_pads(send, keyboard_open, own))
+        .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, preview))
         .expect("spawn controller thread");
-    receive
+    Controllers { nav, browse }
 }
 
-fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>) {
-    let mut gilrs = match Gilrs::new() {
-        Ok(gilrs) => gilrs,
-        Err(error) => {
-            eprintln!("molcajete: controllers unavailable: {error}");
-            return;
-        }
+/// The stick pushed furthest over, of all the pads' sticks given.
+fn furthest(sticks: impl Iterator<Item = (f32, f32)>) -> (f32, f32) {
+    sticks.fold((0., 0.), |best, (x, y)| if x * x + y * y > best.0 * best.0 + best.1 * best.1 { (x, y) } else { best })
+}
+
+/// What a button does to the browser while the pointer is in use. A is the
+/// left mouse button, held as long as A is (so dragging works); the rest are
+/// presses. Y with Select held is the keyboard, not the bars.
+fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<bool, Browse>> {
+    match (button, down) {
+        (Button::South, _) => Some(Ok(down)),
+        (Button::East, true) => Some(Err(Browse::Back)),
+        (Button::LeftTrigger, true) => Some(Err(Browse::Tab { next: false })),
+        (Button::RightTrigger, true) => Some(Err(Browse::Tab { next: true })),
+        (Button::North, true) if !select => Some(Err(Browse::Bars)),
+        _ => None,
+    }
+}
+
+fn read_pads(
+    send: UnboundedSender<Nav>,
+    browse: UnboundedSender<Browse>,
+    keyboard_open: Arc<AtomicBool>,
+    own: Arc<AtomicBool>,
+    browser: Arc<AtomicBool>,
+    preview: Option<std::sync::mpsc::Receiver<Ev>>,
+) {
+    // A test copy driven by a made-up pad reads no real ones.
+    let mut gilrs = match preview {
+        Some(_) => None,
+        None => match Gilrs::new() {
+            Ok(gilrs) => Some(gilrs),
+            Err(error) => {
+                eprintln!("molcajete: controllers unavailable: {error}");
+                return;
+            }
+        },
     };
     let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
-    let mut pads: HashMap<GamepadId, Pad> = HashMap::new();
+    let mut pads: HashMap<PadId, Pad> = HashMap::new();
     let mut grabbed = false;
     // Pads this thread holds exclusively, and the file it holds each through.
     let mut held: HashMap<GamepadId, RawFd> = HashMap::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
+    let mut pointer = Pointer::new();
+    let mut pointing = false;
+    let mut logged_at = Instant::now();
 
     loop {
+        // The pointer is in use while the browser is in front and the
+        // keyboard does not have the pads.
+        let want = browser.load(Ordering::Relaxed) && !keyboard_open.load(Ordering::Relaxed);
+        if want != pointing {
+            pointing = want;
+            if want {
+                pointer.start();
+                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: false });
+            } else {
+                pointer.stop();
+            }
+            if debug {
+                eprintln!("molcajete: pointer {}", if want { "on" } else { "off" });
+            }
+        }
         // Checked a few times a second: the home screen coming forward or
         // stepping back, and the keyboard opening, take effect within that.
         if last_hold.elapsed() >= HOLD_EVERY {
             last_hold = Instant::now();
-            hold_pads(&gilrs, &pads, &mut held, own.load(Ordering::Relaxed), keyboard_open.load(Ordering::Relaxed));
+            if let Some(gilrs) = &gilrs {
+                hold_pads(gilrs, &pads, &mut held, own.load(Ordering::Relaxed), keyboard_open.load(Ordering::Relaxed));
+            }
         }
         // Buttons released while the keyboard had the pads never reached us;
         // start from a clean state once they are back.
@@ -269,61 +450,89 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
         // Wake for the next repeat that is due, or every 30 ms to notice the
         // keyboard opening.
         let now = Instant::now();
+        let steering = pointing && pads.values().any(|pad| pointer::tilted(pad.x, pad.y) || pointer::tilted(pad.rx, pad.ry));
         let wait = pads
             .values()
             .flat_map(|pad| pad.stick.iter().chain(&pad.dpad))
             .map(|held| held.wait(now))
-            .fold(Duration::from_millis(30), Duration::min);
-        if let Some(event) = gilrs.next_event_blocking(Some(wait)) {
+            .fold(if steering { pointer::TICK } else { Duration::from_millis(30) }, Duration::min);
+        if let Some((id, event)) = next_event(gilrs.as_mut(), preview.as_ref(), wait) {
             let now = Instant::now();
-            let pad = pads.entry(event.id).or_default();
-            match event.event {
-                EventType::ButtonPressed(button, _) => {
+            let pad = pads.entry(id).or_default();
+            match event {
+                Ev::Pressed(button) => {
                     pad.down.insert(button);
                     pad.pressed_at = Some(now);
                 }
-                EventType::ButtonReleased(button, _) => {
+                Ev::Released(button) => {
                     pad.down.remove(&button);
                 }
                 // A pad that comes back is a newly opened file, not grabbed.
-                EventType::Connected | EventType::Disconnected => {
-                    held.remove(&event.id);
+                Ev::Connected | Ev::Disconnected => {
+                    if let PadId::Real(id) = id {
+                        held.remove(&id);
+                    };
                 }
+                Ev::Axis(Axis::RightStickX, value) => pad.rx = value,
+                Ev::Axis(Axis::RightStickY, value) => pad.ry = value,
                 _ => {}
             }
-            let nav = match event.event {
-                EventType::ButtonPressed(button, _) if dpad(button).is_some() => {
+            if pointing {
+                let button = match event {
+                    Ev::Pressed(button) => Some((button, true)),
+                    Ev::Released(button) => Some((button, false)),
+                    _ => None,
+                };
+                match button.and_then(|(button, down)| browse_button(button, down, pad.select)) {
+                    Some(Ok(down)) => {
+                        pointer.button(down);
+                        if debug {
+                            eprintln!("molcajete: pointer button {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
+                        }
+                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: down });
+                    }
+                    Some(Err(key)) => {
+                        if debug {
+                            eprintln!("molcajete: browser {key:?}");
+                        }
+                        let _ = browse.unbounded_send(key);
+                    }
+                    None => {}
+                }
+            }
+            let nav = match event {
+                Ev::Pressed(button) if dpad(button).is_some() => {
                     let nav = dpad(button);
                     pad.dpad = nav.map(|nav| Held::new(nav, now));
                     nav
                 }
-                EventType::ButtonReleased(button, _) if dpad(button).is_some() => {
+                Ev::Released(button) if dpad(button).is_some() => {
                     if pad.dpad.is_some_and(|held| Some(held.what) == dpad(button)) {
                         pad.dpad = None;
                     }
                     None
                 }
-                EventType::ButtonPressed(Button::South, _) => Some(Nav::Select),
-                EventType::ButtonPressed(Button::East, _) => Some(Nav::Back),
-                EventType::ButtonPressed(Button::North, _) if pad.select => Some(Nav::Keyboard),
-                EventType::ButtonPressed(Button::North, _) => Some(Nav::Details),
-                EventType::ButtonPressed(Button::West, _) => Some(Nav::Secondary),
-                EventType::ButtonPressed(Button::Mode, _) => Some(Nav::HomeButton),
-                EventType::ButtonPressed(button @ (Button::Select | Button::Start), _) => {
+                Ev::Pressed(Button::South) => Some(Nav::Select),
+                Ev::Pressed(Button::East) => Some(Nav::Back),
+                Ev::Pressed(Button::North) if pad.select => Some(Nav::Keyboard),
+                Ev::Pressed(Button::North) => Some(Nav::Details),
+                Ev::Pressed(Button::West) => Some(Nav::Secondary),
+                Ev::Pressed(Button::Mode) => Some(Nav::HomeButton),
+                Ev::Pressed(button @ (Button::Select | Button::Start)) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }
                     pad.start_alone = button == Button::Start && !pad.select;
                     (pad.select && pad.start && !both_before).then_some(Nav::Home)
                 }
-                EventType::ButtonReleased(Button::Select, _) => {
+                Ev::Released(Button::Select) => {
                     pad.select = false;
                     None
                 }
-                EventType::ButtonReleased(Button::Start, _) => {
+                Ev::Released(Button::Start) => {
                     pad.start = false;
                     std::mem::take(&mut pad.start_alone).then_some(Nav::Search)
                 }
-                EventType::AxisChanged(axis @ (Axis::LeftStickX | Axis::LeftStickY), value, _) => {
+                Ev::Axis(axis @ (Axis::LeftStickX | Axis::LeftStickY), value) => {
                     if axis == Axis::LeftStickX { pad.x = value } else { pad.y = value }
                     let tilt = pad.tilt();
                     if tilt == pad.stick.map(|held| held.what) {
@@ -333,15 +542,15 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
                         tilt
                     }
                 }
-                EventType::Disconnected => {
-                    pads.remove(&event.id);
+                Ev::Disconnected => {
+                    pads.remove(&id);
                     None
                 }
                 _ => None,
             };
             if let Some(nav) = nav {
                 if debug {
-                    eprintln!("molcajete: pad {} {:?} -> {nav:?}", event.id, event.event);
+                    eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
                 }
                 if send.unbounded_send(nav).is_err() {
                     return;
@@ -349,12 +558,23 @@ fn read_pads(send: UnboundedSender<Nav>, keyboard_open: Arc<AtomicBool>, own: Ar
             }
         }
         let now = Instant::now();
+        if pointing {
+            let left = furthest(pads.values().map(|pad| (pad.x, pad.y)));
+            let right = furthest(pads.values().map(|pad| (pad.rx, pad.ry)));
+            if pointer.tick(now, left, right) {
+                if debug && logged_at.elapsed() >= Duration::from_millis(250) {
+                    logged_at = now;
+                    eprintln!("molcajete: pointer at ({:.0}, {:.0}), stick ({:.2}, {:.2})", pointer.x, pointer.y, left.0, left.1);
+                }
+                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.pressed });
+            }
+        }
         for (id, pad) in &mut pads {
             let (x, y) = (pad.x, pad.y);
             for held in pad.holds() {
                 if let Some(nav) = held.repeat(now) {
                     if debug {
-                        eprintln!("molcajete: pad {id} repeat -> {nav:?} (stick {x:.2}, {y:.2})");
+                        eprintln!("molcajete: pad {id:?} repeat -> {nav:?} (stick {x:.2}, {y:.2})");
                     }
                     if send.unbounded_send(nav).is_err() {
                         return;
@@ -401,6 +621,29 @@ mod tests {
         assert!(held.repeat(late).is_some());
         assert!(held.repeat(late).is_none());
         assert_eq!(held.wait(late), REPEAT);
+    }
+
+    #[test]
+    fn the_preview_pad_reads_gilrs_names() {
+        assert_eq!(Ev::parse("press South"), Some(Ev::Pressed(Button::South)));
+        assert_eq!(Ev::parse("release RightTrigger"), Some(Ev::Released(Button::RightTrigger)));
+        assert_eq!(Ev::parse("axis LeftStickY -0.5"), Some(Ev::Axis(Axis::LeftStickY, -0.5)));
+        assert_eq!(Ev::parse("axis LeftStickY far"), None);
+        assert_eq!(Ev::parse("press Nothing"), None);
+    }
+
+    #[test]
+    fn browser_buttons() {
+        assert_eq!(browse_button(Button::South, true, false), Some(Ok(true)));
+        assert_eq!(browse_button(Button::South, false, false), Some(Ok(false)));
+        assert_eq!(browse_button(Button::East, true, false), Some(Err(Browse::Back)));
+        assert_eq!(browse_button(Button::East, false, false), None);
+        assert_eq!(browse_button(Button::LeftTrigger, true, false), Some(Err(Browse::Tab { next: false })));
+        assert_eq!(browse_button(Button::RightTrigger, true, false), Some(Err(Browse::Tab { next: true })));
+        assert_eq!(browse_button(Button::North, true, false), Some(Err(Browse::Bars)));
+        // Select + Y is the keyboard, not the bars.
+        assert_eq!(browse_button(Button::North, true, true), None);
+        assert_eq!(browse_button(Button::Start, true, false), None);
     }
 
     #[test]

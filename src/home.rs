@@ -33,6 +33,7 @@ use gpui::{
 
 use crate::{
     Back, Details, Down, Left, Right, Secondary, Select, Up,
+    cursor::{self, CursorView},
     detail::{self, Detail},
     grab::{self, Key},
     icons::{self, Button},
@@ -40,6 +41,7 @@ use crate::{
     keyboard::{self, Action, Board, KeyboardView, Typist},
     jellyfin::{self, MediaShelf, PlayerEvent, Session},
     player::{self, PlayerView},
+    pointer::Browse,
     library::{self, Item, Shelf},
     motion::{self, Presence, Tween, ease, mix},
     sound::{self, Sound},
@@ -133,6 +135,11 @@ pub struct Home {
     keyboard_open: Arc<AtomicBool>,
     /// Set while the home screen keeps the controllers to itself (input.rs).
     own_pads: Arc<AtomicBool>,
+    /// Set while the web browser is in front: the controllers then drive a
+    /// pointer (input.rs, pointer.rs).
+    browser: Arc<AtomicBool>,
+    /// The pointer drawn over the browser, while it is in front (cursor.rs).
+    cursor: Option<WindowHandle<CursorView>>,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
     /// Until when anything coming forward is undone (see `STAY_HOME`).
@@ -281,6 +288,7 @@ impl Home {
                     this.watch_game_from_home();
                     this.keep_home();
                     this.sync_pads();
+                    this.sync_browser(cx);
                     this.place_running_games();
                     cx.notify();
                 })
@@ -316,7 +324,18 @@ impl Home {
         // Controllers feed the same moves as the keyboard.
         let keyboard_open = Arc::new(AtomicBool::new(false));
         let own_pads = Arc::new(AtomicBool::new(false));
-        let mut pads = input::controllers(keyboard_open.clone(), own_pads.clone());
+        let browser = Arc::new(AtomicBool::new(false));
+        let controllers = input::controllers(keyboard_open.clone(), own_pads.clone(), browser.clone());
+        let mut pads = controllers.nav;
+        let mut browse = controllers.browse;
+        cx.spawn(async move |this, cx| {
+            while let Some(news) = browse.next().await {
+                if this.update(cx, |this, cx| this.on_browse(news, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Some(nav) = pads.next().await {
                 let sent = this.update(cx, |this, cx| {
@@ -396,6 +415,7 @@ impl Home {
                     this.sleep_tick(cx);
                     this.keep_home();
                     this.sync_pads();
+                    this.sync_browser(cx);
                     every = this.tick();
                     this.restart_pending
                         // Not with Settings open: a picture being tried
@@ -435,6 +455,8 @@ impl Home {
             home_active: window.is_window_active(),
             keyboard_open,
             own_pads,
+            browser,
+            cursor: None,
             handed_over: None,
             stay_home,
             leave_steam: None,
@@ -1434,6 +1456,93 @@ impl Home {
         let ours = self.screen.home_in_front() || self.screen.player_in_front();
         let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
         self.own_pads.store(ours && !handing, Ordering::Relaxed);
+    }
+
+    /// The controller's pointer is on while the web browser is in front, and
+    /// its cursor is drawn over the browser; both go when anything else
+    /// comes forward, so the pointer never fights Steam or the home screen.
+    fn sync_browser(&mut self, cx: &mut Context<Self>) {
+        let front = self.screen.browser_in_front();
+        self.browser.store(front, Ordering::Relaxed);
+        if front && self.cursor.is_none() {
+            let hint = cursor::take_hint();
+            let (x, y) = (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.);
+            match cx.open_window(cursor::window_options(), |window, cx| {
+                cursor::click_through(window);
+                cx.new(|_| CursorView::new(x, y, hint))
+            }) {
+                Ok(handle) => self.cursor = Some(handle),
+                Err(error) => eprintln!("molcajete: no pointer window: {error}"),
+            }
+            // The keys the browser buttons press are typed as by the
+            // on-screen keyboard; the device is made now so the compositor
+            // has it before the first press.
+            self.typist();
+        } else if !front {
+            if let Some(handle) = self.cursor.take() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            // Full screen again when it next comes forward (windows.rs).
+            windows::BROWSER_BARS.store(false, Ordering::Relaxed);
+        } else if let Some(handle) = self.cursor {
+            // Lets the pointer fade once it rests.
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// The virtual keyboard, made the first time it is needed.
+    fn typist(&mut self) -> Option<&mut Typist> {
+        if self.typist.is_none() {
+            match Typist::new() {
+                Ok(typist) => self.typist = Some(typist),
+                Err(error) => eprintln!("molcajete: no virtual keyboard: {error}"),
+            }
+        }
+        self.typist.as_mut()
+    }
+
+    /// The pointer moved, or a browser button was pressed (input.rs).
+    fn on_browse(&mut self, news: Browse, cx: &mut Context<Self>) {
+        use evdev::KeyCode as K;
+        // News from just before something else came forward.
+        if !self.screen.browser_in_front() {
+            return;
+        }
+        if let Some(handle) = self.cursor {
+            let _ = handle.update(cx, |view, _, cx| {
+                match news {
+                    Browse::Cursor { x, y, pressed } => {
+                        view.moved(x, y, pressed);
+                        if pressed {
+                            view.dismiss_hint();
+                        }
+                    }
+                    _ => view.dismiss_hint(),
+                }
+                cx.notify();
+            });
+        }
+        match news {
+            Browse::Cursor { .. } => {}
+            Browse::Back => {
+                if let Some(typist) = self.typist() {
+                    typist.chord(&[K::KEY_LEFTALT], K::KEY_LEFT);
+                }
+            }
+            Browse::Tab { next } => {
+                let held: &[K] = if next { &[K::KEY_LEFTCTRL] } else { &[K::KEY_LEFTCTRL, K::KEY_LEFTSHIFT] };
+                if let Some(typist) = self.typist() {
+                    typist.chord(held, K::KEY_TAB);
+                }
+            }
+            Browse::Bars => {
+                // Out of full screen and filling the screen, which shows the
+                // browser's own tabs and address bar; again to go back.
+                let bars = !windows::BROWSER_BARS.load(Ordering::Relaxed);
+                windows::BROWSER_BARS.store(bars, Ordering::Relaxed);
+                crate::toplevel::set_fullscreen(windows::BROWSER_APP_ID, !bars);
+            }
+        }
     }
 
     /// Puts the home screen back in front if something else (Steam, mostly)

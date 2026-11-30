@@ -189,13 +189,28 @@ fn apps() -> Vec<Item> {
         app(
             "Browser",
             "Chrome, for anything with a web page",
-            "google-chrome-stable --start-fullscreen --ozone-platform=wayland",
-            Match::app("google-chrome"),
+            &browser_command(),
+            Match::app(crate::windows::BROWSER_APP_ID),
             "google-chrome",
             0x111a2e,
             0x0f1f17,
         ),
     ]
+}
+
+/// How much bigger than the rest of the session the browser draws its pages
+/// and its own buttons. Chrome on Wayland multiplies this by the screen's
+/// scale (Settings > Picture > Scale), so it follows that setting: at 4K with
+/// scale 2, pages are laid out 1280 pixels wide, the size TV browsers use for
+/// reading from the sofa, and still drawn sharp at the screen's resolution.
+pub const BROWSER_ZOOM: f32 = 1.5;
+
+/// The browser, a comfortable size on a TV. It starts filling the screen and
+/// is put in full screen by the compositor (windows.rs keeps it there):
+/// started in full screen itself, Chrome now and then keeps laying pages out
+/// at its default window width, with black bars either side.
+fn browser_command() -> String {
+    format!("google-chrome-stable --start-maximized --ozone-platform=wayland --force-device-scale-factor={BROWSER_ZOOM}")
 }
 
 /// A shell command that opens a `steam://` link in Big Picture.

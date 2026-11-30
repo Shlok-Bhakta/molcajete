@@ -14,6 +14,10 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0c
 futures = "0.3"
 gilrs = "0.11"
 evdev = "0.13"
+# The controller's pointer in the browser (pointer.rs): the wlr virtual-pointer
+# protocol, on a Wayland connection of its own. GPUI already uses both.
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 libc = "0.2"
 ureq = { version = "3", features = ["json"] }
 serde_json = "1"

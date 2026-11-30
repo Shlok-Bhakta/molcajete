@@ -2,6 +2,7 @@
 //!
 //! Run with `--windowed` to get a 1280x720 window instead of full screen.
 
+mod cursor;
 mod detail;
 mod grab;
 mod home;
@@ -12,10 +13,12 @@ mod keyboard;
 mod library;
 mod motion;
 mod player;
+mod pointer;
 mod settings;
 mod sound;
 mod status;
 mod steam;
+mod toplevel;
 mod update;
 mod windows;
 
