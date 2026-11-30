@@ -262,12 +262,14 @@ impl Pad {
 /// also seen by the game, and Start held to come home is let go of in the
 /// game too. The keyboard takes the pads at once.
 fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
-    let files = pad_files();
+    // Read only when a pad is to be grabbed: most of the time every pad is
+    // already where it should be, and this runs every `HOLD_EVERY`. New
+    // files are marked close-on-exec as pads come, not here.
+    let mut files = None;
     for (id, gamepad) in gilrs.gamepads() {
         let idle = pads
             .get(&PadId::Real(id))
             .is_none_or(|pad| pad.down.is_empty() || pad.pressed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(5)));
-        let file = files.get(gamepad.devpath()).filter(|fds| fds.len() == 1).map(|fds| fds[0]);
         match held.get(&id) {
             Some(&fd) if keyboard_open || (!own && idle) => {
                 set_grab(fd, false);
@@ -276,7 +278,8 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
             // While the keyboard still has its own file open on this pad,
             // there are two and gilrs's cannot be told apart: wait.
             None if own && !keyboard_open && idle => {
-                if let Some(fd) = file
+                let files = files.get_or_insert_with(pad_files);
+                if let Some(fd) = files.get(gamepad.devpath()).filter(|fds| fds.len() == 1).map(|fds| fds[0])
                     && set_grab(fd, true)
                 {
                     held.insert(id, fd);
@@ -293,7 +296,8 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
 /// gilrs opens them without close-on-exec, so every app started from here
 /// would get a copy, and a grab lives as long as any copy: an app started
 /// while the home screen holds a pad would keep it held after the home
-/// screen quits. They are marked close-on-exec here, well before any launch.
+/// screen quits. They are marked close-on-exec here, when gilrs starts and
+/// whenever a pad comes or goes, well before any launch.
 fn pad_files() -> HashMap<std::path::PathBuf, Vec<RawFd>> {
     let mut files: HashMap<_, Vec<RawFd>> = HashMap::new();
     let Ok(entries) = std::fs::read_dir("/proc/self/fd") else { return files };
@@ -400,7 +404,10 @@ fn read_pads(
     let mut gilrs = match preview {
         Some(_) => None,
         None => match Gilrs::new() {
-            Ok(gilrs) => Some(gilrs),
+            Ok(gilrs) => {
+                pad_files();
+                Some(gilrs)
+            }
             Err(error) => {
                 eprintln!("molcajete: controllers unavailable: {error}");
                 return;
@@ -459,6 +466,7 @@ fn read_pads(
                 next_event(gilrs.as_mut(), preview.as_ref(), Duration::from_millis(30))
             {
                 held.remove(&id);
+                pad_files();
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?}, keyboard open");
                 }
@@ -489,6 +497,7 @@ fn read_pads(
                 Ev::Connected | Ev::Disconnected => {
                     if let PadId::Real(id) = id {
                         held.remove(&id);
+                        pad_files();
                     };
                     if debug {
                         eprintln!("molcajete: pad {id:?} {event:?}");
