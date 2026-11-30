@@ -217,19 +217,23 @@ fn act_on(stream: std::os::unix::net::UnixStream, action: Action, app_id: &str, 
     for _ in 0..2 {
         queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     }
-    let found = state
+    let mut found = state
         .found
         .iter()
-        .find(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)));
+        .filter(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)))
+        .map(|(window, ..)| window)
+        .peekable();
     // Asked again just before the request, which may come seconds after the
     // caller decided.
-    let activated = found.is_some() && go();
-    if let (Some((window, ..)), true) = (found, activated) {
+    let activated = found.peek().is_some() && go();
+    if activated {
+        // As wlrctl does: the first window comes forward; every one closes,
+        // minimizes or goes full screen.
         match action {
-            Action::Focus => window.activate(&seat),
-            Action::Close => window.close(),
-            Action::Minimize => window.set_minimized(),
-            Action::Fullscreen => window.set_fullscreen(None),
+            Action::Focus => found.next().into_iter().for_each(|window| window.activate(&seat)),
+            Action::Close => found.for_each(|window| window.close()),
+            Action::Minimize => found.for_each(|window| window.set_minimized()),
+            Action::Fullscreen => found.for_each(|window| window.set_fullscreen(None)),
         }
     }
     manager.stop();

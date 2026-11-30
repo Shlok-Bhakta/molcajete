@@ -112,12 +112,15 @@ pub fn stop(target: Match) {
 /// yes when the request is about to go: through the compositor's window
 /// list, or with `wlrctl` where that cannot be used. Back within twice
 /// `WLRCTL_TIME` at most.
-fn act_now(target: &Match, action: Action, go: fn() -> bool) {
-    if let Err(error) = crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
-        && go()
-    {
-        eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
-        let _ = crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME);
+/// False when the compositor could not be asked at all.
+fn act_now(target: &Match, action: Action, go: fn() -> bool) -> bool {
+    match crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, go) {
+        Ok(_) => true,
+        Err(error) if go() => {
+            eprintln!("molcajete: asking {} to {} with wlrctl: {error}", target.app_id, action.wlrctl());
+            crate::tools::sh_within(&target.wlrctl(action.wlrctl()), WLRCTL_TIME).is_some_and(|out| out.status.success())
+        }
+        Err(_) => true,
     }
 }
 
@@ -414,16 +417,19 @@ fn snapshot() -> Option<Snapshot> {
 }
 
 /// Hides Steam's pop-ups and keeps full-screen apps full screen.
+///
+/// On the watcher's thread: a compositor that cannot be asked ends the
+/// tidying for this look, so the watcher is held up once, not once per window.
 fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>) {
     for window in visible.unwrap_or_default() {
-        if is_steam_clutter(window) {
-            act_now(&Match::titled(&window.app_id, &window.title), Action::Minimize, || true);
+        if is_steam_clutter(window) && !act_now(&Match::titled(&window.app_id, &window.title), Action::Minimize, || true) {
+            return;
         }
     }
     for window in windowed.unwrap_or_default() {
         let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
-        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars {
-            act_now(&Match::app(&window.app_id), Action::Fullscreen, || true);
+        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars && !act_now(&Match::app(&window.app_id), Action::Fullscreen, || true) {
+            return;
         }
     }
 }
