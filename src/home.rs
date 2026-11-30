@@ -32,7 +32,7 @@ use std::{
 
 use futures::{
     StreamExt,
-    channel::mpsc::{UnboundedSender, unbounded},
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
@@ -333,36 +333,14 @@ impl Home {
             AtStart::Stay => {}
         }
 
-        let mut screen = windows::watch();
-        cx.spawn(async move |this, cx| {
-            while let Some(snapshot) = screen.next().await {
-                if this.update(cx, |this, cx| this.on_screen(snapshot, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        follow(windows::watch(), cx, Home::on_screen);
 
         // Moves from the controllers while the on-screen keyboard has them.
-        let (keys, mut key_moves) = unbounded();
-        cx.spawn(async move |this, cx| {
-            while let Some(key) = key_moves.next().await {
-                if this.update(cx, |this, cx| this.keyboard_key(key, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let (keys, key_moves) = unbounded();
+        follow(key_moves, cx, Home::keyboard_key);
 
-        let (events, mut event_stream) = unbounded();
-        cx.spawn(async move |this, cx| {
-            while let Some(event) = event_stream.next().await {
-                if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let (events, event_stream) = unbounded();
+        follow(event_stream, cx, Home::on_event);
 
         // Phones casting to YouTube.
         let (casts, mut cast_stream) = unbounded();
@@ -382,34 +360,10 @@ impl Home {
         let own_pads = Arc::new(AtomicBool::new(false));
         let browser = Arc::new(AtomicBool::new(false));
         let controllers = input::controllers(keyboard_open.clone(), own_pads.clone(), browser.clone());
-        let mut pads = controllers.nav;
-        let mut browse = controllers.browse;
-        cx.spawn(async move |this, cx| {
-            while let Some(news) = browse.next().await {
-                if this.update(cx, |this, cx| this.on_browse(news, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            while let Some((nav, repeat)) = pads.next().await {
-                if this.update(cx, |this, cx| this.on_pad(nav, repeat, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        follow(controllers.browse, cx, Home::on_browse);
+        follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
-        let mut updates = update::watch();
-        cx.spawn(async move |this, cx| {
-            while let Some(status) = updates.next().await {
-                if this.update(cx, |this, cx| this.on_update(status, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        follow(update::watch(), cx, Home::on_update);
 
         // Repaint twice a second (a few times while the idle pan runs):
         // moves the drift along, keeps the clock right and checks whether a
@@ -796,6 +750,19 @@ impl Home {
         self.search.is_some() && self.detail.is_none()
     }
 
+}
+
+/// Hands each thing `stream` brings to `each` on the home screen, until the
+/// stream ends or the home screen is gone.
+fn follow<T: 'static>(mut stream: UnboundedReceiver<T>, cx: &mut Context<Home>, each: impl Fn(&mut Home, T, &mut Context<Home>) + 'static) {
+    cx.spawn(async move |this, cx| {
+        while let Some(thing) = stream.next().await {
+            if this.update(cx, |this, cx| each(this, thing, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// The biggest screen's size in layout pixels as GPUI gives it: right at
