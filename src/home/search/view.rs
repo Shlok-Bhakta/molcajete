@@ -1,0 +1,270 @@
+//! Drawing the search page.
+
+use super::*;
+
+impl Home {
+    /// The search page, open or fading away, and how far it is shown (it is
+    /// drawn over the home screen until it is fully up).
+    pub(in crate::home) fn search_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
+        let now = Instant::now();
+        if let Some(search) = self.search.as_mut() {
+            search.ring.focus_at(Some(search.focus), now);
+        }
+        if self.search_leaving.as_ref().is_some_and(|search| search.shown.gone_at(now)) {
+            self.search_leaving = None;
+        }
+        let search = self.search.as_ref().or(self.search_leaving.as_ref())?;
+        let u = |x: f32| px(x * k);
+        let arrived = search.shown.value_at(now);
+        let fresh = ease(search.changed, motion::ENTER);
+        if search.shown.moving_at(now) || search.ring.moving_at(now) || search.scroll.moving_at(now) || fresh < 1. {
+            window.request_animation_frame();
+        }
+        let ring = |focus: f32| -> gpui::Hsla {
+            let lavender: gpui::Hsla = rgb(LAVENDER).into();
+            lavender.opacity(focus)
+        };
+        // How focused something is, 0 to 1: the new focus fades in while
+        // the old one fades out.
+        let focus_of = |at: Option<usize>| -> f32 { search.ring.value_at(at, now) };
+
+        // The field: a thin ring around true black, never a filled box.
+        let field_focus = focus_of(None);
+        let caret_on = search.focus.is_none() && (self.started.elapsed().as_millis() / 530).is_multiple_of(2);
+        let status = match &search.looking {
+            Looking::Idle => String::new(),
+            Looking::Waiting => "Looking…".into(),
+            // The page itself says "No matches".
+            Looking::Found if search.results.is_empty() => String::new(),
+            Looking::Found if search.scope == Scope::Apps && search.results.len() == 1 => "1 app".into(),
+            Looking::Found if search.scope == Scope::Apps => format!("{} apps", search.results.len()),
+            Looking::Found if search.results.len() == 1 => "1 found".into(),
+            Looking::Found => format!("{} found", search.results.len()),
+            Looking::Failed(_) => "Search failed".into(),
+        };
+        let field = div()
+            .flex_1()
+            .min_w_0()
+            .h(u(104.))
+            .flex()
+            .items_center()
+            .gap(u(22.))
+            .px(u(30.))
+            .rounded(u(26.))
+            .border_4()
+            .border_color(if field_focus > 0.01 { ring(field_focus) } else { rgb(0x313244).into() })
+            .children(crate::library::magnifier().map(|icon| {
+                img(icon).size(u(46.)).flex_none().object_fit(ObjectFit::Contain)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_size(u(52.))
+                    .children((!search.query.is_empty()).then(|| {
+                        div().text_color(rgb(TEXT)).whitespace_nowrap().child(search.query.clone())
+                    }))
+                    // The caret blinks with the twice-a-second repaint. Its
+                    // place is kept while it is off, so nothing shifts.
+                    .child(div().flex_none().mx(u(3.)).w(u(3.)).h(u(56.)).when(caret_on, |caret| caret.bg(rgb(LAVENDER))))
+                    .children(search.query.is_empty().then(|| {
+                        div().text_color(rgb(OVERLAY)).truncate().child(search.scope.placeholder())
+                    })),
+            )
+            .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status));
+
+        // What it searches, before the field.
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(u(40.))
+            .child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title()))
+            .child(field)
+            .child(div().flex_none().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()));
+
+        // Each tile is 16:9 inside its 6 padding and 4 ring, like on the home screen.
+        let gap = 28.;
+        let w = (1728. - gap * (COLUMNS as f32 - 1.)) / COLUMNS as f32;
+        let h = (w - 20.) * 9. / 16. + 20.;
+        let tile = |index: usize, item: &Item| {
+            let focus = focus_of(Some(index));
+            let face = match (&item.tile, &item.brand) {
+                (Some(tile), _) => div()
+                    .size_full()
+                    .overflow_hidden()
+                    .rounded(u(14.))
+                    .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill)),
+                // An app: its icon on its banner colours, as on the Home row.
+                (None, Some(brand)) => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(u(14.))
+                    .bg(linear_gradient(120., linear_color_stop(rgb(brand.from), 0.), linear_color_stop(rgb(brand.to), 1.)))
+                    .children(brand.icon.clone().map(|icon| img(icon).size(u(92.)).object_fit(ObjectFit::Contain)))
+                    .when(brand.icon.is_none(), |face| face.text_size(u(30.)).text_color(rgb(SUBTEXT)).child(item.title.clone())),
+                // No picture yet: the name on black, inside a dim outline.
+                (None, None) => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(u(16.))
+                    .rounded(u(14.))
+                    .border_2()
+                    .border_color(rgb(OVERLAY))
+                    .overflow_hidden()
+                    .text_size(u(30.))
+                    .text_color(rgb(SUBTEXT))
+                    .child(item.title.clone()),
+            };
+            div()
+                .flex_none()
+                .w(u(w))
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .opacity(0.55 + 0.45 * focus)
+                .child(
+                    div()
+                        .w(u(w))
+                        .h(u(h))
+                        .p(u(6.))
+                        .rounded(u(20.))
+                        .border_4()
+                        .border_color(ring(focus))
+                        .child(face),
+                )
+                .child(
+                    div()
+                        .px(u(8.))
+                        .flex()
+                        .flex_col()
+                        .line_height(gpui::relative(1.25))
+                        .child(
+                            div()
+                                .text_size(u(26.))
+                                .text_color(mix(SUBTEXT, TEXT, focus))
+                                .truncate()
+                                .child(item.title.clone()),
+                        )
+                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().child(item.line.clone())),
+                )
+        };
+
+        let body = if search.results.is_empty() {
+            search.drawn.set(0);
+            let what = match &search.scope {
+                Scope::Apps => "An app.".to_string(),
+                Scope::Games => "A game on this machine.".to_string(),
+                Scope::Jellyfin => "A show, a movie or an episode.".to_string(),
+                Scope::Library { name, .. } => format!("A show, a movie or an episode in {name}."),
+            };
+            let (title, hint): (&str, Vec<Part>) = match &search.looking {
+                Looking::Idle => (
+                    "Type a name",
+                    vec![
+                        what.into(),
+                        Button::Start.into(),
+                        "or Enter goes to the results,".into(),
+                        Button::B.into(),
+                        "goes back.".into(),
+                    ],
+                ),
+                Looking::Waiting => ("Looking…", Vec::new()),
+                Looking::Found if search.scope == Scope::Apps && search.query.trim().is_empty() => {
+                    ("No apps", vec!["Nothing that opens in a window is installed.".into()])
+                }
+                Looking::Found => (
+                    "No matches",
+                    vec![format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()).into()],
+                ),
+                Looking::Failed(error) => ("Search did not work", vec![error.clone().into()]),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(12.))
+                .pt(u(24.))
+                .pl(u(10.))
+                .opacity(fresh)
+                .child(div().text_size(u(56.)).text_color(rgb(TEXT)).child(title))
+                .child(icons::line(hint, u(30.), rgb(if matches!(search.looking, Looking::Failed(_)) { RED } else { SUBTEXT })).max_w(u(1400.)))
+                .into_any_element()
+        } else {
+
+            // Only the rows that fit in full: above the keyboard while it is up.
+            let room = if self.keyboard.is_some() { ABOVE_KEYBOARD } else { RESULTS_BOTTOM } - RESULTS_TOP;
+            let lines = search.lines();
+            let start = search.top_row.min(lines.len().saturating_sub(1));
+            let shown = (start + 1..=lines.len()).take_while(|&end| height(&lines[start..end]) <= room).last().unwrap_or(start + 1);
+            // The rows above scroll away out of sight; the ones below are
+            // drawn once they fit, and stay while they scroll out below.
+            let scroll = search.scroll.value_at(now);
+            let mut top = 0.;
+            let still_in_view = lines
+                .iter()
+                .take_while(|line| {
+                    let inside = top < scroll + room;
+                    top += line.height() + ROW_GAP;
+                    inside
+                })
+                .count();
+            // Partly shown rows only while scrolling, fading out as it lands:
+            // at rest only whole ones.
+            let count = if search.scroll.moving_at(now) { shown.max(still_in_view) } else { shown };
+            let partial = search.scroll.left_at(now);
+            if count > search.drawn.get() {
+                search.grew.set((search.drawn.get(), now));
+            }
+            search.drawn.set(count);
+            let (grew_from, grew_at) = search.grew.get();
+            let grown = ease(grew_at, MOVE_TIME);
+            if grown < 1. {
+                window.request_animation_frame();
+            }
+            let rows = lines[..count].iter().enumerate().map(|(index, line)| {
+                div()
+                    .flex_none()
+                    .opacity(if index >= shown { partial } else if index >= grew_from { grown } else { 1. })
+                    .h(u(line.height()))
+                    .flex()
+                    .flex_col()
+                    .children(line.heading.map(|heading| {
+                        div().h(u(HEADING_H)).pl(u(8.)).text_size(u(32.)).text_color(rgb(SUBTEXT)).child(heading)
+                    }))
+                    .child(div().flex().gap(u(gap)).children(line.items.clone().map(|index| tile(index, &search.results[index]))))
+            });
+            div()
+                .relative()
+                .top(u(-scroll))
+                .opacity(fresh)
+                .flex()
+                .flex_col()
+                .gap(u(ROW_GAP))
+                .children(rows)
+                .into_any_element()
+        };
+
+        Some((
+            div()
+                .absolute()
+                .left(u(96. + dx))
+                .top(u(64. + dy + (1. - arrived) * 30.))
+                .w(u(1728.))
+                .h(u(952.))
+                .opacity(arrived)
+                .flex()
+                .flex_col()
+                .gap(u(32.))
+                .child(header)
+                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                .into_any_element(),
+            arrived,
+        ))
+    }
+}
