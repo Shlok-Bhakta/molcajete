@@ -26,6 +26,7 @@ mod graph;
 mod moving;
 pub mod nav;
 pub mod network;
+mod pages;
 pub mod power;
 pub mod prefs;
 mod rows;
