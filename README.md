@@ -23,7 +23,8 @@ machine. Everything under "Planned" is not written yet.
   settings panels, system tools and monitors, Steam's own game shortcuts and
   mpv (which only plays a file it is given) are left out; other apps are
   only under All apps. **All apps** (or Start on the Home row) opens a grid
-  of every app, A to Z; typing narrows it down.
+  of every app, A to Z; typing narrows it down. An app whose program is not
+  installed (a stale `.desktop` file) says it did not start, and why.
 - Shows the installed Steam games, read from Steam's own files: **Jump
   back in** has the games played last, newest first ("Played 2 days ago ·
   115 h"); **Downloads** appears while Steam is downloading, updating or
@@ -117,7 +118,11 @@ a device's battery stand quieter on the right.
   password. Turning off the only connection asks first.
 - **Bluetooth:** the switch, the paired devices (connect, disconnect,
   forget), and "Look for devices", which lists what is nearby for 30 seconds;
-  A on one pairs, trusts and connects it.
+  A on one pairs, trusts and connects it, and goes on looking for the next
+  40 seconds while it pairs. Forgetting the only connected Bluetooth
+  controller, or turning
+  Bluetooth off with one connected, says that getting it back takes another
+  controller or a keyboard.
 - **Controllers:** the controllers plugged in or paired, a shortcut to pair a
   Bluetooth one, and the buttons worth knowing, drawn as the controller's own
   buttons.
