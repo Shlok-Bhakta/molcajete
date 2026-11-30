@@ -1,0 +1,140 @@
+//! News for the home screen from its background threads: Jellyfin (signing
+//! in, Quick Connect, the shelves and their pictures, search answers, what a
+//! details page has read), the Steam games watcher, videos and their seek
+//! previews, Settings and quick settings, the status corner, the sleep timer
+//! and phones casting.
+
+use super::*;
+
+impl Home {
+    pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Cast(cast) => self.cast(cast),
+            Event::Code(code, link) => {
+                self.connect_code = Some(code);
+                self.connect_link = Some(link);
+            }
+            Event::SignedIn(session) => {
+                crate::timing::note(|| "signed in".into());
+                self.connect_link = None;
+                let fresh = self.connect_code.take().is_some();
+                self.shelves[0].items.retain(|item| !item.connects_jellyfin);
+                self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
+                if fresh {
+                    self.notify("Jellyfin connected", "Your shows and movies are on the way", GREEN);
+                }
+                self.load_library(session.clone());
+                self.jellyfin = Some(session);
+                // A video chosen from here starts in an mpv already open.
+                jellyfin::keep_spare_player();
+            }
+            // A read that started earlier but finished later is stale.
+            // Reads are numbered from 1; 0 is the shelves remembered from
+            // last time, taken only before any read.
+            Event::Shelves(asked, media) => {
+                crate::timing::note(|| "media shelves in".into());
+                if asked >= self.shelves_asked {
+                    self.shelves_asked = asked;
+                    // Remembered in the order they are shown, so an older
+                    // read can never replace a newer one.
+                    if asked > 0
+                        && let Some(session) = &self.jellyfin
+                    {
+                        jellyfin::keep_shelves(session, KEPT_LISTS, media.clone());
+                    }
+                    self.set_media_shelves(media, false);
+                    // A remembered tile had no way to fetch its background.
+                    self.want_hero();
+                }
+            }
+            Event::Library(media) => {
+                crate::timing::note(|| "libraries in".into());
+                self.set_media_shelves(media, true);
+                self.want_hero();
+                self.on_libraries(cx);
+            }
+            Event::Pictures(pictures) => self.apply_pictures(pictures),
+            Event::Found(asked, result) => self.on_found(asked, result),
+            // Reloading watch data is right whichever playback stopped.
+            Event::Player(playback, PlayerEvent::Stopped) => {
+                // The stopped video's last position has reached Jellyfin:
+                // now it can sleep. An earlier video's late stop does not count.
+                if self.sleep_after_stop.is_some_and(|(waiting, _)| waiting == Some(playback)) {
+                    self.sleep_after_stop = None;
+                    self.suspend();
+                }
+                self.reload_watch_data()
+            }
+            Event::Player(playback, _) if self.playback != Some(playback) => {}
+            Event::Player(_, PlayerEvent::Exited { finished }) => {
+                // A file played to its end goes on to the next episode,
+                // unless its card was dismissed, in the same mpv window.
+                let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
+                match (next, self.jellyfin.clone()) {
+                    (Some(media), Some(session)) => self.play(session, media, cx),
+                    // mpv waits for a next file: close it, and come back
+                    // here at once if it was in front.
+                    _ if self.screen.player_in_front() => self.leave_video(cx),
+                    _ => {
+                        jellyfin::stop_player();
+                        self.close_player(cx);
+                    }
+                }
+            }
+            Event::Player(_, PlayerEvent::Tracks(tracks)) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.tracks = tracks;
+                        cx.notify();
+                    });
+                }
+            }
+            Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.report(position, duration, paused);
+                        cx.notify();
+                    });
+                }
+            }
+            Event::Player(_, PlayerEvent::Failed(error)) => {
+                self.close_player(cx);
+                self.notify("Could not play", error, RED);
+            }
+            Event::Preview(id, at, path) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        // Only the frame for this video and the scrub still shown.
+                        if view.media.id == id && view.scrub == Some(at) {
+                            view.preview = Some((at, path));
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            Event::Detail(update) => {
+                if let Some(page) = &mut self.detail {
+                    page.update(update);
+                }
+            }
+            Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
+            Event::Settings(page, update) => self.on_settings_update(page, *update),
+            Event::Status(status) => self.on_status(status),
+            Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
+            Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),
+            Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
+            Event::Failed(error) => {
+                self.connect_code = None;
+                // Shelves remembered from last time are no use signed out.
+                if self.jellyfin.is_none() {
+                    self.replace_shelves(|kind| matches!(kind, library::Kind::Lists | library::Kind::Library), Vec::new());
+                }
+                if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
+                    library::add_to_home(&mut self.shelves[0].items, library::connect_jellyfin());
+                }
+                self.notify("Jellyfin", error, RED);
+            }
+        }
+        cx.notify();
+    }
+}
