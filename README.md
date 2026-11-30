@@ -7,8 +7,10 @@ start a game, a show or a browser without touching a keyboard.
 A molcajete is the stone mortar guacamole is made in. The machine this was
 built for is called `guac`.
 
-**Status: early.** The home screen runs, reads the installed Steam library and
-launches things. Everything under "Planned" is not written yet.
+**Status: early, in daily use.** The home screen launches Steam games and
+installed apps, plays Jellyfin shows and movies in mpv, and runs YouTube and
+the browser from the couch, with Settings and quick settings for the
+machine. Everything under "Planned" is not written yet.
 
 ## What it does today
 
@@ -394,8 +396,6 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 
 - A quick menu drawn over a running game (volume, keyboard, sleep, quit).
   Quick settings has most of it, but only on the home screen so far.
-- An on-screen keyboard that types into any app.
-- Jellyfin shows and movies on the home screen, played through mpv.
 - Phones as extra controllers, joined by scanning a QR code.
 
 ## Licence
