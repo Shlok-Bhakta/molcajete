@@ -196,7 +196,7 @@ start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
 a card shows the next episode and starts it after 10 seconds, or at the end of
 the file; A starts it now, B dismisses it. The next episode opens in the same
 player window, so the home screen never shows in between. Once signed in, one
-mpv waits in the background with no window and no sound (about 35 MB of
+mpv waits in the background with no window and no sound (about 45 MB of
 memory, no graphics memory), so a video starts without first starting a
 player; another takes its place after each video, and it closes with the
 home screen.
