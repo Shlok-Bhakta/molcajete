@@ -667,7 +667,15 @@ impl Home {
         search.top_row = 0;
         search.scroll.jump(0.);
         let Some(session) = self.jellyfin.clone() else {
-            search.looking = Looking::Failed("Not signed in to Jellyfin".into());
+            // A saved sign-in still waiting for the server is not "signed
+            // out": say so, and ask the server again now.
+            search.looking = match &self.jellyfin_poke {
+                Some(poke) => {
+                    let _ = poke.try_send(());
+                    Looking::Failed("Jellyfin isn't answering yet; trying again".into())
+                }
+                None => Looking::Failed("Not signed in to Jellyfin".into()),
+            };
             return;
         };
         let events = self.events.clone();

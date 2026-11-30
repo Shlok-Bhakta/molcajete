@@ -151,6 +151,8 @@ impl Home {
                 self.connect_code = None;
                 // Shelves remembered from last time are no use signed out.
                 if self.jellyfin.is_none() {
+                    // A saved sign-in the server refused is no longer on its way.
+                    self.jellyfin_poke = None;
                     self.replace_shelves(|kind| matches!(kind, library::Kind::Lists | library::Kind::Library), Vec::new());
                 }
                 if self.jellyfin.is_none() && !self.shelves[0].items.iter().any(|item| item.connects_jellyfin) {
