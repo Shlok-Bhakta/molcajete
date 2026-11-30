@@ -338,7 +338,7 @@ H: Handlers=event40 js3 \n";
             match_pads(&pads, &supplies),
             vec![PadBattery {
                 id: "/sys/devices/virtual/misc/uhid/0005:054C:0CE6.0007".into(),
-                name: "Sony Interactive Entertainment DualSense Wireless Controller".into(),
+                name: "Sony DualSense Wireless Controller".into(),
                 percent: 12,
                 charging: false
             }]

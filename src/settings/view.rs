@@ -668,7 +668,7 @@ fn pads_view(pads: &[super::controllers::Pad], k: f32) -> Div {
     let card = |dot: u32, name: String, link: String, empty: bool| {
         div()
             .w(u(292.))
-            .h(u(180.))
+            .min_h(u(180.))
             .px(u(26.))
             .py(u(22.))
             .rounded(u(28.))
@@ -680,7 +680,8 @@ fn pads_view(pads: &[super::controllers::Pad], k: f32) -> Div {
             // Each pad in its own colour, in lines, so it is not taken for
             // the focus mark.
             .child(icon(Icon::Gamepad, u(36.), color(dot, if empty { 0.3 } else { 0.9 })))
-            .child(div().text_size(u(30.)).line_height(relative(1.15)).text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
+            // Two lines fill the card.
+            .child(div().text_size(u(30.)).line_height(relative(1.25)).line_clamp(2).text_ellipsis().text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
             .child(div().text_size(u(24.)).text_color(color(TEXT, 0.5)).child(link))
     };
     let mut cards: Vec<Div> = pads

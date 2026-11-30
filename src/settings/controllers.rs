@@ -49,8 +49,14 @@ pub fn parse(text: &str) -> Vec<Pad> {
 }
 
 /// "8BitDo 8BitDo Ultimate 2C Wireless Controller" reads as
-/// "8BitDo Ultimate 2C Wireless Controller".
+/// "8BitDo Ultimate 2C Wireless Controller", and Sony's company name is
+/// just "Sony": "Sony Interactive Entertainment DualSense Wireless
+/// Controller" was too long for its card.
 pub fn tidy(name: &str) -> String {
+    let name = ["Sony Interactive Entertainment", "Sony Computer Entertainment"]
+        .iter()
+        .find_map(|company| name.trim().strip_prefix(company).map(|rest| format!("Sony{rest}")))
+        .unwrap_or_else(|| name.to_string());
     let words: Vec<&str> = name.split_whitespace().collect();
     let mut out: Vec<&str> = Vec::new();
     for word in words {
@@ -112,5 +118,7 @@ H: Handlers=event40 js3 \n";
     fn doubled_brand_names_are_tidied() {
         assert_eq!(tidy("8BitDo 8BitDo Ultimate 2C"), "8BitDo Ultimate 2C");
         assert_eq!(tidy("  Sony   Controller "), "Sony Controller");
+        assert_eq!(tidy("Sony Interactive Entertainment DualSense Wireless Controller"), "Sony DualSense Wireless Controller");
+        assert_eq!(tidy("Sony Computer Entertainment Wireless Controller"), "Sony Wireless Controller");
     }
 }
