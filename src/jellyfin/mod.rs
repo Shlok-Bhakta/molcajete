@@ -72,6 +72,19 @@ const PICTURE: Duration = Duration::from_secs(30);
 /// A whole library in one answer can be long.
 const LIBRARY: Duration = Duration::from_secs(30);
 
+/// A failed request in words for the TV: a server that is stopped, still
+/// starting or out of reach is "not answering", not an OS error number.
+fn words(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => {
+            "Jellyfin is not answering".into()
+        }
+        // A proxy in front of a server that is down or starting says so.
+        ureq::Error::StatusCode(502..=504) => "Jellyfin is not answering".into(),
+        other => other.to_string(),
+    }
+}
+
 fn get(path: &str, token: Option<&str>) -> Result<Value> {
     get_within(path, token, ANSWER)
 }
@@ -85,7 +98,7 @@ fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value>
         .build()
         .header("Authorization", authorization(token))
         .call()
-        .map_err(|error| error.to_string())
+        .map_err(words)
         .and_then(|mut response| response.body_mut().read_json().map_err(|error| error.to_string()));
     crate::timing::note(|| format!("GET {:.0} ms {}{path}", crate::timing::ms(asked), if answer.is_ok() { "" } else { "FAILED " }));
     answer
@@ -119,7 +132,7 @@ fn post_within(path: &str, token: Option<&str>, body: Value, limit: Duration) ->
         .build()
         .header("Authorization", authorization(token))
         .send_json(body)
-        .map_err(|error| error.to_string())?;
+        .map_err(words)?;
     // Reports answer with an empty body.
     Ok(response.body_mut().read_json().unwrap_or(Value::Null))
 }
@@ -245,7 +258,16 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 
 #[cfg(test)]
 mod sign_in_tests {
-    use super::{SignIn, sign_in};
+    use super::{SignIn, sign_in, words};
+
+    #[test]
+    fn a_server_that_is_away_is_said_plainly() {
+        let refused = ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+        assert_eq!(words(refused), "Jellyfin is not answering");
+        assert_eq!(words(ureq::Error::ConnectionFailed), "Jellyfin is not answering");
+        assert_eq!(words(ureq::Error::StatusCode(503)), "Jellyfin is not answering");
+        assert_ne!(words(ureq::Error::StatusCode(404)), "Jellyfin is not answering");
+    }
 
     #[test]
     fn a_server_that_does_not_answer_is_not_an_expired_sign_in() {
