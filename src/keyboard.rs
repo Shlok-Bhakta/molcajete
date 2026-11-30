@@ -108,6 +108,8 @@ impl Typist {
         for code in 1..=127 {
             keys.insert(KeyCode::new(code));
         }
+        // A remote's play and pause, which YouTube's TV interface takes.
+        keys.insert(KeyCode::KEY_PLAYPAUSE);
         let device = VirtualDevice::builder()?.name("molcajete keyboard").with_keys(&keys)?.build()?;
         Ok(Typist { device: Some(device) })
     }

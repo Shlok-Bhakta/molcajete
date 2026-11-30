@@ -49,6 +49,7 @@ use crate::{
     status,
     update::{self, State, Status},
     windows::{self, Snapshot},
+    youtube,
 };
 
 // Catppuccin Mocha. The background is true black so an OLED panel turns those pixels off.
@@ -247,6 +248,8 @@ enum Event {
     Status(status::Status),
     /// The sound, for the quick settings panel.
     QuickAudio(Result<crate::settings::audio::Audio, String>),
+    /// A phone casting to YouTube, or stopping it (dial.rs).
+    Cast(crate::dial::Cast),
 }
 
 impl Home {
@@ -281,6 +284,7 @@ impl Home {
                     }
                     let player_was_in_front = this.screen.player_in_front();
                     this.screen = snapshot;
+                    crate::dial::RUNNING.store(this.screen.youtube_open(), Ordering::Relaxed);
                     let player_in_front = this.screen.player_in_front();
                     // Only a change in what the watcher sees moves the
                     // controls: mpv's first report may already have put
@@ -330,6 +334,19 @@ impl Home {
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_stream.next().await {
                 if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Phones casting to YouTube.
+        let (casts, mut cast_stream) = unbounded();
+        crate::dial::serve(casts);
+        let cast_events = events.clone();
+        cx.spawn(async move |_, _| {
+            while let Some(cast) = cast_stream.next().await {
+                if cast_events.unbounded_send(Event::Cast(cast)).is_err() {
                     break;
                 }
             }
@@ -400,9 +417,15 @@ impl Home {
                         }
                     } else {
                         let video = this.video_takes_presses(cx);
-                        match press_for(nav, this.home_in_front(), this.screen.player_in_front(), video) {
+                        let front = Front {
+                            home: this.home_in_front(),
+                            player: this.screen.player_in_front(),
+                            youtube: this.screen.youtube_in_front(),
+                        };
+                        match press_for(nav, front, video) {
                             PressFor::Home => this.nav(nav, cx),
                             PressFor::Video => this.player_nav(nav, cx),
+                            PressFor::Remote => this.remote(nav),
                             PressFor::Nobody => {}
                         }
                     }
@@ -788,6 +811,7 @@ impl Home {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Cast(cast) => self.cast(cast),
             Event::Code(code, link) => {
                 self.connect_code = Some(code);
                 self.connect_link = Some(link);
@@ -1512,18 +1536,27 @@ impl Home {
 
     /// Lets the app being opened have the controllers. It must not get the
     /// press that opened it, so input.rs lets go once that press is over.
-    fn hand_over(&mut self) {
-        self.handed_over = Some(Instant::now());
+    ///
+    /// YouTube is the exception: it never reads the pads itself (the home
+    /// screen presses its remote's keys), so they stay grabbed; let go, its
+    /// Chrome would see them too while it opens.
+    fn hand_over(&mut self, find: Option<&windows::Match>) {
         self.stay_home = None;
         self.leave_steam = None;
         self.game_from_home = None;
-        self.own_pads.store(false, Ordering::Relaxed);
+        if find.is_some_and(|find| find.app_id == youtube::APP_ID) {
+            self.handed_over = None;
+        } else {
+            self.handed_over = Some(Instant::now());
+            self.own_pads.store(false, Ordering::Relaxed);
+        }
     }
 
-    /// The controllers are the home screen's while it (or its video player)
-    /// is in front, and everyone else's otherwise.
+    /// The controllers are the home screen's while it (or its video player,
+    /// or YouTube, which they drive as a remote) is in front, and everyone
+    /// else's otherwise.
     fn sync_pads(&self) {
-        let ours = self.screen.home_in_front() || self.screen.player_in_front();
+        let ours = self.screen.home_in_front() || self.screen.player_in_front() || self.screen.youtube_in_front();
         let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
         self.own_pads.store(ours && !handing, Ordering::Relaxed);
     }
@@ -1549,6 +1582,10 @@ impl Home {
             // has it before the first press.
             self.typist();
         } else if !front {
+            // YouTube's remote keys too.
+            if self.screen.youtube_in_front() && self.typist.is_none() {
+                self.typist();
+            }
             if let Some(handle) = self.cursor.take() {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
@@ -1558,6 +1595,47 @@ impl Home {
             // Lets the pointer fade once it rests.
             let _ = handle.update(cx, |_, _, cx| cx.notify());
         }
+    }
+
+    /// A controller press while YouTube is in front: the key its remote
+    /// would press (youtube.rs).
+    fn remote(&mut self, nav: Nav) {
+        if let Some(key) = youtube::remote_key(nav)
+            && let Some(typist) = self.typist()
+        {
+            typist.chord(&[], key);
+        }
+    }
+
+    /// A phone cast to YouTube (dial.rs): YouTube's TV interface opens with
+    /// the phone's pairing code, in front of whatever was showing. One that
+    /// is already open is started again, since the code is only read when
+    /// the page loads.
+    fn cast(&mut self, cast: crate::dial::Cast) {
+        let command = match cast {
+            crate::dial::Cast::Launch(query) => match youtube::cast_url(&query) {
+                Some(url) => Some(youtube::command(&url)),
+                None => return eprintln!("molcajete: casting: refused {query:?}"),
+            },
+            crate::dial::Cast::Stop => None,
+        };
+        if command.is_some() {
+            self.notify("Casting", "YouTube is opening for your phone", GREEN);
+            // Coming home a moment ago must not pull the home screen back
+            // over the cast.
+            self.stay_home = None;
+            self.leave_steam = None;
+        }
+        if crate::dry_launch() {
+            return eprintln!("molcajete: would restart YouTube for a cast: {command:?}");
+        }
+        // Waiting for the old one to close takes a moment: not on this thread.
+        std::thread::spawn(move || {
+            youtube::stop_and_wait();
+            if let Some(command) = command {
+                launch(&command);
+            }
+        });
     }
 
     /// The virtual keyboard, made the first time it is needed.
@@ -1675,12 +1753,12 @@ impl Home {
     fn open_item(&mut self, item: &Item) {
         match &item.window {
             Some(find) if self.running(item) => {
-                self.hand_over();
+                self.hand_over(Some(find));
                 self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
                 launch(&find.focus(&self.screen.windows))
             }
             _ if !item.command.is_empty() => {
-                self.hand_over();
+                self.hand_over(item.window.as_ref());
                 self.game_from_home =
                     item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
                 launch(&item.command)
@@ -2421,22 +2499,34 @@ mod keyboard_size_tests {
 enum PressFor {
     Home,
     Video,
+    /// YouTube's: pressed as its remote's keys.
+    Remote,
     Nobody,
+}
+
+/// What the window watcher sees in front.
+#[derive(Clone, Copy, Default)]
+struct Front {
+    home: bool,
+    player: bool,
+    youtube: bool,
 }
 
 /// `video` is whether this app's video is starting or known to be in front
 /// (`Home::video_takes_presses`). It wins over the home screen, which the
 /// window watcher can go on seeing in front for a second or more after A.
 /// The home button only gets this far while Steam is in front: it is Steam's.
-fn press_for(nav: Nav, home_in_front: bool, player_in_front: bool, video: bool) -> PressFor {
+fn press_for(nav: Nav, front: Front, video: bool) -> PressFor {
     if nav == Nav::HomeButton {
         PressFor::Nobody
     } else if video {
         PressFor::Video
-    } else if home_in_front {
+    } else if front.home {
         PressFor::Home
-    } else if player_in_front {
+    } else if front.player {
         PressFor::Video
+    } else if front.youtube {
+        PressFor::Remote
     } else {
         PressFor::Nobody
     }
@@ -2444,26 +2534,42 @@ fn press_for(nav: Nav, home_in_front: bool, player_in_front: bool, video: bool) 
 
 #[cfg(test)]
 mod press_tests {
-    use super::{Nav, PressFor, press_for};
+    use super::{Front, Nav, PressFor, press_for};
+
+    const HOME: Front = Front { home: true, player: false, youtube: false };
+    const PLAYER: Front = Front { home: false, player: true, youtube: false };
+    const YOUTUBE: Front = Front { home: false, player: false, youtube: true };
+    const GAME: Front = Front { home: false, player: false, youtube: false };
 
     #[test]
     fn presses_while_a_video_starts_never_reach_the_tiles() {
         // A pressed: the watcher still sees the home screen in front, and
         // will for a while. A second A, and B, are the video's.
         for nav in [Nav::Select, Nav::Back, Nav::Left, Nav::Details] {
-            assert_eq!(press_for(nav, true, false, true), PressFor::Video, "{nav:?}");
+            assert_eq!(press_for(nav, HOME, true), PressFor::Video, "{nav:?}");
         }
         // mpv in front.
-        assert_eq!(press_for(Nav::Select, false, true, true), PressFor::Video);
-        assert_eq!(press_for(Nav::Select, false, true, false), PressFor::Video);
+        assert_eq!(press_for(Nav::Select, PLAYER, true), PressFor::Video);
+        assert_eq!(press_for(Nav::Select, PLAYER, false), PressFor::Video);
     }
 
     #[test]
     fn the_home_screen_gets_its_presses_back_when_the_video_ends() {
         // The controls have closed (no video), and the home screen is back.
-        assert_eq!(press_for(Nav::Select, true, false, false), PressFor::Home);
+        assert_eq!(press_for(Nav::Select, HOME, false), PressFor::Home);
         // A game in front: not ours.
-        assert_eq!(press_for(Nav::Select, false, false, false), PressFor::Nobody);
-        assert_eq!(press_for(Nav::HomeButton, false, false, true), PressFor::Nobody);
+        assert_eq!(press_for(Nav::Select, GAME, false), PressFor::Nobody);
+        assert_eq!(press_for(Nav::HomeButton, GAME, true), PressFor::Nobody);
+    }
+
+    #[test]
+    fn youtube_in_front_takes_presses_as_its_remote() {
+        for nav in [Nav::Select, Nav::Back, Nav::Up, Nav::Secondary] {
+            assert_eq!(press_for(nav, YOUTUBE, false), PressFor::Remote, "{nav:?}");
+        }
+        // The home button is handled before this, and goes home.
+        assert_eq!(press_for(Nav::HomeButton, YOUTUBE, false), PressFor::Nobody);
+        // A Jellyfin video started over it is the video's.
+        assert_eq!(press_for(Nav::Select, YOUTUBE, true), PressFor::Video);
     }
 }
