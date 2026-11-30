@@ -124,7 +124,9 @@ pub fn parse_nvidia(line: &str) -> Option<Gpu> {
 }
 
 /// Battery charge (0 to 1), whether it is charging, and the power it is
-/// taking or giving in watts, from a `power_supply` uevent file.
+/// taking or giving in watts, from a `power_supply` uevent file. Only the
+/// machine's own battery: a wireless controller's or a mouse's is a battery
+/// too, with the scope "Device".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Battery {
     pub charge: f32,
@@ -137,7 +139,7 @@ pub fn parse_battery(uevent: &str) -> Option<Battery> {
         uevent.lines().find_map(|line| line.strip_prefix("POWER_SUPPLY_")?.strip_prefix(name)?.strip_prefix('=').map(str::to_string))
     };
     let number = |name: &str| field(name).and_then(|value| value.parse::<f64>().ok());
-    if field("TYPE").as_deref() != Some("Battery") {
+    if field("TYPE").as_deref() != Some("Battery") || field("SCOPE").as_deref() == Some("Device") {
         return None;
     }
     let charge = number("CAPACITY")? as f32 / 100.;
@@ -376,7 +378,7 @@ pub fn cpu_temperature() -> Option<f32> {
     Some(millis / 1000.)
 }
 
-/// The first battery, if the machine has one.
+/// The machine's battery, if it has one.
 pub fn battery() -> Option<Battery> {
     std::fs::read_dir("/sys/class/power_supply")
         .ok()?
@@ -474,6 +476,11 @@ mod tests {
         assert_eq!(parse_battery(with_power).unwrap().watts, Some(7.5));
         let signed = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_CAPACITY=50\nPOWER_SUPPLY_VOLTAGE_NOW=10000000\nPOWER_SUPPLY_CURRENT_NOW=-800000\n";
         assert_eq!(parse_battery(signed).unwrap().watts, Some(8.));
+        // A Bluetooth controller's battery is not the machine's.
+        let pad = "POWER_SUPPLY_NAME=ps-controller-battery-a0:5a:5c:00:00:01\nPOWER_SUPPLY_TYPE=Battery\n\
+                   POWER_SUPPLY_SCOPE=Device\nPOWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY=40\n";
+        assert_eq!(parse_battery(pad), None);
+        assert!(parse_battery(&pad.replace("SCOPE=Device", "SCOPE=System")).is_some());
     }
 
     #[test]

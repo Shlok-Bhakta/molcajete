@@ -34,8 +34,9 @@ const MSI_EC: &str = "/sys/devices/platform/msi-ec";
 pub fn read() -> Power {
     let supplies: Vec<PathBuf> =
         fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-    let battery_dir = supplies.iter().find(|path| read_trim(&path.join("type")).as_deref() == Some("Battery"));
-    let battery = battery_dir.and_then(|path| stats::parse_battery(&fs::read_to_string(path.join("uevent")).ok()?));
+    // The machine's own battery, not a controller's (see `parse_battery`).
+    let found = supplies.iter().find_map(|path| Some((path, stats::parse_battery(&fs::read_to_string(path.join("uevent")).ok()?)?)));
+    let (battery_dir, battery) = (found.as_ref().map(|(path, _)| *path), found.map(|(_, battery)| battery));
     let plugged_in = supplies
         .iter()
         .find(|path| read_trim(&path.join("type")).as_deref() == Some("Mains"))
