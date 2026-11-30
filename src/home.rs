@@ -504,9 +504,25 @@ impl Home {
     }
 
     /// The corner's news, and a notice for a controller running low.
-    fn on_status(&mut self, status: status::Status) {
+    fn on_status(&mut self, status: status::Status, cx: &mut Context<Self>) {
+        // Said only where it can be seen: on the home screen, or in a
+        // video's controls. Over a game, the browser or YouTube it would be
+        // behind them and still count as said; it waits, and is said on
+        // coming back. (Not before the window watcher has looked, either.)
+        let home_shown = self.screen.active.as_ref().is_some_and(|window| window.app_id == windows::HOME_APP_ID);
+        // A video counts once the compositor says mpv is in front, and while
+        // its controls can show the message.
+        let (video, card) = self
+            .player
+            .and_then(|handle| {
+                handle.read(cx).ok().map(|view| {
+                    ((view.demo.is_some() || (view.in_front && self.screen.player_in_front())) && view.sayings_seen(), view.card_up())
+                })
+            })
+            .unwrap_or((false, false));
         // One notice for every controller that ran low since the last read.
-        let low = self.low_batteries.check(&status.pads);
+        // The card a video starts with covers the home screen too.
+        let low = self.low_batteries.check(&status.pads, (home_shown && !card) || video);
         if !low.is_empty() {
             let critical = low.iter().any(|(_, band)| *band == status::Band::Critical);
             let detail = low.iter().map(|(pad, _)| format!("{} · {}% left", pad.name, pad.percent)).collect::<Vec<_>>().join(", ");
@@ -516,6 +532,13 @@ impl Home {
                 (_, true) => "Controllers nearly empty",
                 (_, false) => "Controller batteries low",
             };
+            if video && let Some(handle) = self.player {
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.say(format!("{title} · {detail}"));
+                    view.show();
+                    cx.notify();
+                });
+            }
             self.notify(title, detail, if critical { RED } else { YELLOW });
         }
         self.status = status;
