@@ -347,15 +347,31 @@ pub fn grab(open: Arc<AtomicBool>, send: UnboundedSender<Key>) {
                 }
                 let (open, send, again) = (open.clone(), send.clone(), again.clone());
                 let _ = std::thread::Builder::new().name("keyboard-pad".into()).spawn(move || {
-                    if let Err(error) = read(device, &open, &send) {
-                        eprintln!("molcajete: keyboard could not use {}: {error}", path.display());
-                        again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((path, node));
+                    match read(device, &open, &send) {
+                        Ok(()) => {}
+                        // Unplugged (or switched off) while the keyboard was
+                        // open: nothing went wrong, and there is nothing to
+                        // try again; one that comes back is a new device.
+                        Err(error) if unplugged(&error) => {
+                            if std::env::var_os("MOLCAJETE_DEBUG").is_some() {
+                                eprintln!("molcajete: keyboard: {} went away", path.display());
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("molcajete: keyboard could not use {}: {error}", path.display());
+                            again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((path, node));
+                        }
                     }
                 });
             }
             std::thread::sleep(Duration::from_millis(500));
         }
     });
+}
+
+/// Whether reading a pad failed because it is gone (ENODEV).
+fn unplugged(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ENODEV)
 }
 
 /// A device node: its path and its inode number.
@@ -429,6 +445,13 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pad_that_goes_away_is_not_an_error() {
+        assert!(unplugged(&std::io::Error::from_raw_os_error(libc::ENODEV)));
+        assert!(!unplugged(&std::io::Error::from_raw_os_error(libc::EBUSY)));
+        assert!(!unplugged(&std::io::Error::other("anything else")));
+    }
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
