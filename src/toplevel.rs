@@ -117,26 +117,32 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
 /// front, the request `wlrctl toplevel focus` makes. Waits for the
 /// compositor, so not on the interface thread, but never longer than
 /// `limit`: a compositor that stops answering has its connection shut.
-/// `Ok(false)` when no window matches; an error when the compositor does not
-/// list windows or did not answer in time.
-pub fn activate(app_id: &str, title: Option<&str>, limit: Duration) -> Result<bool, String> {
+/// `Ok(false)` when no window matches or `go` says no just before the
+/// request; an error when the compositor does not list windows, did not
+/// answer in time, or cannot be reached by name.
+pub fn activate(app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+    // A connection handed down by the parent belongs to it; a fresh one by
+    // name could reach another compositor.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return Err("the Wayland connection was handed down".to_string());
+    }
     let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
     let socket = match std::path::Path::new(&display) {
         path if path.is_absolute() => path.to_path_buf(),
         name => std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("no runtime folder")?).join(name),
     };
-    activate_via(&socket, app_id, title, limit)
+    activate_via(&socket, app_id, title, limit, go)
 }
 
-fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, limit: Duration) -> Result<bool, String> {
-    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| error.to_string())?;
+fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, limit: Duration, go: fn() -> bool) -> Result<bool, String> {
+    let stream = connect_now(socket)?;
     // Kept to shut the connection from here if the compositor hangs: the
     // waiting thread then wakes, fails and drops it.
     let shut = stream.try_clone().map_err(|error| error.to_string())?;
     let (app_id, title) = (app_id.to_string(), title.map(str::to_string));
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(activate_on(stream, &app_id, title.as_deref()));
+        let _ = send.send(activate_on(stream, &app_id, title.as_deref(), go));
     });
     receive.recv_timeout(limit).unwrap_or_else(|_| {
         let _ = shut.shutdown(std::net::Shutdown::Both);
@@ -144,7 +150,38 @@ fn activate_via(socket: &std::path::Path, app_id: &str, title: Option<&str>, lim
     })
 }
 
-fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Option<&str>) -> Result<bool, String> {
+/// Connects without waiting: a compositor too busy to take the connection
+/// (its queue full) is an error at once, not a wait with no end.
+fn connect_now(socket: &std::path::Path) -> Result<std::os::unix::net::UnixStream, String> {
+    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+    let path = socket.as_os_str().as_bytes();
+    // SAFETY: plain socket calls on a descriptor owned here; the address is
+    // zeroed and filled within its bounds.
+    unsafe {
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        if path.len() >= address.sun_path.len() {
+            return Err("socket path too long".to_string());
+        }
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in address.sun_path.iter_mut().zip(path) {
+            *to = *from as libc::c_char;
+        }
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // Owned from here, so every return below closes it.
+        let stream = std::os::unix::net::UnixStream::from_raw_fd(fd);
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        if libc::connect(fd, (&address as *const libc::sockaddr_un).cast(), size) != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        stream.set_nonblocking(false).map_err(|error| error.to_string())?;
+        Ok(stream)
+    }
+}
+
+fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Option<&str>, go: fn() -> bool) -> Result<bool, String> {
     let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
     let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
     let handle = queue.handle();
@@ -160,10 +197,12 @@ fn activate_on(stream: std::os::unix::net::UnixStream, app_id: &str, title: Opti
         .found
         .iter()
         .find(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)));
-    if let Some((window, ..)) = found {
+    // Asked again just before the request, which may come seconds after the
+    // caller decided.
+    let activated = found.is_some() && go();
+    if let (Some((window, ..)), true) = (found, activated) {
         window.activate(&seat);
     }
-    let activated = found.is_some();
     manager.stop();
     queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     Ok(activated)
@@ -328,7 +367,7 @@ mod activate_tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let held = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
         let started = Instant::now();
-        let answer = activate_via(&socket, "mpv", None, Duration::from_millis(300));
+        let answer = activate_via(&socket, "mpv", None, Duration::from_millis(300), || true);
         assert!(answer.is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
         drop(held);

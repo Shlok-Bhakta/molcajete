@@ -87,15 +87,23 @@ pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 /// straight through the compositor's window list (toplevel.rs), or with
 /// `wlrctl` where that cannot be used, so neither is needed for both.
 pub fn bring_forward(target: Match) {
-    std::thread::spawn(move || focus_now(&target));
+    std::thread::spawn(move || focus_now(&target, || true));
 }
 
-/// `bring_forward` on this thread: back within twice `WLRCTL_TIME` at most.
-fn focus_now(target: &Match) {
-    if let Err(error) = crate::toplevel::activate(&target.app_id, target.title.as_deref(), WLRCTL_TIME) {
+/// `bring_forward` on this thread, if `go` still says yes when the request
+/// is about to go: back within twice `WLRCTL_TIME` at most.
+fn focus_now(target: &Match, go: fn() -> bool) {
+    if let Err(error) = crate::toplevel::activate(&target.app_id, target.title.as_deref(), WLRCTL_TIME, go)
+        && go()
+    {
         eprintln!("molcajete: bringing {} forward with wlrctl: {error}", target.app_id);
         let _ = crate::tools::sh_within(&target.wlrctl("focus"), WLRCTL_TIME);
     }
+}
+
+/// Whether the TV is still nobody's: no game or app on its way, no video.
+fn nothing_coming() -> bool {
+    !handoff_pending() && !crate::jellyfin::player_wanted()
 }
 
 /// How a shelf item finds its window.
@@ -276,8 +284,8 @@ impl Watcher {
             self.bare += 1;
             // On this thread, and only if nothing started meanwhile, so a
             // game or video on its way is never covered.
-            if self.bare == 2 && !handoff_pending() && !crate::jellyfin::player_wanted() {
-                focus_now(&Match::app(HOME_APP_ID));
+            if self.bare == 2 && nothing_coming() {
+                focus_now(&Match::app(HOME_APP_ID), nothing_coming);
             }
         }
     }
