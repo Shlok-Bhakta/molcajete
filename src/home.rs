@@ -9,7 +9,9 @@ mod corner;
 mod games;
 mod idle;
 mod keys;
+mod listen;
 mod logo;
+mod previews;
 mod quick;
 mod ribbon;
 mod search;
@@ -331,54 +333,7 @@ impl Home {
         let mut screen = windows::watch();
         cx.spawn(async move |this, cx| {
             while let Some(snapshot) = screen.next().await {
-                if this.update(cx, |this, cx| {
-                    // Coming back from a game or a video counts as input, so
-                    // the screen is not found dimmed (idle.rs).
-                    // Seen only with the home screen's own window in front,
-                    // not in a moment with no window in front at all.
-                    let shown = |snapshot: &Snapshot| snapshot.active.as_ref().is_some_and(|window| window.app_id == windows::HOME_APP_ID);
-                    let was_shown = shown(&this.screen);
-                    if !this.screen.home_in_front() && snapshot.home_in_front() {
-                        this.last_input = Instant::now();
-                        this.back_at.get_or_insert_with(Instant::now);
-                    }
-                    let player_was_in_front = this.screen.player_in_front();
-                    this.screen = snapshot;
-                    this.settle_opening();
-                    crate::dial::RUNNING.store(this.screen.youtube_open(), Ordering::Relaxed);
-                    let player_in_front = this.screen.player_in_front();
-                    // Only a change in what the watcher sees moves the
-                    // controls: mpv's first report may already have put
-                    // them in front before the watcher noticed mpv.
-                    if player_in_front != player_was_in_front {
-                        crate::timing::note(|| format!("mpv {}", if player_in_front { "in front" } else { "no longer in front" }));
-                    }
-                    if let Some(handle) = this.player
-                        && player_in_front != player_was_in_front
-                    {
-                        let _ = handle.update(cx, |view, _, cx| {
-                            if view.in_front != player_in_front {
-                                view.in_front = player_in_front;
-                                // Coming to the front (mpv starting, or going
-                                // back to it) shows the controls for a moment.
-                                if player_in_front {
-                                    view.show();
-                                }
-                                cx.notify();
-                            }
-                        });
-                    }
-                    this.watch_game_from_home();
-                    this.keep_home();
-                    this.sync_pads();
-                    this.sync_browser(cx);
-                    // Not seen while away, nor on the update that brings the
-                    // home screen back: those changes go straight in place.
-                    this.place_running_games(!was_shown || !shown(&this.screen));
-                    cx.notify();
-                })
-                .is_err()
-                {
+                if this.update(cx, |this, cx| this.on_screen(snapshot, cx)).is_err() {
                     break;
                 }
             }
@@ -436,67 +391,7 @@ impl Home {
         .detach();
         cx.spawn(async move |this, cx| {
             while let Some((nav, repeat)) = pads.next().await {
-                let sent = this.update(cx, |this, cx| {
-                    this.repeating = repeat;
-                    // In the sleep timer's last minute, a press where it
-                    // can be seen only keeps the machine up, the home
-                    // button included.
-                    if (this.screen.home_in_front() || this.screen.player_in_front()) && this.snooze(cx) {
-                        return;
-                    }
-                    // The B presses that stopped a video (mashed while it was
-                    // slow to go) must not also back out of what is under it,
-                    // or cancel a video started right after.
-                    if this.back_guarded(nav) {
-                        return;
-                    }
-                    // Steam borrows the controllers while it is in front:
-                    // Big Picture and Steam games handle the home button
-                    // themselves. Select + Start always comes back.
-                    let go_home = match nav {
-                        Nav::Home => true,
-                        Nav::HomeButton => !this.screen.steam_in_front(),
-                        _ => false,
-                    };
-                    if nav == Nav::Keyboard {
-                        // Steam has its own keyboard (Steam + X).
-                        if !this.screen.steam_in_front() {
-                            this.open_keyboard(cx);
-                        }
-                    } else if nav == Nav::HomeButton && this.home_in_front() {
-                        // Already home: the home button opens quick settings.
-                        this.toggle_quick(cx);
-                    } else if go_home {
-                        // A video mpv says is playing counts as in front even
-                        // before the watcher has seen it.
-                        let video = this.video_takes_presses(cx);
-                        if !this.screen.home_in_front() || video {
-                            launch(&windows::Match::app(windows::HOME_APP_ID).wlrctl("focus"));
-                            // Take the pads back now rather than at the next
-                            // look at the screen.
-                            this.handed_over = None;
-                            this.own_pads.store(true, Ordering::Relaxed);
-                            this.stay_home = Some(Instant::now() + STAY_HOME);
-                        }
-                        if video {
-                            this.player_behind(cx);
-                        }
-                    } else {
-                        let video = this.video_takes_presses(cx);
-                        let front = Front {
-                            home: this.home_in_front(),
-                            player: this.screen.player_in_front(),
-                            youtube: this.screen.youtube_in_front(),
-                        };
-                        match press_for(nav, front, video) {
-                            PressFor::Home => this.nav(nav, cx),
-                            PressFor::Video => this.player_nav(nav, cx),
-                            PressFor::Remote => this.remote(nav),
-                            PressFor::Nobody => {}
-                        }
-                    }
-                });
-                if sent.is_err() {
+                if this.update(cx, |this, cx| this.on_pad(nav, repeat, cx)).is_err() {
                     break;
                 }
             }
@@ -521,24 +416,9 @@ impl Home {
             loop {
                 cx.background_executor().timer(every).await;
                 let quit = this.update(cx, |this, cx| {
-                    cx.notify();
-                    this.player_tick(cx);
-                    this.sleep_tick(cx);
-                    this.keep_home();
-                    this.sync_pads();
-                    this.sync_browser(cx);
-                    every = this.tick();
-                    this.restart_pending
-                        // Not with Settings open: a picture being tried
-                        // would lose its way back.
-                        && this.settings.is_none()
-                        && this.quick.is_none()
-                        && this.screen.home_in_front()
-                        // Not while something just started is on its way:
-                        // the new copy would take the TV from it.
-                        && !windows::handoff_pending()
-                        && this.last_input.elapsed() >= RESTART_AFTER_IDLE
-                        && this.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3))
+                    let (next, restart) = this.on_tick(cx);
+                    every = next;
+                    restart
                 });
                 match quit {
                     // The session starts the new version straight away.
@@ -618,70 +498,7 @@ impl Home {
         games::watch(home.events.clone());
         let events = home.events.clone();
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
-        // For screenshots: the quick settings panel open at a row ("sleep").
-        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_QUICK") {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.preview_quick(&what, cx));
-            });
-        }
-        // For screenshots: the sleep timer running with this many seconds left.
-        // Only in a test copy, which never really sleeps.
-        if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok())
-            && crate::dry_launch()
-        {
-            home.sleep.set_left(Duration::from_secs(left), Instant::now());
-        }
-        // For screenshots: open the keyboard at start. Use with
-        // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
-        if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
-            });
-        }
-        // For screenshots: the player's controls over a made-up episode, with
-        // no mpv and nothing sent to Jellyfin. The value picks the scene.
-        if let Ok(scene) = std::env::var("MOLCAJETE_PREVIEW_PLAYER") {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.preview_player(&scene, cx));
-            });
-        }
-        // For screenshots: open a search page at start, so a test never
-        // has to press Enter on the home shelf (a dropped key there could
-        // start an app). The value names the scope: "apps", "games",
-        // "jellyfin" or a Jellyfin library's name, which opens once the
-        // libraries are read; anything else is all of Jellyfin.
-        if let Ok(scope) = std::env::var("MOLCAJETE_PREVIEW_SEARCH") {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.preview_search(&scope, cx));
-            });
-        }
-        // For screenshots: controller presses for the keyboard opened above,
-        // by name ("right,down,shift"), as if from a pad.
-        // Only in a test copy, which types nothing for real.
-        if let Ok(names) = std::env::var("MOLCAJETE_PREVIEW_KEYS")
-            && crate::dry_launch()
-        {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| {
-                    for key in names.split(',').filter_map(grab::preview_key) {
-                        home.keyboard_key(key, cx);
-                    }
-                });
-            });
-        }
-        // For screenshots: the Settings page at a section, such as
-        // "network", "sound:2" or "network:password" (settings/mod.rs).
-        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_SETTINGS") {
-            let handle = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.preview_settings(&what, cx));
-            });
-        }
+        home.open_previews(cx);
         home
     }
 

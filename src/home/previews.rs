@@ -1,0 +1,73 @@
+//! For screenshots and tests: `MOLCAJETE_PREVIEW_*` open a page, a panel or
+//! the keyboard as the home screen starts.
+
+use super::*;
+
+impl Home {
+    pub(super) fn open_previews(&mut self, cx: &mut Context<Self>) {
+        // For screenshots: the quick settings panel open at a row ("sleep").
+        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_QUICK") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_quick(&what, cx));
+            });
+        }
+        // For screenshots: the sleep timer running with this many seconds left.
+        // Only in a test copy, which never really sleeps.
+        if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok())
+            && crate::dry_launch()
+        {
+            self.sleep.set_left(Duration::from_secs(left), Instant::now());
+        }
+        // For screenshots: open the keyboard at start. Use with
+        // MOLCAJETE_NO_CONTROLLERS so the real pads are left alone.
+        if std::env::var_os("MOLCAJETE_PREVIEW_KEYBOARD").is_some() {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
+            });
+        }
+        // For screenshots: the player's controls over a made-up episode, with
+        // no mpv and nothing sent to Jellyfin. The value picks the scene.
+        if let Ok(scene) = std::env::var("MOLCAJETE_PREVIEW_PLAYER") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_player(&scene, cx));
+            });
+        }
+        // For screenshots: open a search page at start, so a test never
+        // has to press Enter on the home shelf (a dropped key there could
+        // start an app). The value names the scope: "apps", "games",
+        // "jellyfin" or a Jellyfin library's name, which opens once the
+        // libraries are read; anything else is all of Jellyfin.
+        if let Ok(scope) = std::env::var("MOLCAJETE_PREVIEW_SEARCH") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_search(&scope, cx));
+            });
+        }
+        // For screenshots: controller presses for the keyboard opened above,
+        // by name ("right,down,shift"), as if from a pad.
+        // Only in a test copy, which types nothing for real.
+        if let Ok(names) = std::env::var("MOLCAJETE_PREVIEW_KEYS")
+            && crate::dry_launch()
+        {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| {
+                    for key in names.split(',').filter_map(grab::preview_key) {
+                        home.keyboard_key(key, cx);
+                    }
+                });
+            });
+        }
+        // For screenshots: the Settings page at a section, such as
+        // "network", "sound:2" or "network:password" (settings/mod.rs).
+        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_SETTINGS") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_settings(&what, cx));
+            });
+        }
+    }
+}
