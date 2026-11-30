@@ -146,7 +146,11 @@ fn send(sound: Sound) {
                     // opened (or was not up yet) plays nothing through it,
                     // and says nothing about it: a new stream is opened.
                     let stale = match &output {
-                        Some(output) => watch.restarted_since(output.server),
+                        // The PipeWire process the stream opened on gone is
+                        // known at once, before this sound, rather than after
+                        // it from the next look (the first sound after a
+                        // restart was lost).
+                        Some(output) => output.process.is_some_and(|process| !process.alive()) || watch.restarted_since(output.server),
                         // Opening can take a second or two: not on every sound.
                         None => tried.elapsed() >= CHECK_EVERY,
                     };
@@ -188,6 +192,41 @@ const TOO_LATE: Duration = Duration::from_millis(300);
 struct Output {
     stream: OutputStream,
     server: Option<u32>,
+    /// The PipeWire process running when it was opened.
+    process: Option<Process>,
+}
+
+/// A process told apart from any later one given the same number: its
+/// start time, from `/proc/<pid>/stat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Process {
+    pid: u32,
+    started: u64,
+}
+
+impl Process {
+    fn of(pid: u32) -> Option<Process> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The name, in brackets, can hold spaces: count fields after it.
+        let started = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+        Some(Process { pid, started })
+    }
+
+    /// Whether it is still running: one small read, cheap enough for every sound.
+    fn alive(&self) -> bool {
+        Process::of(self.pid) == Some(*self)
+    }
+
+    /// This user's PipeWire server.
+    fn pipewire() -> Option<Process> {
+        let uid = unsafe { libc::getuid() };
+        std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let mine = std::os::unix::fs::MetadataExt::uid(&entry.metadata().ok()?) == uid;
+            (mine && std::fs::read_to_string(entry.path().join("comm")).ok()?.trim() == "pipewire").then_some(())?;
+            Process::of(pid)
+        })
+    }
 }
 
 /// How often the PipeWire behind the stream is asked after.
@@ -198,10 +237,11 @@ impl Output {
     /// the one last seen (`known`) when asking fails.
     fn open(known: Option<u32>) -> Option<Output> {
         let server = pipewire_cookie().or(known);
+        let process = Process::pipewire();
         match OutputStreamBuilder::open_default_stream() {
             Ok(mut stream) => {
                 stream.log_on_drop(false);
-                Some(Output { stream, server })
+                Some(Output { stream, server, process })
             }
             Err(error) => {
                 eprintln!("molcajete: no sound: {error}");
@@ -460,6 +500,20 @@ mod tests {
     //! Set MOLCAJETE_SOUND_OUT to a directory to also get WAV files.
 
     use super::*;
+
+    #[test]
+    fn a_server_that_went_away_is_noticed_before_the_next_sound() {
+        // A process that has ended, as PipeWire does when it restarts.
+        let mut child = std::process::Command::new("sleep").arg("0.05").spawn().unwrap();
+        let process = Process::of(child.id()).unwrap();
+        assert!(process.alive());
+        child.wait().unwrap();
+        assert!(!process.alive());
+        // Our own process, whose name has no surprises, reads back the same.
+        let me = Process::of(std::process::id()).unwrap();
+        assert!(me.alive());
+        assert_eq!(Process::of(std::process::id()), Some(me));
+    }
 
     fn db(value: f32) -> f32 {
         20.0 * value.max(1e-9).log10()
