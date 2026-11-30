@@ -180,12 +180,19 @@ impl Home {
         cx.notify();
     }
 
-    fn close_quick(&mut self) {
+    /// Closes the panel without a sound: nobody pressed anything.
+    pub(super) fn put_quick_away(&mut self) {
         if let Some(quick) = self.quick.as_mut().filter(|quick| quick.is_up()) {
-            sound::play(Sound::Back);
             quick.shown.hide_at(Instant::now());
             quick.alive.store(false, Ordering::Relaxed);
         }
+    }
+
+    fn close_quick(&mut self) {
+        if self.quick.as_ref().is_some_and(|quick| quick.is_up()) {
+            sound::play(Sound::Back);
+        }
+        self.put_quick_away();
     }
 
     /// For screenshots (`MOLCAJETE_PREVIEW_QUICK`): the panel open at a row
