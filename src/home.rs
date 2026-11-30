@@ -136,6 +136,10 @@ pub struct Home {
     /// The press being handled is a held direction repeating, not a fresh
     /// press: the shelves wrap around only on a fresh one.
     repeating: bool,
+    /// The screen's size in layout pixels, once the home window fills it: the
+    /// window's own size. GPUI's display size is wrong at fractional scales
+    /// (a 4K screen at scale 1.5 reads as 1920x1080); see `screen`.
+    full_screen: Option<Size<Pixels>>,
     /// Set when a newer version is installed; the home screen restarts into
     /// it once it is in front and idle.
     restart_pending: bool,
@@ -267,6 +271,12 @@ impl Home {
                 this.back_at.get_or_insert_with(Instant::now);
                 cx.notify();
             }
+        })
+        .detach();
+        // Also between frames: a window that is not drawing (behind a game)
+        // still hears that the screen changed (a scale tried in Settings).
+        cx.observe_window_bounds(window, |this, window, _| {
+            this.full_screen = window.is_fullscreen().then(|| window.viewport_size());
         })
         .detach();
 
@@ -515,6 +525,7 @@ impl Home {
             notices_shown: 0,
             last_input: Instant::now(),
             repeating: false,
+            full_screen: None,
             restart_pending: false,
             keyboard: None,
             home_active: window.is_window_active(),
@@ -635,6 +646,13 @@ impl Home {
         &self.shelves[self.shelf].items[self.item[self.shelf]]
     }
 
+    /// The screen's size in layout pixels, for sizing the overlays: the home
+    /// window's once it fills the screen, else (before that, or in a
+    /// `--windowed` test window) GPUI's.
+    fn screen(&self, cx: &gpui::App) -> Size<Pixels> {
+        self.full_screen.unwrap_or_else(|| display_size(cx))
+    }
+
     fn open_keyboard(&mut self, cx: &mut Context<Self>) {
         self.open_keyboard_at(false, None, cx);
     }
@@ -667,7 +685,7 @@ impl Home {
             // controls: a fixed 1920 left it half size on a 4K TV at scale 1.
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
-                size: keyboard_size(screen_size(cx)),
+                size: keyboard_size(self.screen(cx)),
             })),
             // An overlay along the bottom that never takes keyboard focus, so
             // what it types goes to the app underneath.
@@ -945,7 +963,7 @@ impl Home {
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
-        let options = player_window_options(cx);
+        let options = player_window_options(self.screen(cx));
         let view_media = media.clone();
         // An mpv already in front (one video replacing another) keeps the
         // controls; otherwise they appear when mpv takes the focus or first
@@ -1331,7 +1349,7 @@ impl Home {
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
-        let options = player_window_options(cx);
+        let options = player_window_options(self.screen(cx));
         let opened = cx.open_window(options, move |_, cx| {
             cx.new(|cx| {
                 let mut view = PlayerView::new(media, cx);
@@ -2044,6 +2062,7 @@ impl Render for Home {
         }
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
+        self.full_screen = window.is_fullscreen().then_some(view);
         let k = f32::from(view.width) / 1920.0;
         let u = |x: f32| px(x * k);
 
@@ -2355,8 +2374,18 @@ impl Home {
 /// layout pixels, so it covers it at any resolution and scale: 3840x2160 for
 /// 4K at scale 1, 1920x1080 at scale 2. (A fixed 1920x1080 sat as a small
 /// box in the middle of a 4K screen at scale 1.)
-fn player_window_options(cx: &gpui::App) -> WindowOptions {
-    let screen = screen_size(cx);
+/// The biggest screen's size in layout pixels as GPUI gives it: right at
+/// whole-number scales, wrong at fractional ones (see `Home::screen`).
+fn display_size(cx: &gpui::App) -> Size<Pixels> {
+    cx.displays()
+        .iter()
+        .map(|display| display.bounds().size)
+        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
+        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
+        .unwrap_or(size(px(1920.), px(1080.)))
+}
+
+fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -2372,17 +2401,6 @@ fn player_window_options(cx: &gpui::App) -> WindowOptions {
         }),
         ..Default::default()
     }
-}
-
-/// The biggest screen's size in layout pixels: 3840x2160 for 4K at scale 1,
-/// 1920x1080 at scale 2. 1920x1080 if the compositor has not said yet.
-fn screen_size(cx: &gpui::App) -> Size<Pixels> {
-    cx.displays()
-        .iter()
-        .map(|display| display.bounds().size)
-        .max_by(|a, b| (f32::from(a.width) * f32::from(a.height)).total_cmp(&(f32::from(b.width) * f32::from(b.height))))
-        .filter(|size| f32::from(size.width) > 0. && f32::from(size.height) > 0.)
-        .unwrap_or(size(px(1920.), px(1080.)))
 }
 
 /// The keyboard overlay across a screen this big: the full width, and its
