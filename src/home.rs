@@ -606,8 +606,8 @@ impl Home {
     }
 
     /// A press in the sleep timer's last minute: a quarter of an hour more.
-    /// True when it did that (`on_pad` decides whether the press does
-    /// anything else).
+    /// True when it did that (`goes_on_after_snooze` decides whether the
+    /// press does anything else, for `on_pad` and `keyboard_key`).
     fn snooze(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.sleep.snooze(Instant::now()) {
             return false;

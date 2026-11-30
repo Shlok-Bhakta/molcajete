@@ -69,7 +69,8 @@ impl Home {
         // machine up too, and still goes where it was going:
         // someone is playing, and is not to be put to sleep.
         let seen = self.screen.home_in_front() || self.screen.player_in_front();
-        if self.snooze(cx) && seen {
+        let snoozed = self.snooze(cx);
+        if !goes_on_after_snooze(snoozed, seen) {
             return;
         }
         // The B presses that stopped a video (mashed while it was
@@ -175,6 +176,15 @@ impl Home {
     }
 }
 
+/// Whether a press in the sleep timer's last minute still does what it
+/// does, once it has snoozed the timer (`snoozed`): not where the warning
+/// can be seen (`seen`), where the press is only for that; yes elsewhere
+/// (a game, the browser), where nobody knows of the warning. The pads'
+/// presses and the on-screen keyboard's both go through here.
+pub(super) fn goes_on_after_snooze(snoozed: bool, seen: bool) -> bool {
+    !(snoozed && seen)
+}
+
 /// Who a controller press is for, once the home button and the on-screen
 /// keyboard have had theirs.
 #[derive(Debug, PartialEq)]
@@ -217,6 +227,19 @@ fn press_for(nav: Nav, front: Front, video: bool) -> PressFor {
 #[cfg(test)]
 mod press_tests {
     use super::{Front, Nav, PressFor, press_for};
+
+    #[test]
+    fn a_press_in_the_last_minute_snoozes_and_only_where_it_shows_does_nothing_else() {
+        use super::goes_on_after_snooze;
+        // Not in the last minute: every press does what it does.
+        assert!(goes_on_after_snooze(false, true));
+        assert!(goes_on_after_snooze(false, false));
+        // On the home screen or over a video, where the warning shows (an
+        // on-screen keyboard key there included): it only snoozes.
+        assert!(!goes_on_after_snooze(true, true));
+        // In a game or the browser: it snoozes, and goes on to it.
+        assert!(goes_on_after_snooze(true, false));
+    }
 
     const HOME: Front = Front { home: true, player: false, youtube: false };
     const PLAYER: Front = Front { home: false, player: true, youtube: false };

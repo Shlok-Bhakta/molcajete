@@ -92,6 +92,14 @@ impl Home {
     }
 
     pub(super) fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        // The keyboard has the pads while it is up, so their presses come
+        // here, not to `on_pad`: in the sleep timer's last minute they keep
+        // the machine up too, rather than let it sleep mid-word.
+        let seen = self.screen.home_in_front() || self.screen.player_in_front();
+        let snoozed = self.snooze(cx);
+        if !listen::goes_on_after_snooze(snoozed, seen) {
+            return;
+        }
         let Some(handle) = self.keyboard else {
             // The pads must never stay grabbed with no keyboard to show for it.
             self.close_keyboard(cx);
