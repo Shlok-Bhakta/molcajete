@@ -183,6 +183,12 @@ opens its details page: the backdrop, logo, facts and overview, Resume or
 Play, and for a show its seasons and episodes, with what has been watched
 ticked off. B from the seasons or episodes goes back up to the buttons, and
 from the buttons closes the page.
+A page is read ahead once focus has rested on its tile for a moment, and
+kept until something is watched, so it usually opens whole at once.
+
+`MOLCAJETE_TIMING=1` prints how long Jellyfin requests, start-up and the
+details page take; `MOLCAJETE_TIMING=frames` also prints every frame the home
+screen builds.
 
 ## Run it
 

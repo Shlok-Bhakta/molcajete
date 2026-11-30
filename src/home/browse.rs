@@ -278,6 +278,29 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Reads the focused tile's details page ahead once focus has rested on
+    /// it for a moment, so Y or A shows it whole at once.
+    pub(super) fn read_ahead_later(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.jellyfin.is_none() || self.focused().media.is_none() {
+            return;
+        }
+        let moved_at = self.moved_at;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::detail::READ_AHEAD_AFTER).await;
+            let _ = this.update(cx, |this, _| {
+                if this.moved_at != moved_at || this.detail.is_some() {
+                    return;
+                }
+                if let (Some(session), Some(media)) = (&this.jellyfin, &this.focused().media) {
+                    crate::detail::read_ahead(session, media);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
