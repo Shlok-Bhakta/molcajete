@@ -256,6 +256,8 @@ enum Event {
     /// Search results for the question with this number (search.rs).
     Found(u64, Result<Vec<jellyfin::Media>, String>),
     Failed(String),
+    /// Something is not ready yet and is being tried again.
+    Waiting(String),
     /// From playback number `u64`; others' events are ignored.
     Player(u64, PlayerEvent),
     /// A preview frame for item `String` at the given second.
@@ -822,6 +824,9 @@ impl Home {
     fn start_jellyfin(&mut self) {
         let events = self.events.clone();
         match Session::load() {
+            // A server that is not answering yet (still starting after a
+            // boot, or paged out to disk) is asked again, more slowly each
+            // time, rather than taken for a sign-in that expired.
             Some(session) => {
                 std::thread::spawn(move || {
                     // The shelves as they were last time, at once: after an
@@ -833,10 +838,25 @@ impl Home {
                     if let Some(libraries) = jellyfin::kept_shelves(&session, KEPT_LIBRARIES) {
                         let _ = events.unbounded_send(Event::Library(libraries));
                     }
-                    if session.valid() {
-                        let _ = events.unbounded_send(Event::SignedIn(session));
-                    } else {
-                        let _ = events.unbounded_send(Event::Failed("Jellyfin sign-in expired".into()));
+                    let mut wait = Duration::from_secs(2);
+                    let mut told = false;
+                    while !events.is_closed() {
+                        let event = match session.check() {
+                            jellyfin::SignIn::Valid => Event::SignedIn(session),
+                            jellyfin::SignIn::Expired => Event::Failed("Jellyfin sign-in expired".into()),
+                            jellyfin::SignIn::Unreachable => {
+                                if !std::mem::replace(&mut told, true)
+                                    && events.unbounded_send(Event::Waiting("Jellyfin is not answering yet".into())).is_err()
+                                {
+                                    return;
+                                }
+                                std::thread::sleep(wait);
+                                wait = (wait * 2).min(Duration::from_secs(30));
+                                continue;
+                            }
+                        };
+                        let _ = events.unbounded_send(event);
+                        return;
                     }
                 });
             }
@@ -864,20 +884,26 @@ impl Home {
     fn load_library(&self, session: Session) {
         let events = self.events.clone();
         std::thread::spawn(move || {
-            loop {
+            let mut libraries_at = Instant::now();
+            while !events.is_closed() {
                 let asked = ask_number();
-                match jellyfin::shelves(&session) {
-                    Ok(shelves) => {
-                        if events.unbounded_send(Event::Shelves(asked, shelves)).is_err() {
-                            return;
-                        }
+                let read = match jellyfin::shelves(&session) {
+                    Ok(shelves) => events.unbounded_send(Event::Shelves(asked, shelves)).is_ok(),
+                    Err(error) => {
+                        eprintln!("molcajete: could not read Jellyfin: {error}");
+                        false
                     }
-                    Err(error) => eprintln!("molcajete: could not read Jellyfin: {error}"),
+                };
+                // The libraries keep their own two minutes, whatever the
+                // short lists did.
+                if Instant::now() >= libraries_at {
+                    if !browse::load(&session, &events) {
+                        return;
+                    }
+                    libraries_at = Instant::now() + Duration::from_secs(120);
                 }
-                if !browse::load(&session, &events) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_secs(120));
+                // A failed read is tried again soon rather than in two minutes.
+                std::thread::sleep(Duration::from_secs(if read { 120 } else { 10 }));
             }
         });
     }
@@ -994,6 +1020,7 @@ impl Home {
             Event::Settings(page, update) => self.on_settings_update(page, update),
             Event::Status(status) => self.on_status(status),
             Event::QuickAudio(audio) => self.on_quick_audio(audio),
+            Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
             Event::Failed(error) => {
                 self.connect_code = None;
                 // Shelves remembered from last time are no use signed out.
