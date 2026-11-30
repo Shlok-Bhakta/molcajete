@@ -416,7 +416,7 @@ fn uuid() -> String {
     let made = format_uuid(bytes);
     if let Some(path) = path {
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-        let _ = std::fs::write(path, &made);
+        let _ = crate::library::write_atomic(&path, |temp| std::fs::write(temp, &made));
     }
     made
 }
