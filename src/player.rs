@@ -511,7 +511,7 @@ impl PlayerView {
             .skip(1)
             .find(|(start, name)| *start >= self.duration * 0.5 && is_ending(name))
             .map(|(start, _)| *start)
-            .or_else(|| (self.duration > CREDITS_FALLBACK * 3.).then(|| self.duration - CREDITS_FALLBACK))
+            .or_else(|| (self.duration > CREDITS_FALLBACK * 3.).then_some(self.duration - CREDITS_FALLBACK))
     }
 
     /// Brings the pop-ups up to date with the position. Called before every

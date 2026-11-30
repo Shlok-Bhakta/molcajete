@@ -567,13 +567,11 @@ impl Detail {
                             return Action::Play(media);
                         }
                     }
-                    Some(Button::Episodes) => {
-                        if rows.contains(&Row::Episodes) {
-                            self.row = Row::Episodes;
-                            sound::play(Sound::Select);
-                        }
+                    Some(Button::Episodes) if rows.contains(&Row::Episodes) => {
+                        self.row = Row::Episodes;
+                        sound::play(Sound::Select);
                     }
-                    None => {}
+                    Some(Button::Episodes) | None => {}
                 },
                 Row::Seasons => {
                     if rows.contains(&Row::Episodes) {

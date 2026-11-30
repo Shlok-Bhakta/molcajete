@@ -991,11 +991,11 @@ mod tests {
         assert!(take_slot_within(Duration::ZERO, Duration::ZERO, || true), "free: taken at once");
         let start = Instant::now();
         assert!(!take_slot_within(Duration::from_millis(100), Duration::from_millis(50), || true), "still busy: given up on");
+        assert!(start.elapsed() < Duration::from_millis(500));
         // A video no longer wanted gives up without killing what holds it.
         let start = Instant::now();
         assert!(!take_slot_within(Duration::from_millis(50), Duration::from_secs(5), || false));
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert!(start.elapsed() < Duration::from_millis(500));
         // Freed while waiting: taken as soon as it is.
         let freer = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(100));
