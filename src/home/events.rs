@@ -91,10 +91,18 @@ impl Home {
             }
             Event::Player(_, PlayerEvent::Position { position, duration, paused }) => {
                 if let Some(handle) = self.player {
-                    let _ = handle.update(cx, |view, _, cx| {
+                    let first = handle.update(cx, |view, _, cx| {
+                        let first = view.starting();
                         view.report(position, duration, paused);
                         cx.notify();
+                        first
                     });
+                    // A spare mpv plays its first video in the window it
+                    // opened minimized (spare.rs): it comes forward now,
+                    // when its window surely exists.
+                    if first.unwrap_or(false) && !self.screen.player_in_front() {
+                        launch(&windows::Match::app(jellyfin::PLAYER_APP_ID).wlrctl("focus"));
+                    }
                 }
             }
             Event::Player(_, PlayerEvent::Failed(error)) => {

@@ -546,10 +546,10 @@ pub(super) fn start_mpv(
     run(&mpv, stream, Some((video, source, options)), &gone, on_exit);
 }
 
-/// mpv's options, with its control socket. A spare opens no window until a
-/// video is loaded into it.
+/// mpv's options, with its control socket. A spare opens its window
+/// minimized, ahead of the video it waits for.
 fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
-    [
+    let mut args: Vec<String> = [
         // Open before the first file and after the last, so the next
         // episode can be loaded into the same window.
         "--idle=yes",
@@ -557,14 +557,14 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // picked for its show), as in a fresh mpv.
         "--reset-on-next-file=pause,aid,sid",
         "--fs",
-        if spare { "--force-window=no" } else { "--force-window=immediate" },
+        "--force-window=immediate",
         "--profile=high-quality",
         "--hwdec=auto-safe",
-        // OpenGL, not Vulkan: a spare mpv opens the GPU only when it is
-        // handed a video, and creating a Vulkan device takes the NVIDIA
-        // driver about 400 ms; an EGL context about 80. On guac's TV a video
-        // played 351-362 ms after A instead of 656-800, decoded by NVDEC
-        // either way. guac's labwc composites in 8 bits and has no colour
+        // OpenGL, not Vulkan: creating a Vulkan device takes the NVIDIA
+        // driver about 400 ms; an EGL context about 80. On guac's TV, with
+        // a spare that opened the GPU only when handed a video, one played
+        // 351-362 ms after A instead of 656-800, decoded by NVDEC either
+        // way. guac's labwc composites in 8 bits and has no colour
         // management, so Vulkan's 10-bit surface and HDR paths gave nothing
         // on screen there.
         "--gpu-api=opengl",
@@ -574,8 +574,23 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
     ]
     .into_iter()
     .map(String::from)
-    .chain([format!("--input-ipc-server={}", socket.display())])
-    .collect()
+    .collect();
+    if spare {
+        // The window, the GPU and the decoder's link to it are what take
+        // a video long to start (on guac's TV, 340-460 ms from loading a
+        // file to its first frame; 40-70 with them ready). A spare readies
+        // them while it waits, its window minimized out of sight; the home
+        // screen brings it forward when the video first reports.
+        args.push("--window-minimized=yes".into());
+    }
+    // NVIDIA's decoder hands frames to OpenGL through CUDA. Loaded with the
+    // window rather than on the first file; mpv would otherwise load only
+    // that one anyway. (mpv calls this option a debugging one.)
+    if std::path::Path::new("/proc/driver/nvidia").exists() {
+        args.push("--gpu-hwdec-interop=cuda".into());
+    }
+    args.push(format!("--input-ipc-server={}", socket.display()));
+    args
 }
 
 /// Starts mpv. A spare dies with the thread that started it (which follows
@@ -819,13 +834,14 @@ mod tests {
     }
 
     #[test]
-    fn a_spare_mpv_opens_no_window_until_it_plays() {
+    fn a_spare_mpv_opens_its_window_minimized() {
         let socket = std::path::Path::new("/run/test/molcajete-mpv-spare-0.sock");
         let spare = mpv_args(socket, true);
         let fresh = mpv_args(socket, false);
-        assert!(spare.contains(&"--force-window=no".into()));
-        assert!(fresh.contains(&"--force-window=immediate".into()));
+        assert!(spare.contains(&"--window-minimized=yes".into()));
+        assert!(!fresh.contains(&"--window-minimized=yes".into()));
         for args in [&spare, &fresh] {
+            assert!(args.contains(&"--force-window=immediate".into()));
             // Idle between videos, so the next episode goes into the same window.
             assert!(args.contains(&"--idle=yes".into()));
             assert!(args.contains(&"--gpu-api=opengl".into()));
