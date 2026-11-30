@@ -147,6 +147,11 @@ impl Home {
             && self.search.is_none()
             && self.keyboard.is_none()
             && self.connect_code.is_none()
+            // Nor with the sleep timer running, or its sleep waiting for a
+            // video to stop: neither is kept across a restart, so the
+            // machine would stay up.
+            && self.sleep.left(Instant::now()).is_none()
+            && self.sleep_after_stop.is_none()
             && self.screen.home_in_front()
             // Not while something just started is on its way:
             // the new copy would take the TV from it.
