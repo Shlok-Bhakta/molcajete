@@ -96,6 +96,7 @@ impl Home {
                         self.open_detail(session.clone(), media.clone())
                     }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
+                    (Some(_), _, None) => self.jellyfin_not_yet(),
                     _ if item.opens_search => {
                         if let Some(scope) = self.scope_of(self.shelf) {
                             self.open_search(scope, true, cx);
@@ -131,9 +132,13 @@ impl Home {
             }
             // Y: the details page of any Jellyfin tile.
             Nav::Details => {
-                if let (Some(media), Some(session)) = (self.focused().media.clone(), self.jellyfin.clone()) {
-                    sound::play(Sound::Select);
-                    self.open_detail(session, media);
+                match (self.focused().media.clone(), self.jellyfin.clone()) {
+                    (Some(media), Some(session)) => {
+                        sound::play(Sound::Select);
+                        self.open_detail(session, media);
+                    }
+                    (Some(_), None) => self.jellyfin_not_yet(),
+                    _ => {}
                 }
             }
             // The menu button: the search of the shelf focus is on (Search
