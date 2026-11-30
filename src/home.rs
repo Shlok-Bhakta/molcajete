@@ -285,6 +285,8 @@ enum Event {
     /// Search results for the question with this number (search.rs).
     Found(u64, Result<Vec<jellyfin::Media>, String>),
     Failed(String),
+    /// The server stopped accepting the sign-in while signed in.
+    SignedOut,
     /// Something is not ready yet and is being tried again.
     Waiting(String),
     /// From playback number `u64`; others' events are ignored.
