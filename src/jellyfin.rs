@@ -796,6 +796,16 @@ fn logo_look(path: &std::path::Path) -> Option<(f32, bool)> {
         return None;
     }
     let aspect = picture.width() as f32 / picture.height() as f32;
+    let light = is_light_logo(&picture);
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (aspect, light));
+    }
+    Some((aspect, light))
+}
+
+/// Whether a logo is light enough to read on black. Steam games' logos are
+/// held to it too.
+pub fn is_light_logo(picture: &image::DynamicImage) -> bool {
     // sRGB to linear light, for relative luminance.
     let linear = |c: u8| {
         let c = c as f32 / 255.;
@@ -809,11 +819,7 @@ fn logo_look(path: &std::path::Path) -> Option<(f32, bool)> {
         weight += alpha;
         sum += alpha * luminance as f64;
     }
-    let light = weight > 0. && sum / weight > LIGHT_LOGO;
-    if let Ok(mut seen) = SEEN.lock() {
-        seen.get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (aspect, light));
-    }
-    Some((aspect, light))
+    weight > 0. && sum / weight > LIGHT_LOGO
 }
 
 /// Logos at or under this mean luminance (linear, 0 to 1) count as dark.

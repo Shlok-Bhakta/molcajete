@@ -316,10 +316,14 @@ pub fn content_log() -> Option<PathBuf> {
 }
 
 /// The game's picture called `name` ("header.jpg", "library_hero.jpg").
-/// Newer Steam keeps some of them one folder deeper, under a folder named by
-/// a hash; older Steam kept them all in one folder as `<id>_<name>`.
 pub fn art(id: &str, name: &str) -> Option<PathBuf> {
-    let cache = root()?.join("appcache/librarycache");
+    art_in(&root()?.join("appcache/librarycache"), id, name)
+}
+
+/// `art`, in the library cache folder `cache`. Newer Steam keeps some
+/// pictures one folder deeper, under a folder named by a hash; older Steam
+/// kept them all in one folder as `<id>_<name>`.
+fn art_in(cache: &Path, id: &str, name: &str) -> Option<PathBuf> {
     let own = cache.join(id);
     let direct = [own.join(name), cache.join(format!("{id}_{name}"))];
     if let Some(found) = direct.into_iter().find(|path| path.is_file()) {
@@ -333,6 +337,92 @@ pub fn art(id: &str, name: &str) -> Option<PathBuf> {
         .collect();
     deeper.sort();
     deeper.into_iter().next()
+}
+
+/// Where logos fetched from Steam's store are kept.
+fn fetched_logos() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/steam-logos"))
+}
+
+/// The game's own title logo: Steam's copy in its library cache, or else
+/// one `fetch_logo` fetched from Steam's store earlier.
+pub fn logo(id: &str) -> Option<PathBuf> {
+    logo_in(&root()?.join("appcache/librarycache"), fetched_logos().as_deref(), id)
+}
+
+fn logo_in(cache: &Path, fetched: Option<&Path>, id: &str) -> Option<PathBuf> {
+    art_in(cache, id, "logo.png").or_else(|| fetched.map(|dir| dir.join(format!("{id}.png"))).filter(|path| path.is_file()))
+}
+
+/// Where Steam's store keeps a game's logo, tried in turn.
+const LOGO_URLS: [&str; 2] = [
+    "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/logo.png",
+    "https://shared.steamstatic.com/store_item_assets/steam/apps/{id}/logo.png",
+];
+
+/// A game the store had no logo for is asked about again after this long.
+const NO_LOGO_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Fetches game `id`'s logo from Steam's store when Steam has none of its
+/// own, into `~/.cache/molcajete/steam-logos`. Asks once per game per run,
+/// and when the store has none, not again for a week. Says whether it saved
+/// one, or `None` when the store could not be reached, to try again later.
+/// Call it off the interface thread.
+pub fn fetch_logo(id: &str) -> Option<bool> {
+    use std::{
+        collections::HashSet,
+        sync::Mutex,
+        time::{Duration, SystemTime},
+    };
+    static ANSWERED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let answered = |id: &str| {
+        if let Ok(mut answered) = ANSWERED.lock() {
+            answered.get_or_insert_with(HashSet::new).insert(id.to_string());
+        }
+    };
+    // Only plain app ids go into a web address or a file name.
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) || logo(id).is_some() {
+        return Some(false);
+    }
+    if ANSWERED.lock().ok().is_none_or(|answered| answered.as_ref().is_some_and(|answered| answered.contains(id))) {
+        return Some(false);
+    }
+    let dir = fetched_logos()?;
+    let none = dir.join(format!("{id}.none"));
+    let checked = fs::metadata(&none).and_then(|meta| meta.modified()).ok();
+    if checked.is_some_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age < NO_LOGO_FOR)) {
+        answered(id);
+        return Some(false);
+    }
+    let mut reached = true;
+    for url in LOGO_URLS {
+        let reply = ureq::get(url.replace("{id}", id)).config().timeout_global(Some(Duration::from_secs(10))).build().call();
+        match reply {
+            Ok(mut reply) => {
+                let Ok(bytes) = reply.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec() else {
+                    reached = false;
+                    continue;
+                };
+                if image::guess_format(&bytes).ok() != Some(image::ImageFormat::Png) {
+                    continue;
+                }
+                let path = dir.join(format!("{id}.png"));
+                let saved = fs::create_dir_all(&dir).and_then(|()| crate::library::write_atomic(&path, |temp| fs::write(temp, &bytes)));
+                answered(id);
+                return Some(saved.is_ok());
+            }
+            // The store answered: it has no logo there.
+            Err(ureq::Error::StatusCode(_)) => {}
+            // No answer (offline, say).
+            Err(_) => reached = false,
+        }
+    }
+    if !reached {
+        return None;
+    }
+    let _ = fs::create_dir_all(&dir).and_then(|()| fs::write(&none, ""));
+    answered(id);
+    Some(false)
 }
 
 /// Every installed or installing game in every library folder, tools left out.
@@ -656,5 +746,36 @@ mod tests {
         assert_eq!(bytes_text(4_348_569_245), "4.3 GB");
         assert_eq!(bytes_text(1_785_184), "1.8 MB");
         assert_eq!(bytes_text(120_000_000_000), "120 GB");
+    }
+
+    #[test]
+    fn finds_the_logo_wherever_steam_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("molcajete-logos-{}", std::process::id()));
+        let (cache, fetched) = (dir.join("librarycache"), dir.join("steam-logos"));
+        let put = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"png").unwrap();
+            path
+        };
+        // Steam of 2024 on: in the game's own folder, or one deeper under a hash.
+        let own = put(cache.join("105600/logo.png"));
+        let deeper = put(cache.join("3405340/2c685b11/logo.png"));
+        put(cache.join("3405340/4baa233e/library_hero.jpg"));
+        // Older Steam: all in one folder.
+        let old = put(cache.join("287980_logo.png"));
+        // Only the store has one.
+        fs::create_dir_all(cache.join("504230")).unwrap();
+        let store = put(fetched.join("504230.png"));
+        // Steam's copy comes before the store's.
+        put(fetched.join("105600.png"));
+
+        let logo = |id: &str| logo_in(&cache, Some(&fetched), id);
+        assert_eq!(logo("105600"), Some(own));
+        assert_eq!(logo("3405340"), Some(deeper));
+        assert_eq!(logo("287980"), Some(old));
+        assert_eq!(logo("504230"), Some(store));
+        assert_eq!(logo("391540"), None);
+        assert_eq!(logo_in(&cache, None, "504230"), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

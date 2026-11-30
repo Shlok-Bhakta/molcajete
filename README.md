@@ -21,6 +21,11 @@ launches things. Everything under "Planned" is not written yet.
   Tools such as Proton and the Steam Linux Runtime are left out.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - The focused item's art fills the screen and fades into true black.
+- A focused game shows its own title logo over the art instead of its name,
+  with a soft shadow so it reads over bright pictures: Steam's copy from its
+  library cache, or, when Steam has none, one fetched once from Steam's store
+  into `~/.cache/molcajete/steam-logos`. A game with no logo, or one too dark
+  to read on black, shows its name.
 - Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
   opens the focused item.
 - Drifts the whole interface slowly so no bright pixel rests in one place,
