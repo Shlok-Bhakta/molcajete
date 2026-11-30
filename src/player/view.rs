@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How wide the video's title may be, in 1080p pixels.
+const TITLE_WIDTH: f32 = 940.;
+
 fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.) as u64;
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -184,7 +187,18 @@ impl PlayerView {
                     .left(u(120.))
                     .flex()
                     .flex_col()
-                    .child(div().text_size(u(60.)).text_color(rgb(TEXT)).child(self.media.title.clone()))
+                    // At most two lines, clear of the messages said top right
+                    // (the widest, the sleep timer's, starts about 1100 in).
+                    .child(
+                        div()
+                            .max_w(u(TITLE_WIDTH))
+                            .text_size(u(60.))
+                            .line_height(u(76.))
+                            .text_color(rgb(TEXT))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(self.media.title.clone()),
+                    )
                     .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(self.media.line.clone())),
             )
             .children((paused > 0.).then(|| {
