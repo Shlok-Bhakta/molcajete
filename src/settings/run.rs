@@ -7,14 +7,20 @@
 //! down.
 
 use std::{
-    io::Write,
+    io::{Read, Write},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
+
+/// The longest a read may take. bluetoothctl waits for ever for a bluetoothd
+/// that is not running, and the page reads everything on one thread: one
+/// read that never ends would leave every section as it was first read.
+const READ_TIME: Duration = Duration::from_secs(15);
 
 /// Runs `program` with `args` and returns what it printed, or what went
 /// wrong. Output is in English whatever the locale, since it is parsed.
 pub fn read(program: &str, args: &[&str]) -> Result<String, String> {
-    output(program, args, None)
+    output(program, args, None, Some(READ_TIME))
 }
 
 /// Runs a command that changes the machine, with `input` on its standard
@@ -24,7 +30,7 @@ pub fn change(program: &str, args: &[&str], input: Option<&str>) -> Result<Strin
         eprintln!("molcajete: settings would run: {program} {}", shown(args));
         return Ok(String::new());
     }
-    output(program, args, input)
+    output(program, args, input, None)
 }
 
 /// Runs a change and returns everything it printed, whether or not it says
@@ -62,7 +68,8 @@ fn shown(args: &[&str]) -> String {
     out.join(" ")
 }
 
-fn output(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+/// `limit`: how long to wait before giving up on it and stopping it.
+fn output(program: &str, args: &[&str], input: Option<&str>, limit: Option<Duration>) -> Result<String, String> {
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
@@ -74,7 +81,38 @@ fn output(program: &str, args: &[&str], input: Option<&str>) -> Result<String, S
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(input.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|error| format!("{program}: {error}"))?;
+    let out = match limit {
+        None => child.wait_with_output(),
+        Some(limit) => {
+            // What it prints is read on threads, so the wait can end.
+            let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let errors = std::thread::spawn(move || all(stderr));
+                let out = all(stdout);
+                let _ = send.send((out, errors.join().unwrap_or_default()));
+            });
+            let deadline = Instant::now() + limit;
+            // Done printing is not done: it may close its output and go on.
+            let finished = receive.recv_timeout(limit).ok().and_then(|(stdout, stderr)| loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(Ok(std::process::Output { status, stdout, stderr })),
+                    Err(error) => break Some(Err(error)),
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                    Ok(None) => break None,
+                }
+            });
+            match finished {
+                Some(out) => out,
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{program} did not answer"));
+                }
+            }
+        }
+    }
+    .map_err(|error| format!("{program}: {error}"))?;
     let stdout = strip_ansi(&String::from_utf8_lossy(&out.stdout));
     if out.status.success() {
         Ok(stdout)
@@ -83,6 +121,15 @@ fn output(program: &str, args: &[&str], input: Option<&str>) -> Result<String, S
         let said = stderr.lines().chain(stdout.lines()).map(str::trim).find(|line| !line.is_empty());
         Err(said.map(clean_error).unwrap_or_else(|| format!("{program} failed")))
     }
+}
+
+/// Everything a pipe gives until it closes.
+fn all(pipe: Option<impl Read>) -> Vec<u8> {
+    let mut text = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = pipe.read_to_end(&mut text);
+    }
+    text
 }
 
 /// "Error: Connection activation failed: (7) Secrets were required..." reads
@@ -151,6 +198,19 @@ mod tests {
             "Connection activation failed: Secrets were required, but not provided"
         );
         assert_eq!(clean_error("Failed (not really) to x"), "Failed (not really) to x");
+    }
+
+    #[test]
+    fn a_read_that_never_ends_gives_up() {
+        let start = Instant::now();
+        let limit = Some(Duration::from_millis(200));
+        assert_eq!(output("sleep", &["30"], None, limit), Err("sleep did not answer".into()));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(output("echo", &["hi"], None, limit).as_deref(), Ok("hi\n"));
+        // Closing its output first does not make it done.
+        let start = Instant::now();
+        assert_eq!(output("sh", &["-c", "exec >&- 2>&-; exec sleep 30"], None, limit), Err("sh did not answer".into()));
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
