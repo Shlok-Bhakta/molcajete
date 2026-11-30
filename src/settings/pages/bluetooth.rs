@@ -74,7 +74,14 @@ impl Settings {
         if let Some(battery) = device.battery {
             body.push(format!("Battery {battery}%"));
         }
-        body.push("Forgetting it means pairing it again to use it.".into());
+        // Forgetting the one controller there is leaves nothing to pair it
+        // again with: the page needs a controller (or a keyboard) to use.
+        let controllers = bluetooth.devices.iter().filter(|other| other.connected && other.kind() == "Controller").count();
+        if device.connected && device.kind() == "Controller" && controllers == 1 {
+            body.push("It is the only Bluetooth controller connected: once forgotten, pairing it again takes another controller or a keyboard.".into());
+        } else {
+            body.push("Forgetting it means pairing it again to use it.".into());
+        }
         let toggle = if device.connected {
             ("Disconnect".to_string(), Act::BtDisconnect { address: address.clone(), name: name.clone() })
         } else {
