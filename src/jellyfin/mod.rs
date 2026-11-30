@@ -1,0 +1,211 @@
+//! Jellyfin: sign in by Quick Connect code, read what to show on the home
+//! screen, and play it in mpv while reporting progress back, so "continue
+//! watching" stays the same on every device.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    sync::{Mutex, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+mod details;
+mod library;
+mod playback;
+
+pub use details::*;
+pub use library::*;
+pub use playback::*;
+
+const CLIENT: &str = "molcajete";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The server, `http://localhost:8096` unless `MOLCAJETE_JELLYFIN` says otherwise.
+pub fn server() -> String {
+    std::env::var("MOLCAJETE_JELLYFIN").unwrap_or_else(|_| "http://localhost:8096".into())
+}
+
+fn host() -> String {
+    std::fs::read_to_string("/etc/hostname").map(|name| name.trim().to_string()).unwrap_or_else(|_| "tv".into())
+}
+
+fn authorization(token: Option<&str>) -> String {
+    let host = host();
+    let mut value = format!(r#"MediaBrowser Client="{CLIENT}", Device="{host}", DeviceId="molcajete-{host}", Version="{VERSION}""#);
+    if let Some(token) = token {
+        value.push_str(&format!(r#", Token="{token}""#));
+    }
+    value
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+/// One connection pool for every request, so the server is not dialled
+/// again for each list and picture. Every request gives up rather than
+/// hang: a server that does not pick up within `CONNECT` is down, and no
+/// answer may take longer than `ANSWER` (pictures get `PICTURE`, since
+/// Jellyfin may resize a big one the first time it is asked for). Nothing
+/// waits on these on the interface thread, so the limits are generous: a
+/// server that has been swapped out can take over ten seconds to answer
+/// its first request.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT))
+            .timeout_global(Some(ANSWER))
+            // The details page and the picture fetchers ask several things at once.
+            .max_idle_connections_per_host(8)
+            .build()
+            .into()
+    })
+}
+
+const CONNECT: Duration = Duration::from_secs(2);
+const ANSWER: Duration = Duration::from_secs(30);
+const PICTURE: Duration = Duration::from_secs(30);
+/// A whole library in one answer can be long.
+const LIBRARY: Duration = Duration::from_secs(30);
+
+fn get(path: &str, token: Option<&str>) -> Result<Value> {
+    get_within(path, token, ANSWER)
+}
+
+fn get_within(path: &str, token: Option<&str>, limit: Duration) -> Result<Value> {
+    let asked = Instant::now();
+    let answer = agent()
+        .get(format!("{}{path}", server()))
+        .config()
+        .timeout_global(Some(limit))
+        .build()
+        .header("Authorization", authorization(token))
+        .call()
+        .map_err(|error| error.to_string())
+        .and_then(|mut response| response.body_mut().read_json().map_err(|error| error.to_string()));
+    crate::timing::note(|| format!("GET {:.0} ms {}{path}", crate::timing::ms(asked), if answer.is_ok() { "" } else { "FAILED " }));
+    answer
+}
+
+/// Starts `get` on its own thread, so several requests can be out at once.
+/// The answer is read with `answer` when it is wanted, and is simply
+/// dropped if it never is.
+fn ask(path: String, token: &str) -> mpsc::Receiver<Result<Value>> {
+    let (send, reply) = mpsc::channel();
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        let _ = send.send(get(&path, Some(&token)));
+    });
+    reply
+}
+
+fn answer(asked: mpsc::Receiver<Result<Value>>) -> Result<Value> {
+    asked.recv().unwrap_or_else(|_| Err("the request was lost".into()))
+}
+
+fn post(path: &str, token: Option<&str>, body: Value) -> Result<Value> {
+    post_within(path, token, body, Duration::from_secs(5))
+}
+
+fn post_within(path: &str, token: Option<&str>, body: Value, limit: Duration) -> Result<Value> {
+    let mut response = agent()
+        .post(format!("{}{path}", server()))
+        .config()
+        .timeout_global(Some(limit))
+        .build()
+        .header("Authorization", authorization(token))
+        .send_json(body)
+        .map_err(|error| error.to_string())?;
+    // Reports answer with an empty body.
+    Ok(response.body_mut().read_json().unwrap_or(Value::Null))
+}
+
+/// The address a phone should use for this server: the machine's Tailscale
+/// name when it has one (works from anywhere on the tailnet), else the
+/// configured address.
+pub fn phone_address() -> String {
+    let tailscale = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+        .ok()
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .and_then(|status| status["Self"]["DNSName"].as_str().map(|name| name.trim_end_matches('.').to_string()))
+        .filter(|name| !name.is_empty());
+    match tailscale {
+        Some(name) => format!("http://{name}:8096"),
+        None => server(),
+    }
+}
+
+// ------------------------------------------------------------- signing in --
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub token: String,
+    pub user_id: String,
+}
+
+fn session_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state/molcajete/jellyfin.json"))
+}
+
+impl Session {
+    pub fn load() -> Option<Session> {
+        serde_json::from_str(&std::fs::read_to_string(session_file()?).ok()?).ok()
+    }
+
+    fn save(&self) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = session_file().ok_or("no home folder")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        // The token is a password: readable by this user only.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        file.write_all(serde_json::to_string(self).map_err(|error| error.to_string())?.as_bytes())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the server still accepts this sign-in.
+    pub fn valid(&self) -> bool {
+        get(&format!("/Users/{}", self.user_id), Some(&self.token)).is_ok()
+    }
+}
+
+/// Asks the server for a Quick Connect code. Returns the code to show and
+/// the secret to wait on.
+pub fn quick_connect_start() -> Result<(String, String)> {
+    let reply = post("/QuickConnect/Initiate", None, Value::Null)?;
+    let code = reply["Code"].as_str().ok_or("no code in reply")?.to_string();
+    let secret = reply["Secret"].as_str().ok_or("no secret in reply")?.to_string();
+    Ok((code, secret))
+}
+
+/// Waits up to five minutes for the code to be approved, then signs in.
+pub fn quick_connect_finish(secret: &str) -> Result<Session> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(2));
+        let state = get(&format!("/QuickConnect/Connect?secret={secret}"), None)?;
+        if state["Authenticated"].as_bool() == Some(true) {
+            let reply = post("/Users/AuthenticateWithQuickConnect", None, json!({ "Secret": secret }))?;
+            let session = Session {
+                token: reply["AccessToken"].as_str().ok_or("no token in reply")?.to_string(),
+                user_id: reply["User"]["Id"].as_str().ok_or("no user in reply")?.to_string(),
+            };
+            session.save()?;
+            return Ok(session);
+        }
+    }
+    Err("The code was not approved in time".into())
+}
