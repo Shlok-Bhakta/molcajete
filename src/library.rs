@@ -1,4 +1,4 @@
-//! What the home screen can show: the installed Steam games and a few apps.
+//! What the home screen can show: the installed Steam games and the apps.
 
 use std::{
     fs,
@@ -30,8 +30,11 @@ pub struct Item {
     pub media: Option<crate::jellyfin::Media>,
     /// The tile that signs in to Jellyfin.
     pub connects_jellyfin: bool,
-    /// The tile that opens the search page.
+    /// The tile at the front of a shelf that opens the search of that
+    /// shelf's kind ("Search Games").
     pub opens_search: bool,
+    /// The tile that opens the All apps page.
+    pub opens_apps: bool,
     /// The tile that opens the Settings page, always the last on Home.
     pub opens_settings: bool,
     /// For Steam games: what Steam's files say about it, for the download
@@ -51,6 +54,9 @@ pub struct Shelf {
     pub name: String,
     pub items: Vec<Item>,
     pub kind: Kind,
+    /// For a Jellyfin library shelf, the library's id: its search looks in
+    /// that library alone.
+    pub library: Option<String>,
 }
 
 /// What a shelf holds. Shelves are kept in this order, so each source of
@@ -72,6 +78,13 @@ pub enum Kind {
 pub fn shelves() -> Vec<Shelf> {
     let games = steam::games();
     let mut apps = apps();
+    // A few installed players, games and web apps follow the ones above;
+    // the All apps tile has every app.
+    let front = installed_apps()
+        .into_iter()
+        .filter(|(app, _)| app.categories.iter().any(|category| FRONT_ROW.contains(&category.as_str())));
+    apps.extend(front.take(ROW_APPS).map(|(_, item)| item));
+    apps.push(all_apps_tile());
     // Behind the Steam tile goes a picture from an installed game, a
     // different one each start.
     let heroes: Vec<PathBuf> = games.iter().filter(|game| game.installed).filter_map(|game| steam::art(&game.id, "library_hero.jpg")).collect();
@@ -81,7 +94,80 @@ pub fn shelves() -> Vec<Shelf> {
     // The game shelves come a moment later from the home screen's watcher
     // (home/games.rs), which may first have tile pictures to make.
     apps.push(settings_tile());
-    vec![Shelf { name: "Home".into(), items: apps, kind: Kind::Home }]
+    vec![Shelf { name: "Home".into(), items: apps, kind: Kind::Home, library: None }]
+}
+
+/// How many of the installed apps get a tile on the Home row.
+const ROW_APPS: usize = 4;
+/// The kinds of installed app that get a tile on the row. Anything else
+/// (a tool for a mouse or a headset, say) is only under All apps.
+const FRONT_ROW: &[&str] = &["AudioVideo", "Video", "Audio", "Game", "Network"];
+
+/// Every app that can be opened from here, A to Z, for the All apps page:
+/// the ones the Home row always has and the installed ones.
+pub fn all_apps() -> Vec<Item> {
+    let mut all: Vec<Item> = apps().into_iter().chain(installed_apps().into_iter().map(|(_, item)| item)).collect();
+    all.sort_by_key(|item| item.title.to_lowercase());
+    all
+}
+
+/// The installed apps (apps.rs), less the ones the row has its own tiles
+/// for, as tiles.
+fn installed_apps() -> Vec<(crate::apps::App, Item)> {
+    let dirs = crate::apps::data_dirs();
+    crate::apps::installed(&dirs)
+        .into_iter()
+        .filter(|app| !CURATED_IDS.contains(&app.id.as_str()))
+        .map(|app| {
+            let (from, to) = colours_for(&app.name);
+            let item = Item {
+                title: app.name.clone(),
+                line: if app.about.is_empty() { "An app on this machine".into() } else { app.about.clone() },
+                tile: None,
+                hero: None,
+                command: app.command.clone(),
+                window: Some(Match::app(&app.app_id)),
+                is_running_game: false,
+                brand: Some(Brand { icon: app.icon.as_deref().and_then(|icon| crate::apps::icon(icon, &dirs)), from, to }),
+                media: None,
+                connects_jellyfin: false,
+                opens_search: false,
+                opens_apps: false,
+                opens_settings: false,
+                game: None,
+            };
+            (app, item)
+        })
+        .collect()
+}
+
+/// The desktop files of the apps with tiles of their own in `apps`, and of
+/// the home screen itself.
+const CURATED_IDS: &[&str] = &["steam", "org.jellyfin.JellyfinDesktop", "google-chrome", "com.google.Chrome", "molcajete"];
+
+/// Two dark colours for an app's banner, the same every time for one name,
+/// so apps without colours of their own still look apart.
+fn colours_for(name: &str) -> (u32, u32) {
+    let hash = name.bytes().fold(2166136261u32, |hash, byte| (hash ^ byte as u32).wrapping_mul(16777619));
+    let hue = (hash % 360) as f32;
+    (hsl(hue, 0.35, 0.09), hsl((hue + 40.) % 360., 0.35, 0.12))
+}
+
+/// An HSL colour (hue in degrees, the rest 0 to 1) as 0xRRGGBB.
+fn hsl(hue: f32, saturation: f32, lightness: f32) -> u32 {
+    let chroma = (1. - (2. * lightness - 1.).abs()) * saturation;
+    let x = chroma * (1. - ((hue / 60.) % 2. - 1.).abs());
+    let (r, g, b) = match hue as u32 / 60 {
+        0 => (chroma, x, 0.),
+        1 => (x, chroma, 0.),
+        2 => (0., chroma, x),
+        3 => (0., x, chroma),
+        4 => (x, 0., chroma),
+        _ => (chroma, 0., x),
+    };
+    let m = lightness - chroma / 2.;
+    let byte = |value: f32| ((value + m).clamp(0., 1.) * 255.).round() as u32;
+    byte(r) << 16 | byte(g) << 8 | byte(b)
 }
 
 /// Adds a tile to the Home shelf, before the Settings tile, which stays last.
@@ -126,7 +212,7 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
     let mut shelves = Vec::new();
     let mut add = |name: &str, kind: Kind, items: Vec<Item>| {
         if !items.is_empty() {
-            shelves.push(Shelf { name: name.into(), items, kind });
+            shelves.push(Shelf { name: name.into(), items, kind, library: None });
         }
     };
     add("Jump back in", Kind::Games, recent.iter().map(|game| game_item(game, line(game))).collect());
@@ -145,7 +231,10 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
             })
             .collect(),
     );
-    add("Games", Kind::GameLibrary, installed.iter().map(|game| game_item(game, line(game))).collect());
+    if !installed.is_empty() {
+        let items = std::iter::once(search_tile("Games")).chain(installed.iter().map(|game| game_item(game, line(game)))).collect();
+        add("Games", Kind::GameLibrary, items);
+    }
     shelves
 }
 
@@ -162,6 +251,7 @@ fn apps() -> Vec<Item> {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        opens_apps: false,
         opens_settings: false,
         game: None,
     };
@@ -292,6 +382,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        opens_apps: false,
         opens_settings: false,
         game: Some(game.clone()),
     }
@@ -331,16 +422,18 @@ pub fn connect_jellyfin() -> Item {
         media: None,
         connects_jellyfin: true,
         opens_search: false,
+        opens_apps: false,
         opens_settings: false,
         game: None,
     }
 }
 
-/// The tile that opens the search page, shown once Jellyfin is signed in.
-pub fn search_tile() -> Item {
+/// The tile at the front of a whole-library shelf that searches it:
+/// "Search Games", "Search Shows".
+pub fn search_tile(shelf: &str) -> Item {
     Item {
-        title: "Search".into(),
-        line: "Find a show, a movie or an episode".into(),
+        title: format!("Search {shelf}"),
+        line: format!("Find something in {shelf}  ·  or press Start anywhere on this shelf"),
         tile: None,
         hero: None,
         command: String::new(),
@@ -350,6 +443,27 @@ pub fn search_tile() -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: true,
+        opens_apps: false,
+        opens_settings: false,
+        game: None,
+    }
+}
+
+/// The tile near the end of the Home row that opens every app.
+pub fn all_apps_tile() -> Item {
+    Item {
+        title: "All apps".into(),
+        line: "Everything installed on this machine".into(),
+        tile: None,
+        hero: None,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: Some(Brand { icon: grid(), from: 0x1b1d2e, to: 0x111a22 }),
+        media: None,
+        connects_jellyfin: false,
+        opens_search: false,
+        opens_apps: true,
         opens_settings: false,
         game: None,
     }
@@ -369,6 +483,7 @@ pub fn settings_tile() -> Item {
         media: None,
         connects_jellyfin: false,
         opens_search: false,
+        opens_apps: false,
         opens_settings: true,
         game: None,
     }
@@ -389,7 +504,23 @@ fn gear() -> Option<PathBuf> {
     Some(path)
 }
 
-/// A magnifying glass for the Search tile, written once to the cache as an
+/// Nine small rounded squares for the All apps tile, drawn like the gear.
+fn grid() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/apps.svg");
+    if !path.exists() {
+        fs::create_dir_all(path.parent()?).ok()?;
+        let squares: String = (0..9)
+            .map(|at| format!(r#"<rect x="{}" y="{}" width="12" height="12" rx="3"/>"#, 8 + at % 3 * 18, 8 + at / 3 * 18))
+            .collect();
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4">{squares}</g></svg>"##
+        );
+        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+    }
+    Some(path)
+}
+
+/// A magnifying glass for the search tiles and the search field, written once to the cache as an
 /// SVG so it is drawn like the app icons. Thin lavender lines only.
 pub fn magnifier() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/search.svg");
@@ -401,30 +532,35 @@ pub fn magnifier() -> Option<PathBuf> {
     Some(path)
 }
 
-/// A shelf of things from Jellyfin.
+/// A shelf of things from Jellyfin. A whole library's shelf starts with
+/// its search tile.
 pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, kind: Kind) -> Shelf {
+    let search = (kind == Kind::Library && shelf.library.is_some()).then(|| search_tile(&shelf.name));
     Shelf {
         kind,
+        items: search.into_iter().chain(shelf.items.into_iter().map(media_item)).collect(),
         name: shelf.name,
-        items: shelf
-            .items
-            .into_iter()
-            .map(|media| Item {
-                title: media.title.clone(),
-                line: media.line.clone(),
-                tile: media.tile.clone(),
-                hero: media.hero.clone(),
-                command: String::new(),
-                window: None,
-                is_running_game: false,
-                brand: None,
-                media: Some(media),
-                connects_jellyfin: false,
-                opens_search: false,
+        library: shelf.library,
+    }
+}
+
+/// A tile for something from Jellyfin.
+pub fn media_item(media: crate::jellyfin::Media) -> Item {
+    Item {
+        title: media.title.clone(),
+        line: media.line.clone(),
+        tile: media.tile.clone(),
+        hero: media.hero.clone(),
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: None,
+        media: Some(media),
+        connects_jellyfin: false,
+        opens_search: false,
+        opens_apps: false,
         opens_settings: false,
-                game: None,
-            })
-            .collect(),
+        game: None,
     }
 }
 
@@ -542,22 +678,10 @@ fn tile_picture_in(dir: &Path, path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Finds an installed app's icon in the usual icon folders, biggest first.
-/// Nothing is bundled: the icon comes with the app.
+/// Finds an installed app's icon in its icon theme (apps.rs). Nothing is
+/// bundled: the icon comes with the app.
 fn icon_path(name: &str) -> Option<PathBuf> {
-    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/run/current-system/sw/share:/usr/share".into());
-    let sizes = ["scalable", "512x512", "256x256", "128x128"];
-    for dir in dirs.split(':').filter(|dir| !dir.is_empty()) {
-        for size in sizes {
-            for ext in ["svg", "png"] {
-                let path = PathBuf::from(dir).join(format!("icons/hicolor/{size}/apps/{name}.{ext}"));
-                if path.exists() {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
+    crate::apps::icon(name, &crate::apps::data_dirs())
 }
 
 #[cfg(test)]

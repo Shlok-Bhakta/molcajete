@@ -12,12 +12,22 @@ launches things. Everything under "Planned" is not written yet.
 
 ## What it does today
 
-- Shows a few apps, with Steam Big Picture first, and the installed Steam
-  games, read from Steam's own files: **Jump back in** has the games played
-  last, newest first ("Played 2 days ago · 115 h"); **Downloads** appears
-  while Steam is downloading, updating or has an update waiting, with a bar
-  on each tile ("Updating · 340 MB of 1.2 GB"), and a notice says when one
-  is ready; **Games** has them all, A to Z, after the Jellyfin libraries.
+- Starts the Home row like an app launcher: Steam Big Picture first, then
+  Jellyfin and the browser, then up to four other installed players, games
+  and web apps, **All apps** and **Settings** last. The installed apps are
+  read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
+  with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
+  `Hidden`, other desktops' `OnlyShowIn`), terminals and terminal programs,
+  settings panels, system tools and monitors, Steam's own game shortcuts and
+  mpv (which only plays a file it is given) are left out; other apps are
+  only under All apps. **All apps** (or Start on the Home row) opens a grid
+  of every app, A to Z; typing narrows it down.
+- Shows the installed Steam games, read from Steam's own files: **Jump
+  back in** has the games played last, newest first ("Played 2 days ago ·
+  115 h"); **Downloads** appears while Steam is downloading, updating or
+  has an update waiting, with a bar on each tile ("Updating · 340 MB of
+  1.2 GB"), and a notice says when one is ready; **Games** has them all, A
+  to Z, after the Jellyfin libraries, behind its **Search Games** tile.
   Tools such as Proton and the Steam Linux Runtime are left out.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - The focused item's art fills the screen and fades into true black.
@@ -138,11 +148,21 @@ any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
 it. The home screen then shows Continue watching, Next up and Recently added
 from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
 followed by one shelf per library (Shows, Movies...) with every series and
-movie in it, sorted by name. The **Search** tile, or the Start (menu) button, opens a search page with the
-on-screen keyboard up: type a name and the matching series, movies and
-episodes appear as you type, shows and movies first, then episodes. B puts the
-keyboard away, then goes from the results back to the text field, then leaves
-the page; the last search is still there when the page is opened again.
+movie in it, sorted by name.
+
+Search belongs to each part of the home screen rather than the whole of it.
+The first tile of each library's shelf (**Search Shows**, **Search
+Movies**) and of the Games shelf (**Search Games**), or the Start (menu)
+button anywhere on a shelf, opens that shelf's search with the on-screen
+keyboard up, titled with what it searches. Search Games matches the
+installed games as you type; a library's search asks Jellyfin about that
+library alone, and Start on Continue watching, Next up or Recently added
+searches all of Jellyfin. Shows and movies come first, then episodes. B
+puts the keyboard away, then goes from the results back to the text field,
+then leaves the page. Each search keeps its own last text, which is still
+there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
+`apps`, `jellyfin`, or a library's name such as `Shows`) opens one at
+start, for screenshots.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
@@ -193,7 +213,7 @@ cargo run -- --windowed
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
-| Start (menu button) | Search your Jellyfin shows, movies and episodes |
+| Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
 | Left stick, in the browser | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
 | A, in the browser | Click (held, it drags) |

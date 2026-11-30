@@ -33,7 +33,7 @@ use gpui::{
 };
 
 use crate::{
-    Back, Details, Down, Left, Right, Secondary, Select, Up,
+    Back, Details, Down, Find, Left, Right, Secondary, Select, Up,
     cursor::{self, CursorView},
     detail::{self, Detail},
     grab::{self, Key},
@@ -185,6 +185,8 @@ pub struct Home {
     /// closed while it fades away.
     search: Option<search::Search>,
     search_leaving: Option<search::Search>,
+    /// A library search to open once the libraries are read, for screenshots.
+    preview_library: Option<String>,
     /// How dim the screen is for being idle; waking brightens it quickly.
     dim: Tween,
     /// A show's or movie's details page, drawn over the shelves. The shelves
@@ -483,6 +485,7 @@ impl Home {
             shelves_asked: 0,
             search: None,
             search_leaving: None,
+            preview_library: None,
             dim: Tween::new(0., MOVE_TIME),
             detail: None,
             names_scroll: Tween::new(0., MOVE_TIME),
@@ -527,13 +530,15 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.preview_player(&scene, cx));
             });
         }
-        // For screenshots: open the search page at start, so a test never
+        // For screenshots: open a search page at start, so a test never
         // has to press Enter on the home shelf (a dropped key there could
-        // start an app).
-        if std::env::var_os("MOLCAJETE_PREVIEW_SEARCH").is_some() {
+        // start an app). The value names the scope: "apps", "games",
+        // "jellyfin" or a Jellyfin library's name, which opens once the
+        // libraries are read; anything else is all of Jellyfin.
+        if let Ok(scope) = std::env::var("MOLCAJETE_PREVIEW_SEARCH") {
             let handle = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |home, cx| home.open_search(cx));
+                let _ = handle.update(cx, |home, cx| home.preview_search(&scope, cx));
             });
         }
         // For screenshots: controller presses for the keyboard opened above,
@@ -770,9 +775,6 @@ impl Home {
                 self.connect_link = None;
                 let fresh = self.connect_code.take().is_some();
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
-                if !self.shelves[0].items.iter().any(|item| item.opens_search) {
-                    library::add_to_home(&mut self.shelves[0].items, library::search_tile());
-                }
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
                 if fresh {
                     self.notify("Jellyfin connected", "Your shows and movies are on the way", GREEN);
@@ -787,7 +789,10 @@ impl Home {
                     self.set_media_shelves(media, false);
                 }
             }
-            Event::Library(media) => self.set_media_shelves(media, true),
+            Event::Library(media) => {
+                self.set_media_shelves(media, true);
+                self.on_libraries(cx);
+            }
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
             // Reloading watch data is right whichever playback stopped.
@@ -1598,6 +1603,25 @@ impl Home {
             .min(shelf.items.len().saturating_sub(1));
     }
 
+    /// Starts a game or an app, or brings it back to the front when it is
+    /// already running.
+    fn open_item(&mut self, item: &Item) {
+        match &item.window {
+            Some(find) if self.running(item) => {
+                self.hand_over();
+                self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
+                launch(&find.focus(&self.screen.windows))
+            }
+            _ if !item.command.is_empty() => {
+                self.hand_over();
+                self.game_from_home =
+                    item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
+                launch(&item.command)
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the item's app or game has a window open.
     fn running(&self, item: &Item) -> bool {
         item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
@@ -1698,21 +1722,15 @@ impl Home {
                         self.open_detail(session.clone(), media.clone())
                     }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
-                    _ if item.opens_search => self.open_search(cx),
+                    _ if item.opens_search => {
+                        if let Some(scope) = self.scope_of(self.shelf) {
+                            self.open_search(scope, true, cx);
+                        }
+                    }
+                    _ if item.opens_apps => self.open_search(search::Scope::Apps, false, cx),
                     _ if item.opens_settings => self.open_settings(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
-                    (_, Some(find), _) if self.running(&item) => {
-                        self.hand_over();
-                        self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
-                        launch(&find.focus(&self.screen.windows))
-                    }
-                    _ if !item.command.is_empty() => {
-                        self.hand_over();
-                        self.game_from_home =
-                            item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
-                        launch(&item.command)
-                    }
-                    _ => {}
+                    _ => self.open_item(&item),
                 }
             }
             Nav::Secondary => {
@@ -1738,13 +1756,20 @@ impl Home {
                     self.open_detail(session, media);
                 }
             }
-            // The menu button: search, once Jellyfin is connected.
-            Nav::Search => {
-                if self.jellyfin.is_some() {
+            // The menu button: the search of the shelf focus is on (Search
+            // Games on the game shelves, Search Shows on Shows...). On the
+            // Home row it is the All apps page.
+            Nav::Search => match self.scope_of(self.shelf) {
+                Some(search::Scope::Apps) => {
                     sound::play(Sound::Select);
-                    self.open_search(cx);
+                    self.open_search(search::Scope::Apps, false, cx);
                 }
-            }
+                Some(scope) => {
+                    sound::play(Sound::Select);
+                    self.open_search(scope, true, cx);
+                }
+                None => {}
+            },
             Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
         }
         let after = (self.shelf, self.item[self.shelf]);
@@ -2090,6 +2115,15 @@ impl Home {
             .on_action(cx.listener(|this, _: &Down, _, cx| this.key_nav(Nav::Down, cx)))
             .on_action(cx.listener(|this, _: &Select, _, cx| this.key_nav(Nav::Select, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.key_nav(Nav::Back, cx)))
+            .on_action(cx.listener(|this, _: &Find, _, cx| {
+                // "/" is bound to Find, the keyboard's Start; on the search
+                // page it is a character.
+                if this.search_in_front() || this.settings_typing() {
+                    cx.propagate();
+                } else {
+                    this.key_nav(Nav::Search, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Details, _, cx| {
                 // Y is bound to Details; on the search page it is a letter.
                 if this.search_in_front() || this.settings_typing() {

@@ -246,6 +246,8 @@ pub struct Trickplay {
 pub struct MediaShelf {
     pub name: String,
     pub items: Vec<Media>,
+    /// The library it shows in full, for a search of that library alone.
+    pub library: Option<String>,
 }
 
 /// Reads the home screen's media shelves. Downloads their pictures into
@@ -269,6 +271,7 @@ pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
         .map(|(name, items)| MediaShelf {
             name: name.into(),
             items: items.iter().filter_map(|item| media(item, token, true)).collect(),
+            library: None,
         })
         .filter(|shelf| !shelf.items.is_empty())
         .collect())
@@ -437,7 +440,7 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
         )?;
         let items: Vec<Media> = list(&items["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
         if !items.is_empty() {
-            shelves.push(MediaShelf { name: name.to_string(), items });
+            shelves.push(MediaShelf { name: name.to_string(), items, library: Some(id.to_string()) });
         }
     }
     Ok(shelves)
@@ -473,11 +476,11 @@ pub fn searchable(term: &str) -> bool {
     term.chars().any(char::is_alphanumeric)
 }
 
-/// Series, movies and episodes whose name matches `term`. Series and movies
-/// come first, then episodes, each with its own picture and its place in the
-/// show ("S1:E3  ·  Name"). Pictures not in the cache are left for
-/// `fetch_tile`.
-pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
+/// Series, movies and episodes whose name matches `term`, in one library
+/// (by its id) or in all of them. Series and movies come first, then
+/// episodes, each with its own picture and its place in the show
+/// ("S1:E3  ·  Name"). Pictures not in the cache are left for `fetch_tile`.
+pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Vec<Media>> {
     if !searchable(term) {
         return Ok(Vec::new());
     }
@@ -485,9 +488,10 @@ pub fn search(session: &Session, term: &str) -> Result<Vec<Media>> {
     let token = Some(session.token.as_str());
     let reply = get(
         &format!(
-            "/Items?userId={user}&searchTerm={}&recursive=true&includeItemTypes=Series,Movie,Episode\
+            "/Items?userId={user}&searchTerm={}{}&recursive=true&includeItemTypes=Series,Movie,Episode\
              &limit=40&{LISTED_FIELDS}",
-            encode(term)
+            encode(term),
+            library.map(|id| format!("&parentId={}", encode(id))).unwrap_or_default(),
         ),
         token,
     )?;

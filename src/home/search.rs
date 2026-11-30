@@ -1,14 +1,19 @@
-//! The search page: a text field at the top and the matching series, movies
-//! and episodes underneath as a grid of 16:9 tiles, shows and movies first,
+//! The search page: a text field at the top and the matches underneath as a
+//! grid of 16:9 tiles. Each part of the home screen has a search of its own
+//! (`Scope`): the Games shelves search the installed games, a Jellyfin
+//! library's shelf searches that library, Jellyfin's short lists search all
+//! of Jellyfin, and the Home row's is the All apps page, every app with the
+//! text narrowing it down. Jellyfin's matches come shows and movies first,
 //! then episodes on rows of their own.
 //!
 //! Text arrives from the on-screen keyboard, which edits the field directly
 //! (`search_keyboard`), or as ordinary key presses from a real keyboard
-//! (`search_key`). Jellyfin is asked once the text has been still for a
-//! moment, off the interface thread.
+//! (`search_key`). Games and apps are matched on the spot; Jellyfin is asked
+//! once the text has been still for a moment, off the interface thread.
 
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     ops::Range,
     sync::{
         Arc, Mutex,
@@ -17,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse, clock};
 use crate::{
@@ -27,6 +32,7 @@ use crate::{
     motion::{self, Highlight, Presence, Tween, ease, mix},
     jellyfin::{self, Media},
     keyboard::{self, Action},
+    library::{self, Item, Kind},
     sound::{self, Sound},
 };
 
@@ -47,9 +53,63 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Longer than any title; keeps the field from overflowing.
 const MAX_QUERY: usize = 48;
 
+/// What a search page looks through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every app, all shown until something is typed: the All apps page.
+    Apps,
+    /// The installed Steam games.
+    Games,
+    /// Everything in Jellyfin, from its short lists (Continue watching...).
+    Jellyfin,
+    /// One Jellyfin library, by its id.
+    Library { id: String, name: String },
+}
+
+impl Scope {
+    /// The page's title.
+    fn title(&self) -> String {
+        match self {
+            Scope::Apps => "All apps".into(),
+            Scope::Games => "Search Games".into(),
+            Scope::Jellyfin => "Search Jellyfin".into(),
+            Scope::Library { name, .. } => format!("Search {name}"),
+        }
+    }
+
+    /// What the empty field says.
+    fn placeholder(&self) -> String {
+        match self {
+            Scope::Apps => "Type to narrow them down".into(),
+            Scope::Games => "A game's name".into(),
+            Scope::Jellyfin => "Shows, movies and episodes".into(),
+            Scope::Library { name, .. } => format!("Anything in {name}"),
+        }
+    }
+
+    /// Matched here, from what the home screen already has, rather than by
+    /// asking Jellyfin.
+    fn local(&self) -> bool {
+        matches!(self, Scope::Apps | Scope::Games)
+    }
+
+    /// The key its last search is kept under.
+    fn key(&self) -> String {
+        match self {
+            Scope::Apps => "apps".into(),
+            Scope::Games => "games".into(),
+            Scope::Jellyfin => "jellyfin".into(),
+            Scope::Library { id, .. } => format!("library:{id}"),
+        }
+    }
+}
+
 pub struct Search {
+    scope: Scope,
+    /// For a scope matched here, everything that can be found.
+    pool: Vec<Item>,
     query: String,
-    results: Vec<Media>,
+    results: Vec<Item>,
     looking: Looking,
     /// `None` while the text field has focus, else the focused result.
     focus: Option<usize>,
@@ -73,10 +133,14 @@ pub struct Search {
     shown: Presence,
 }
 
-/// The last search, kept when the page is closed so it comes back as it was
-/// when the page is opened again. The results are `None` when no answer had
-/// come yet, and Jellyfin is asked again.
-static LAST: Mutex<Option<(String, Option<Vec<Media>>)>> = Mutex::new(None);
+/// The last search of each scope, kept when the page is closed so it comes
+/// back as it was when that search is opened again. The results are `None`
+/// when no answer had come yet, and Jellyfin is asked again. Games and apps
+/// are matched again instead, against what is installed now.
+static LAST: Mutex<BTreeMap<String, (String, Option<Vec<Item>>)>> = Mutex::new(BTreeMap::new());
+
+/// How many search pages have been opened, for their question numbers.
+static PAGES: AtomicU64 = AtomicU64::new(0);
 
 /// One row of the grid: the results in it, and the heading over it when it
 /// starts a group.
@@ -101,8 +165,10 @@ enum Looking {
 }
 
 impl Search {
-    fn new() -> Self {
+    fn new(scope: Scope, pool: Vec<Item>) -> Self {
         Search {
+            scope,
+            pool,
             query: String::new(),
             results: Vec::new(),
             looking: Looking::Idle,
@@ -113,7 +179,9 @@ impl Search {
             changed: Instant::now(),
             drawn: Cell::new(0),
             grew: Cell::new((0, Instant::now())),
-            asked: Arc::new(AtomicU64::new(0)),
+            // Numbered apart from every earlier page's questions, so a late
+            // answer to one can never pass for an answer on another.
+            asked: Arc::new(AtomicU64::new(PAGES.fetch_add(1, Ordering::Relaxed) << 32)),
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
         }
     }
@@ -141,10 +209,21 @@ impl Search {
     /// The rows of the grid: shows and movies first, then the episodes
     /// starting on a row of their own. Each group is named when both are there.
     fn lines(&self) -> Vec<Line> {
-        let split = self.results.iter().position(|media| media.kind == "Episode").unwrap_or(self.results.len());
+        fn kind(item: &Item) -> &str {
+            item.media.as_ref().map_or("", |media| media.kind.as_str())
+        }
+        let split = self.results.iter().position(|item| kind(item) == "Episode").unwrap_or(self.results.len());
         let both = split > 0 && split < self.results.len();
+        let first = &self.results[..split];
+        let shows = first.iter().any(|item| kind(item) == "Series");
+        let movies = first.iter().any(|item| kind(item) == "Movie");
+        let name = match (shows, movies) {
+            (true, false) => "Shows",
+            (false, true) => "Movies",
+            _ => "Shows and movies",
+        };
         let mut lines = Vec::new();
-        for (group, name) in [(0..split, "Shows and movies"), (split..self.results.len(), "Episodes")] {
+        for (group, name) in [(0..split, name), (split..self.results.len(), "Episodes")] {
             for start in group.clone().step_by(COLUMNS) {
                 lines.push(Line {
                     items: start..(start + COLUMNS).min(group.end),
@@ -184,13 +263,63 @@ impl Search {
     }
 
     pub(super) fn apply_pictures(&mut self, pictures: &[browse::Picture]) {
-        for media in &mut self.results {
+        for item in &mut self.results {
+            let Some(media) = item.media.as_mut() else { continue };
             for picture in pictures.iter().filter(|picture| picture.id == media.id) {
                 if picture.tile.is_some() {
                     media.tile = picture.tile.clone();
+                    item.tile = picture.tile.clone();
                 }
             }
         }
+    }
+
+    /// Matches the text against the pool, for a scope matched here. Apps
+    /// are all shown while nothing is typed.
+    fn match_here(&mut self) {
+        let query = self.query.trim();
+        if query.is_empty() && self.scope == Scope::Apps {
+            self.results = self.pool.clone();
+            self.looking = Looking::Found;
+        } else if !jellyfin::searchable(query) {
+            self.results.clear();
+            self.looking = Looking::Idle;
+        } else {
+            let mut found: Vec<(u8, &Item)> =
+                self.pool.iter().filter_map(|item| Some((rank(&item.title, query)?, item))).collect();
+            found.sort_by_key(|(rank, item)| (*rank, item.title.to_lowercase()));
+            self.results = found.into_iter().map(|(_, item)| item.clone()).collect();
+            self.looking = Looking::Found;
+        }
+    }
+}
+
+/// How well a name matches typed text, best first, or `None` when it does
+/// not: 0 when the name starts with it, 1 when every typed word starts a
+/// word of the name, 2 when every typed word is somewhere in it. Case and
+/// punctuation do not count ("baldurs" finds "Baldur's Gate 3").
+fn rank(name: &str, typed: &str) -> Option<u8> {
+    let plain = |text: &str| -> String {
+        let kept: String = text
+            .chars()
+            .filter_map(|c| if c.is_alphanumeric() { Some(c.to_lowercase().next().unwrap_or(c)) } else if c.is_whitespace() || c == '-' || c == ':' { Some(' ') } else { None })
+            .collect();
+        kept.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (name, typed) = (plain(name), plain(typed));
+    if typed.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = name.split(' ').collect();
+    let asked: Vec<&str> = typed.split(' ').collect();
+    if name.starts_with(&typed) {
+        Some(0)
+    } else if asked.iter().all(|part| words.iter().any(|word| word.starts_with(part))) {
+        Some(1)
+    } else if asked.iter().all(|part| name.contains(part)) {
+        Some(2)
+    } else {
+        None
     }
 }
 
@@ -209,27 +338,95 @@ fn height(lines: &[Line]) -> f32 {
 }
 
 impl Home {
-    /// Opens the search page with the keyboard up, ready to type, showing
-    /// the last search of this session if there was one.
-    pub(super) fn open_search(&mut self, cx: &mut Context<Self>) {
-        let mut search = Search::new();
-        let last = LAST.lock().ok().and_then(|mut last| last.take());
+    /// The search for shelf `shelf`: see `Scope`. `None` for Jellyfin's
+    /// shelves before it is signed in.
+    pub(super) fn scope_of(&self, shelf: usize) -> Option<Scope> {
+        let shelf = self.shelves.get(shelf)?;
+        match shelf.kind {
+            Kind::Home => Some(Scope::Apps),
+            Kind::Games | Kind::GameLibrary => Some(Scope::Games),
+            Kind::Lists => self.jellyfin.is_some().then_some(Scope::Jellyfin),
+            Kind::Library => match (&shelf.library, &self.jellyfin) {
+                (Some(id), Some(_)) => Some(Scope::Library { id: id.clone(), name: shelf.name.clone() }),
+                (None, Some(_)) => Some(Scope::Jellyfin),
+                _ => None,
+            },
+        }
+    }
+
+    /// Opens the search named by `MOLCAJETE_PREVIEW_SEARCH`, for screenshots.
+    /// A library's search waits for the libraries (see `on_libraries`).
+    pub(super) fn preview_search(&mut self, name: &str, cx: &mut Context<Self>) {
+        let scope = match name.to_lowercase().as_str() {
+            "apps" => Scope::Apps,
+            "games" => Scope::Games,
+            "" | "1" | "jellyfin" => Scope::Jellyfin,
+            _ => {
+                self.preview_library = Some(name.to_string());
+                return self.on_libraries(cx);
+            }
+        };
+        let typing = scope != Scope::Apps;
+        self.open_search(scope, typing, cx);
+    }
+
+    /// The Jellyfin libraries arrived: opens the library search a preview
+    /// is waiting for.
+    pub(super) fn on_libraries(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.preview_library.clone() else { return };
+        let Some(index) = self.shelves.iter().position(|shelf| shelf.kind == Kind::Library && shelf.name.eq_ignore_ascii_case(&name)) else {
+            return;
+        };
+        if let Some(scope) = self.scope_of(index) {
+            self.preview_library = None;
+            self.open_search(scope, true, cx);
+        }
+    }
+
+    /// What a scope matched here can find: every app, or the installed games.
+    fn pool(&self, scope: &Scope) -> Vec<Item> {
+        match scope {
+            Scope::Apps => library::all_apps(),
+            Scope::Games => self
+                .shelves
+                .iter()
+                .filter(|shelf| shelf.kind == Kind::GameLibrary)
+                .flat_map(|shelf| &shelf.items)
+                .filter(|item| item.game.is_some())
+                .cloned()
+                .collect(),
+            Scope::Jellyfin | Scope::Library { .. } => Vec::new(),
+        }
+    }
+
+    /// Opens the search page of `scope` with the last search of that scope
+    /// in this session, if there was one. With `typing`, the keyboard comes
+    /// up ready to type; without, focus starts on the first result (the
+    /// All apps page, opened to pick an app).
+    pub(super) fn open_search(&mut self, scope: Scope, typing: bool, cx: &mut Context<Self>) {
+        let pool = self.pool(&scope);
+        let mut search = Search::new(scope.clone(), pool);
+        let last = LAST.lock().ok().and_then(|mut last| last.remove(&scope.key()));
         let mut ask = false;
         if let Some((query, results)) = last {
+            search.query = query;
             match results {
+                _ if scope.local() => {}
                 Some(results) => {
                     search.results = results;
-                    if jellyfin::searchable(&query) {
+                    if jellyfin::searchable(&search.query) {
                         search.looking = Looking::Found;
                     }
                 }
                 None => ask = true,
             }
-            search.query = query;
+        }
+        if scope.local() {
+            search.match_here();
         }
         // Opened again while still fading away: it comes back from there,
         // scrolling back to the top if it was scrolled.
-        if let Some(leaving) = self.search_leaving.take() {
+        if let Some(leaving) = self.search_leaving.take().filter(|leaving| leaving.scope == scope) {
             let now = Instant::now();
             search.shown = leaving.shown;
             search.shown.show_at(now);
@@ -240,13 +437,18 @@ impl Home {
             search.scroll = leaving.scroll;
             search.scroll.set_at(0., now);
         }
+        if !typing && !search.results.is_empty() {
+            search.focus = Some(0);
+        }
         self.search = Some(search);
         if ask {
             self.ask();
         } else {
             self.fetch_missing_tiles();
         }
-        self.open_keyboard(cx);
+        if typing {
+            self.open_keyboard(cx);
+        }
     }
 
     fn close_search(&mut self, cx: &mut Context<Self>) {
@@ -256,7 +458,7 @@ impl Home {
             sound::play(Sound::Back);
             let results = matches!(search.looking, Looking::Found | Looking::Idle).then(|| search.results.clone());
             if let Ok(mut last) = LAST.lock() {
-                *last = Some((search.query.clone(), results));
+                last.insert(search.scope.key(), (search.query.clone(), results));
             }
             // It fades away over the home screen.
             search.shown.hide_at(Instant::now());
@@ -304,9 +506,16 @@ impl Home {
                 }
             }
             (Some(index), Nav::Select) => {
-                if let Some(media) = search.results.get(index).cloned() {
-                    sound::play(Sound::Select);
-                    self.open_details(media, cx);
+                let Some(item) = search.results.get(index).cloned() else { return };
+                sound::play(Sound::Select);
+                match item.media.clone() {
+                    Some(media) => self.open_details(media, cx),
+                    // A game or an app starts, and the page goes: coming
+                    // back finds the home screen, with the search kept.
+                    None => {
+                        self.close_search(cx);
+                        self.open_item(&item);
+                    }
                 }
             }
             _ => {}
@@ -372,10 +581,19 @@ impl Home {
         self.ask();
     }
 
-    /// Asks Jellyfin about the text once it has been still for `DEBOUNCE`.
+    /// Asks Jellyfin about the text once it has been still for `DEBOUNCE`,
+    /// or matches games and apps at once.
     fn ask(&mut self) {
         let Some(search) = self.search.as_mut() else { return };
         let asked = search.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        if search.scope.local() {
+            search.match_here();
+            search.focus = None;
+            search.changed = Instant::now();
+            search.top_row = 0;
+            search.scroll.jump(0.);
+            return;
+        }
         let query = search.query.trim().to_string();
         // Punctuation alone would match everything.
         if !jellyfin::searchable(&query) {
@@ -402,13 +620,17 @@ impl Home {
         };
         let events = self.events.clone();
         let latest = search.asked.clone();
+        let library = match &search.scope {
+            Scope::Library { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         std::thread::spawn(move || {
             std::thread::sleep(DEBOUNCE);
             let current = || latest.load(Ordering::Relaxed) == asked;
             if !current() {
                 return;
             }
-            let result = jellyfin::search(&session, &query);
+            let result = jellyfin::search(&session, &query, library.as_deref());
             if !current() {
                 return;
             }
@@ -425,8 +647,12 @@ impl Home {
     /// Fetches the pictures that results kept from an earlier visit are missing.
     fn fetch_missing_tiles(&self) {
         let (Some(search), Some(session)) = (self.search.as_ref(), self.jellyfin.clone()) else { return };
-        let missing: Vec<Media> =
-            search.results.iter().filter(|media| media.tile.is_none() && media.art.tile.is_some()).cloned().collect();
+        let missing: Vec<Media> = search
+            .results
+            .iter()
+            .filter_map(|item| item.media.clone())
+            .filter(|media| media.tile.is_none() && media.art.tile.is_some())
+            .collect();
         if missing.is_empty() {
             return;
         }
@@ -445,7 +671,7 @@ impl Home {
         }
         match result {
             Ok(found) => {
-                search.results = found;
+                search.results = found.into_iter().map(library::media_item).collect();
                 search.looking = Looking::Found;
             }
             Err(error) => {
@@ -492,6 +718,8 @@ impl Home {
             Looking::Waiting => "Looking…".into(),
             // The page itself says "No matches".
             Looking::Found if search.results.is_empty() => String::new(),
+            Looking::Found if search.scope == Scope::Apps && search.results.len() == 1 => "1 app".into(),
+            Looking::Found if search.scope == Scope::Apps => format!("{} apps", search.results.len()),
             Looking::Found if search.results.len() == 1 => "1 found".into(),
             Looking::Found => format!("{} found", search.results.len()),
             Looking::Failed(_) => "Search failed".into(),
@@ -525,15 +753,17 @@ impl Home {
                     // place is kept while it is off, so nothing shifts.
                     .child(div().flex_none().mx(u(3.)).w(u(3.)).h(u(56.)).when(caret_on, |caret| caret.bg(rgb(LAVENDER))))
                     .children(search.query.is_empty().then(|| {
-                        div().text_color(rgb(OVERLAY)).truncate().child("Shows, movies and episodes")
+                        div().text_color(rgb(OVERLAY)).truncate().child(search.scope.placeholder())
                     })),
             )
             .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status));
 
+        // What it searches, before the field.
         let header = div()
             .flex()
             .items_center()
             .gap(u(40.))
+            .child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title()))
             .child(field)
             .child(div().flex_none().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()));
 
@@ -541,16 +771,26 @@ impl Home {
         let gap = 28.;
         let w = (1728. - gap * (COLUMNS as f32 - 1.)) / COLUMNS as f32;
         let h = (w - 20.) * 9. / 16. + 20.;
-        let tile = |index: usize, media: &Media| {
+        let tile = |index: usize, item: &Item| {
             let focus = focus_of(Some(index));
-            let face = match &media.tile {
-                Some(tile) => div()
+            let face = match (&item.tile, &item.brand) {
+                (Some(tile), _) => div()
                     .size_full()
                     .overflow_hidden()
                     .rounded(u(14.))
                     .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill)),
+                // An app: its icon on its banner colours, as on the Home row.
+                (None, Some(brand)) => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(u(14.))
+                    .bg(linear_gradient(120., linear_color_stop(rgb(brand.from), 0.), linear_color_stop(rgb(brand.to), 1.)))
+                    .children(brand.icon.clone().map(|icon| img(icon).size(u(92.)).object_fit(ObjectFit::Contain)))
+                    .when(brand.icon.is_none(), |face| face.text_size(u(30.)).text_color(rgb(SUBTEXT)).child(item.title.clone())),
                 // No picture yet: the name on black, inside a dim outline.
-                None => div()
+                (None, None) => div()
                     .size_full()
                     .flex()
                     .items_center()
@@ -562,7 +802,7 @@ impl Home {
                     .overflow_hidden()
                     .text_size(u(30.))
                     .text_color(rgb(SUBTEXT))
-                    .child(media.title.clone()),
+                    .child(item.title.clone()),
             };
             div()
                 .flex_none()
@@ -592,19 +832,25 @@ impl Home {
                                 .text_size(u(26.))
                                 .text_color(mix(SUBTEXT, TEXT, focus))
                                 .truncate()
-                                .child(media.title.clone()),
+                                .child(item.title.clone()),
                         )
-                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().child(media.line.clone())),
+                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().child(item.line.clone())),
                 )
         };
 
         let body = if search.results.is_empty() {
             search.drawn.set(0);
+            let what = match &search.scope {
+                Scope::Apps => "An app.".to_string(),
+                Scope::Games => "A game on this machine.".to_string(),
+                Scope::Jellyfin => "A show, a movie or an episode.".to_string(),
+                Scope::Library { name, .. } => format!("A show, a movie or an episode in {name}."),
+            };
             let (title, hint): (&str, Vec<Part>) = match &search.looking {
                 Looking::Idle => (
                     "Type a name",
                     vec![
-                        "A show, a movie or an episode.".into(),
+                        what.into(),
                         Button::Start.into(),
                         "or Enter goes to the results,".into(),
                         Button::B.into(),
@@ -612,6 +858,9 @@ impl Home {
                     ],
                 ),
                 Looking::Waiting => ("Looking…", Vec::new()),
+                Looking::Found if search.scope == Scope::Apps && search.query.trim().is_empty() => {
+                    ("No apps", vec!["Nothing that opens in a window is installed.".into()])
+                }
                 Looking::Found => (
                     "No matches",
                     vec![format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()).into()],
@@ -699,5 +948,24 @@ impl Home {
                 .into_any_element(),
             arrived,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank;
+
+    #[test]
+    fn names_match_typed_text_best_first() {
+        assert_eq!(rank("Hollow Knight", "hollow"), Some(0));
+        assert_eq!(rank("Hollow Knight", "HOLLOW KN"), Some(0));
+        assert_eq!(rank("Hollow Knight", "knight"), Some(1));
+        assert_eq!(rank("Baldur's Gate 3", "baldurs"), Some(0));
+        assert_eq!(rank("Overcooked! All You Can Eat", "overcooked all"), Some(0));
+        assert_eq!(rank("Mini Motorways", "motor mini"), Some(1));
+        assert_eq!(rank("Terraria", "rar"), Some(2));
+        assert_eq!(rank("Terraria", "celeste"), None);
+        assert_eq!(rank("Celeste", "  "), None);
+        assert_eq!(rank("Half-Life: Alyx", "life alyx"), Some(1));
     }
 }
