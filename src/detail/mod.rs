@@ -84,6 +84,8 @@ pub enum Update {
     Episodes(u64, String, Vec<Episode>),
     Still(u64, String, Option<String>, PathBuf),
     Failed(u64, String),
+    /// A season's episodes could not be read.
+    SeasonFailed(u64, String, String),
 }
 
 /// What the home screen should do after a press on the page.
@@ -145,6 +147,8 @@ pub struct Detail {
     info_key: Option<String>,
     info_at: Instant,
     failed: Option<String>,
+    /// Seasons whose episodes could not be read (until read again).
+    season_failed: RefCell<HashSet<String>>,
     /// The chosen season, as an index into `details.seasons`.
     season: usize,
     /// Episodes by season id, kept as they arrive so going back to a season
@@ -190,6 +194,7 @@ impl Detail {
             info_key: None,
             info_at: now,
             failed: None,
+            season_failed: RefCell::default(),
             season: 0,
             episodes: HashMap::new(),
             loaded: RefCell::default(),
@@ -299,6 +304,7 @@ impl Detail {
     fn load_season(&self, season: String, delay: Duration) {
         let Some(series) = self.series_id() else { return };
         self.loaded.borrow_mut().insert(season.clone());
+        self.season_failed.borrow_mut().remove(&season);
         fetch_season(self.page, self.session.clone(), series, season, delay, self.send.clone());
     }
 
@@ -343,6 +349,13 @@ impl Detail {
         }
     }
 
+    /// What the episode row says while it has no tiles.
+    fn empty_row_note(&self) -> &'static str {
+        let season = self.season_id();
+        let season = season.as_deref();
+        row_note(self.details.is_some(), self.failed.is_some(), season.is_some_and(|id| self.season_failed.borrow().contains(id)), season.map(|id| self.episodes.contains_key(id)))
+    }
+
     fn current_episodes(&self) -> &[Episode] {
         self.season_id().and_then(|id| self.episodes.get(&id)).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -356,6 +369,7 @@ impl Detail {
                 Update::Episodes(_, season, list) => format!("episodes {season} ({})", list.len()),
                 Update::Still(_, id, ..) => format!("still {id}"),
                 Update::Failed(_, error) => format!("failed {error}"),
+                Update::SeasonFailed(_, season, error) => format!("season {season} failed {error}"),
             };
             format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
         });
@@ -427,6 +441,7 @@ impl Detail {
                 }
                 let current = self.season_id().as_deref() == Some(season.as_str());
                 let fresh = !self.episodes.contains_key(&season);
+                self.season_failed.borrow_mut().remove(&season);
                 self.episodes.insert(season, list);
                 if current {
                     self.show_episodes(fresh);
@@ -440,6 +455,9 @@ impl Detail {
                 }
             }
             Update::Failed(page, error) if page == self.page => self.failed = Some(error),
+            Update::SeasonFailed(page, season, _) if page == self.page => {
+                self.season_failed.borrow_mut().insert(season);
+            }
             _ => {}
         }
     }
@@ -687,6 +705,19 @@ fn start_at(list: &[Episode], details: Option<&Details>) -> usize {
         .unwrap_or(0)
 }
 
+/// What an empty episode row says: whether the details are in or failed,
+/// whether the chosen season failed, and whether its episodes are in (`None`
+/// for a show without seasons).
+fn row_note(details: bool, details_failed: bool, season_failed: bool, read: Option<bool>) -> &'static str {
+    match read {
+        _ if !details && details_failed => "Could not read the episodes",
+        None if details => "No episodes",
+        _ if season_failed => "Could not read the episodes",
+        Some(true) => "No episodes in this season",
+        _ => "Loading episodes",
+    }
+}
+
 /// The show a tile belongs to, or the show itself.
 fn series_of(media: &Media) -> Option<String> {
     match media.kind.as_str() {
@@ -703,7 +734,7 @@ fn fetch_season(page: u64, session: Session, series: String, season: String, del
         std::thread::sleep(delay);
         let episodes = match jellyfin::episodes(&session, &series, &season) {
             Ok(episodes) => episodes,
-            Err(error) => return send(Update::Failed(page, error)),
+            Err(error) => return send(Update::SeasonFailed(page, season, error)),
         };
         let wanted: Vec<jellyfin::Media> = episodes.iter().map(|episode| episode.media.clone()).collect();
         send(Update::Episodes(page, season, episodes));
@@ -748,6 +779,19 @@ mod tests {
             played,
             still: None,
         }
+    }
+
+    #[test]
+    fn an_empty_row_says_why() {
+        // Before the details: still loading, unless they failed.
+        assert_eq!(row_note(false, false, false, None), "Loading episodes");
+        assert_eq!(row_note(false, true, false, None), "Could not read the episodes");
+        // A show without seasons, or a season read empty, is not loading.
+        assert_eq!(row_note(true, false, false, None), "No episodes");
+        assert_eq!(row_note(true, false, false, Some(true)), "No episodes in this season");
+        assert_eq!(row_note(true, false, false, Some(false)), "Loading episodes");
+        // Only the season that failed says so.
+        assert_eq!(row_note(true, false, true, Some(false)), "Could not read the episodes");
     }
 
     fn details(up_next: Option<Episode>) -> Details {
