@@ -86,14 +86,6 @@ impl Driver {
                 let Some(attached) = params["sessionId"].as_str().map(str::to_owned) else {
                     return Vec::new();
                 };
-                if params["targetInfo"]["type"] != "page" {
-                    // Not asked for, but never left paused.
-                    return if params["waitingForDebugger"] == true {
-                        vec![self.command(Some(attached), "Runtime.runIfWaitingForDebugger", json!({}))]
-                    } else {
-                        Vec::new()
-                    };
-                }
                 if self.first.is_none() {
                     self.first = Some(attached.clone());
                 }
@@ -324,17 +316,6 @@ mod tests {
         let setup = driver.on_message(&attached("S1", "page", false));
         let refused = json!({ "id": setup[1]["id"], "error": { "code": -32000, "message": "no" }, "sessionId": "S1" });
         assert_eq!(methods(&driver.on_message(&refused)), ["Runtime.runIfWaitingForDebugger", "Page.navigate"]);
-    }
-
-    #[test]
-    fn anything_else_attached_is_never_left_paused() {
-        let mut driver = Driver::new("https://www.youtube.com/tv");
-        driver.start();
-        assert_eq!(methods(&driver.on_message(&attached("W", "service_worker", true))), ["Runtime.runIfWaitingForDebugger"]);
-        assert!(driver.on_message(&attached("W2", "service_worker", false)).is_empty());
-        // And it is not taken for the first page.
-        let setup = driver.on_message(&attached("S1", "page", false));
-        assert_eq!(methods(&driver.on_message(&reply(&setup[1]))), ["Runtime.runIfWaitingForDebugger", "Page.navigate"]);
     }
 
     #[test]

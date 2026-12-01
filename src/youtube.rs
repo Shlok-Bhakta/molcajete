@@ -79,24 +79,26 @@ const HELPER_FLAG: &str = "--youtube";
 
 /// A shell command that opens `url` (YouTube's TV interface, perhaps with a
 /// phone's pairing code) in YouTube's own Chrome: this program, as its
-/// helper, which starts Chrome and holds its DevTools pipe.
+/// helper, which starts Chrome and holds its DevTools pipe. The profile flag
+/// rides along unused, so `stop_and_wait` finds a YouTube that is still
+/// starting, before its Chrome is there.
 pub fn command(url: &str) -> String {
     let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("molcajete"));
-    format!("exec {} {HELPER_FLAG} {}", quote(&program.to_string_lossy()), quote(url))
+    format!("exec {} {HELPER_FLAG} {} {}", quote(&program.to_string_lossy()), quote(url), quote(&profile_flag()))
 }
 
 /// The page to open, when this copy was started as YouTube's helper
 /// (`molcajete --youtube <url>`).
 pub fn helper(args: &[String]) -> Option<&str> {
     match args {
-        [_, flag, url] if flag == HELPER_FLAG => Some(url),
+        [_, flag, url, ..] if flag == HELPER_FLAG => Some(url),
         _ => None,
     }
 }
 
 /// YouTube's helper: starts its Chrome on `url`, gives every page the shim,
 /// and returns Chrome's exit code once it has gone (127 if Chrome is not
-/// installed, so the tile says so).
+/// installed and 126 if it cannot run, as from a shell, so the tile says so).
 pub fn run_helper(url: &str) -> i32 {
     let intel = intel_render_node(Path::new("/sys/class/drm"));
     let mut chrome = std::process::Command::new("google-chrome-stable");
@@ -108,7 +110,11 @@ pub fn run_helper(url: &str) -> i32 {
         Ok(status) => status.code().unwrap_or(0),
         Err(error) => {
             eprintln!("molcajete: youtube: could not start Chrome: {error}");
-            if error.kind() == std::io::ErrorKind::NotFound { 127 } else { 1 }
+            match error.kind() {
+                std::io::ErrorKind::NotFound => 127,
+                std::io::ErrorKind::PermissionDenied => 126,
+                _ => 1,
+            }
         }
     }
 }
@@ -243,9 +249,11 @@ mod tests {
     fn the_command_starts_the_helper_on_the_page() {
         let command = command("https://www.youtube.com/tv?v=abc");
         assert!(command.starts_with("exec '/"), "{command}");
-        assert!(command.ends_with(" --youtube 'https://www.youtube.com/tv?v=abc'"), "{command}");
+        assert!(command.contains(" --youtube 'https://www.youtube.com/tv?v=abc' '--user-data-dir="), "{command}");
+        assert!(command.ends_with("/.local/share/molcajete/youtube'"), "{command}");
         let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
         assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv"])), Some("https://www.youtube.com/tv"));
+        assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv", "--user-data-dir=x"])), Some("https://www.youtube.com/tv"));
         assert_eq!(helper(&args(&["molcajete"])), None);
         assert_eq!(helper(&args(&["molcajete", "--windowed"])), None);
     }
