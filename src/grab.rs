@@ -182,9 +182,8 @@ impl Pad {
         self.select = held(KeyCode::BTN_SELECT);
         self.start = held(KeyCode::BTN_START);
         self.start_alone = false;
-        if !held(KeyCode::BTN_TL) {
-            self.erase = None;
-        }
+        // LB erases again when pressed again: its own release may be lost.
+        self.erase = None;
         self.triggers[0].0 = held(KeyCode::BTN_TL2);
         self.triggers[1].0 = held(KeyCode::BTN_TR2);
         for (trigger, value) in self.triggers.iter_mut().zip(pulled) {
@@ -336,11 +335,18 @@ impl Pad {
 
     /// The repeats due at `now`.
     pub fn tick(&mut self, now: Instant) -> Vec<Key> {
+        // Nothing repeats while events are being skipped after a drop.
+        if self.dropping {
+            return Vec::new();
+        }
         self.repeats().filter_map(|held| held.tick(now)).collect()
     }
 
     /// How long until the next repeat is due, if anything is held.
     pub fn wait(&mut self, now: Instant) -> Option<Duration> {
+        if self.dropping {
+            return None;
+        }
         self.repeats().map(|held| held.wait(now)).min()
     }
 }
@@ -479,8 +485,8 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     nonblocking(fd)?;
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
-    let now_held = |device: &RawDevice| {
-        let keys = device.get_key_state().ok();
+    let now_held = |device: &RawDevice| -> Held {
+        let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
         let axes = device.get_abs_state().ok();
         let pulled = [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ].map(|axis| axes.as_ref().map(|state| scale(axis, state[axis.0 as usize].value)));
         (keys, pulled)
@@ -501,29 +507,21 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
                 Err(error) => return Err(error),
             };
-            for event in events {
-                let input = match event.destructure() {
-                    EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
-                        let (keys, pulled) = now_held(&device);
-                        pad.dropped(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
-                        continue;
-                    }
-                    EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) if pad.dropping => {
-                        let (keys, pulled) = now_held(&device);
-                        pad.caught_up(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
-                        continue;
-                    }
-                    EventSummary::Key(_, code, 1) => Input::Button(code, true),
-                    EventSummary::Key(_, code, 0) => Input::Button(code, false),
+            let batch = events.into_iter().filter_map(|event| {
+                Some(match event.destructure() {
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => Raw::Dropped,
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => Raw::Report,
+                    EventSummary::Key(_, code, 1) => Raw::Input(Input::Button(code, true)),
+                    EventSummary::Key(_, code, 0) => Raw::Input(Input::Button(code, false)),
                     EventSummary::AbsoluteAxis(_, hat @ (AbsoluteAxisCode::ABS_HAT0X | AbsoluteAxisCode::ABS_HAT0Y), value) => {
-                        Input::Hat(hat, value)
+                        Raw::Input(Input::Hat(hat, value))
                     }
-                    EventSummary::AbsoluteAxis(_, axis, value) => Input::Axis(axis, scale(axis, value)),
-                    _ => continue,
-                };
-                if let Some(key) = pad.input(input, Instant::now())
-                    && send.unbounded_send(key).is_err()
-                {
+                    EventSummary::AbsoluteAxis(_, axis, value) => Raw::Input(Input::Axis(axis, scale(axis, value))),
+                    _ => return None,
+                })
+            });
+            for key in feed(&mut pad, batch, Instant::now(), || now_held(&device)) {
+                if send.unbounded_send(key).is_err() {
                     return Ok(());
                 }
             }
@@ -535,6 +533,45 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
         }
     }
     device.ungrab()
+}
+
+/// One event from a pad's raw stream, as the reader passes it on.
+enum Raw {
+    /// SYN_DROPPED: the kernel lost events.
+    Dropped,
+    /// SYN_REPORT: the end of a packet.
+    Report,
+    Input(Input),
+}
+
+/// What is held at a moment: the buttons down, and each analog trigger's
+/// position (-1..1) if known.
+type Held = (Vec<KeyCode>, [Option<f32>; 2]);
+
+/// Passes one batch of events read together to `pad`, and returns the
+/// presses. After a drop the pad catches up with `now_held`, read from the
+/// device then; every event of the batch happened before that read and is
+/// already part of it, so the rest of the batch is skipped rather than
+/// counted twice. The next batch starts from there.
+fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
+    let mut keys = Vec::new();
+    for raw in batch {
+        match raw {
+            Raw::Dropped => {
+                let (down, pulled) = now_held();
+                pad.dropped(|code| down.contains(&code), pulled);
+                break;
+            }
+            Raw::Report if pad.dropping => {
+                let (down, pulled) = now_held();
+                pad.caught_up(|code| down.contains(&code), pulled);
+                break;
+            }
+            Raw::Report => {}
+            Raw::Input(input) => keys.extend(pad.input(input, now)),
+        }
+    }
+    keys
 }
 
 /// Sets O_NONBLOCK on `fd`.
@@ -631,6 +668,29 @@ mod tests {
         assert_eq!(press(&mut pad, KeyCode::BTN_SOUTH, now), Some(Key::Press));
         assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), Some(Key::Enter));
+    }
+
+    #[test]
+    fn what_a_catch_up_read_already_includes_is_not_counted_again() {
+        let now = Instant::now();
+        let button = |code, down| Raw::Input(Input::Button(code, down));
+        let mut pad = Pad::default();
+        // A drop and its report, then a whole Start tap and Select going
+        // down, all in one batch: the read at the drop already has Select
+        // down, and the tap is part of the past it describes.
+        let batch = [Raw::Dropped, Raw::Report, button(KeyCode::BTN_START, true), button(KeyCode::BTN_START, false), button(KeyCode::BTN_SELECT, true)];
+        assert!(feed(&mut pad, batch, now, || (vec![KeyCode::BTN_SELECT], [None, None])).is_empty());
+        // The next batch's report ends the drop (that read: still Select).
+        assert!(feed(&mut pad, [Raw::Report], now, || (vec![KeyCode::BTN_SELECT], [None, None])).is_empty());
+        // From then on events count, against Select really held.
+        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_START, true)], now, || unreachable!()), vec![Key::Home]);
+        // An LB held through a drop does not go on erasing, even in silence.
+        let mut erasing = Pad::default();
+        press(&mut erasing, KeyCode::BTN_TL, now);
+        feed(&mut erasing, [Raw::Dropped], now, || (vec![KeyCode::BTN_TL], [None, None]));
+        assert!(erasing.tick(now + ms(5_000)).is_empty());
+        feed(&mut erasing, [Raw::Report], now, || (vec![KeyCode::BTN_TL], [None, None]));
+        assert!(erasing.tick(now + ms(5_000)).is_empty());
     }
 
     #[test]
