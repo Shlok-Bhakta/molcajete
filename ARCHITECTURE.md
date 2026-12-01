@@ -36,6 +36,34 @@ threads: `windows` (window list), `controllers` and `gilrs` (pads), `updates`
 mpv (the spare's, or a video's). Anything that can fail retries with a
 growing pause rather than spinning or giving up for good.
 
+## Starting up
+
+From the process starting to the first frame takes about 210-250 ms on
+guac, nearly all of it inside GPUI opening the window. Measured with wgpu's
+own log lines, in a hidden nested labwc, the steps are:
+
+| Step | Time |
+|---|---|
+| Process start to `application().run` | 4 ms |
+| wgpu instance and its list of adapters | 100-125 ms |
+| Device and surface test on the NVIDIA GPU | 70-80 ms |
+| Surface configured, window open | 30 ms |
+| `Home::new` (games, remembered shelves) and the first frame | 6-8 ms |
+
+GPUI fixes the instance to Vulkan plus GL and lists every adapter (NVIDIA
+and Intel under Vulkan, NVIDIA under GL through EGL, and llvmpipe) before
+trying the best one. Nothing outside GPUI shortens that:
+- Hiding the EGL vendors to skip the GL backend also loses NVIDIA's Vulkan
+  driver, which loads through them, and GPUI falls back to the Intel GPU.
+- `VK_LOADER_DRIVERS_SELECT=*nvidia*` (no Intel, no llvmpipe) gave the same
+  median, 212 ms to the first frame over 8 starts each, and every game and
+  app started from here would inherit it.
+- NVIDIA's shader cache is warm (`~/.cache/nvidia/GLCache`): no pipelines
+  are compiled at start.
+
+The Jellyfin shelves remembered from last time are read in `Home::new`, so
+they are in that first frame; the server is asked after.
+
 ## How a press travels
 
 1. A controller: `input.rs` reads it with gilrs, turns sticks and the d-pad
