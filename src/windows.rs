@@ -574,7 +574,7 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, known, only_home_left};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, known, only_home_left, quote};
 
     fn window(app_id: &str, title: &str, game: Option<&str>) -> Window {
         Window { app_id: app_id.into(), title: title.into(), game: game.map(Into::into) }
@@ -662,6 +662,17 @@ mod tests {
                     known(&window.app_id);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_window_title_reaches_the_shell_as_one_word_whatever_it_holds() {
+        // Titles come from other programs: nothing in one may run.
+        let titles = ["it's", "a\"b", "$(touch /tmp/x)", "`id`", "a; b", "x\ny", "\\", "'", "''", "%s", "é漢🎮", "-n", ""];
+        let samples: Vec<String> = titles.iter().map(|title| title.to_string()).chain(crate::fuzz::texts("Steam's \"Launching\" $(x) `y` ; z").into_iter().filter(|text| !text.contains('\0') && text.len() < 10_000)).collect();
+        for title in samples {
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {}", quote(&title))).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), title.as_str(), "{title:?}");
         }
     }
 }
