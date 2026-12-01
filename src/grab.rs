@@ -523,9 +523,8 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
             feed(&mut pad, [], Instant::now(), || now_held(&mut device));
         }
         if ready > 0 {
-            // The raw events, in order, SYN_DROPPED included, handled as the
-            // kernel's documentation says: skip to the next SYN_REPORT, then
-            // read the state again (`feed`).
+            // The raw events, in order, SYN_DROPPED included. After a drop
+            // the queue is emptied and the state read again (`feed`).
             let events: Vec<_> = match device.fetch_events() {
                 Ok(events) => events.collect(),
                 Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => Vec::new(),
