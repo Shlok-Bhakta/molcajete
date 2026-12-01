@@ -19,7 +19,7 @@ impl Default for Prefs {
     }
 }
 
-pub(crate) fn path() -> Option<PathBuf> {
+fn path() -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;

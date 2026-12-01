@@ -197,12 +197,24 @@ fn start_scan(seconds: u32, longer: bool) -> Result<(), String> {
     if any_running(&mut scans) && !longer {
         return Ok(());
     }
-    let child = Command::new("bluetoothctl")
+    let mut command = Command::new("bluetoothctl");
+    command
         .args(["--timeout", &seconds.to_string(), "scan", "on"])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    // Dies with the home screen, which normally stops it on leaving the
+    // page but not after a crash (health.rs ends the process at once): a
+    // scan left behind keeps BlueZ looking for half a minute.
+    // SAFETY: prctl is async-signal-safe and touches nothing shared.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let child = command
         .spawn()
         .map_err(|error| format!("bluetoothctl: {error}"))?;
     // A scan already running is left to run out by itself: BlueZ keeps

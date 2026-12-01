@@ -402,6 +402,8 @@ pub fn home_was_in_front() -> bool {
 /// copy takes the screen, unless something just started is still on its way
 /// to the TV. Then stops noting what is in front.
 pub fn quitting() {
+    // Not a quick death, however soon after starting (health.rs).
+    crate::health::stopped();
     let handoff = HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if !handoff.is_some_and(|until| Instant::now() < until) {
         note_front(true);

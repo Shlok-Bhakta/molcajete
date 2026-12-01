@@ -1,38 +1,37 @@
 //! A start that dies soon after starting must not die the same way at the
 //! next start. The TV's console starts the home screen again when it exits,
-//! and after three quick exits in a row gives up on the version (and, for
-//! the oldest, on the home screen). One damaged or unexpected cache file
-//! (as a kept-shelves file with an empty shelf once was) would do that at
-//! every start.
+//! and after three exits within `QUICK` of starting gives up on the version
+//! (and, for the oldest, on the home screen). One damaged or unexpected
+//! kept file read at every start (as a kept-shelves file with an empty
+//! shelf once was) would do that by itself.
 //!
 //! So each start leaves a note beside its display's lock, in XDG_RUNTIME_DIR:
-//! `starting` at once, `running` at the first frame, and the note goes once
-//! it has run `HEALTHY_AFTER`. A panic on the main thread in that time, or a
-//! SIGABRT (an abort in a library, or Rust's own after a stack overflow),
-//! writes `crashed`. (SIGSEGV is left to Rust, which reports stack
-//! overflows by it; a start that dies of one before its first frame still
-//! left `starting`.) The next start reads the note:
+//! `starting` for its first `QUICK`, after which the note goes. A quit on
+//! purpose (an update's restart, Settings' restart) or a SIGTERM (a `kill`)
+//! in that time writes `stopped`. A panic on the main thread or a SIGABRT
+//! writes a crash marker beside it, which no other write touches.
 //!
-//! - `crashed`, or `starting` (it never reached a first frame): the last
-//!   start died soon after starting. This start sets aside what it would
-//!   read that is only kept, never typed in: the cache folder (pictures,
-//!   kept shelves, icons), the storage scan and the browser hint. If that
-//!   start dies soon too, the next sets aside the settings and the track
-//!   choices as well. Never the Jellyfin sign-in or the media servers'
-//!   keys, which only a person can give again (and which a damaged file
-//!   cannot crash on: they are read as "signed out" or "none").
-//! - `running` (killed or restarted after its first frame, an update's
-//!   restart among them) or no note: nothing is set aside.
+//! The next start, finding a crash marker or a note still saying
+//! `starting` (it died some other way: a segfault in a driver, say, at any
+//! point in those seconds), sets aside the one thing a start reads that it
+//! did not make itself and no person typed: the cache folder, with the kept
+//! shelves in it. Moved beside as `.set-aside`, never deleted (the copy set
+//! aside the time before is deleted, after the start, off its way). Nothing
+//! else read at start can crash it: the settings and the Jellyfin sign-in
+//! are read as defaults or "signed out" whatever is in them, and the track
+//! choices, the storage scan and the browser hint are only read later.
 //!
-//! The runtime folder is emptied when the machine starts, so a power cut
-//! never counts. Set aside means moved beside, never deleted.
+//! So bad kept state costs one quick exit, never the three that make the
+//! console give up. `stopped` or no note counts for nothing; a power cut
+//! empties the runtime folder; a note older than `STALE` (left by a version
+//! without this, say) is ignored. A test copy only says what it would set
+//! aside, unless `MOLCAJETE_TEST_HEALTH` is set (its HOME may be the real
+//! one).
 //!
 //! A panic on the main thread ends the process at once (exit 101) rather
 //! than unwinding through GPUI's window teardown, which in the NVIDIA
-//! driver was seen to hang for seconds or die of SIGSEGV.
-//!
-//! So bad kept state costs at most two quick exits, never the three that
-//! make the console give up.
+//! driver was seen to hang for seconds or die of SIGSEGV; an alarm ends it
+//! in three seconds if even printing the panic blocks.
 
 use std::{
     ffi::CString,
@@ -44,126 +43,163 @@ use std::{
     time::Duration,
 };
 
-/// How long a start must run to count as healthy.
-pub const HEALTHY_AFTER: Duration = Duration::from_secs(20);
+/// How soon after starting an exit counts as quick: the console's own
+/// count (nixos-config, `console-app`).
+pub const QUICK: Duration = Duration::from_secs(10);
 
-/// The most that is set aside: 1, the caches; 2, the settings too.
-const MOST: u8 = 2;
+/// A note or marker older than this is not about the last start.
+const STALE: Duration = Duration::from_secs(600);
 
-/// What the last start's note says about it.
+/// How the last start went, by its note and crash marker.
 #[derive(Debug, PartialEq)]
 enum Last {
-    /// It ran its time, was stopped after its first frame, or there is no note.
+    /// It ran its time, stopped on purpose, or there is nothing (fresh).
     Fine,
-    /// It died soon after starting, having set aside this much.
-    Died(u8),
+    /// It died within `QUICK`: a crash marker, or a note still saying
+    /// `starting`.
+    Died,
 }
 
-fn read(text: &str) -> Last {
-    let field = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
-    let level = field("level").and_then(|level| level.trim().parse::<u8>().ok()).unwrap_or(0).min(MOST);
-    match field("state").map(str::trim) {
-        Some("starting" | "crashed") => Last::Died(level),
-        _ => Last::Fine,
-    }
+fn read(note: Option<&str>, crashed: bool) -> Last {
+    let state = note.and_then(|note| note.lines().find_map(|line| line.strip_prefix("state="))).map(str::trim);
+    if crashed || state == Some("starting") { Last::Died } else { Last::Fine }
 }
 
-/// How much this start sets aside, after a last start that went `last`.
-fn level_after(last: &Last) -> u8 {
-    match last {
-        Last::Fine => 0,
-        Last::Died(level) => (level + 1).min(MOST),
-    }
+/// The text of `path`, if it is there and was written within `STALE`.
+fn fresh(path: &Path) -> Option<String> {
+    let age = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    (age < STALE).then(|| std::fs::read_to_string(path).unwrap_or_default())
 }
 
-/// What is set aside at `level`: kept files at 1, the settings too at 2.
-pub fn set_aside_at(level: u8) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if level >= 1 {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        paths.extend(home.map(|home| home.join(".cache/molcajete")));
-        paths.extend(crate::settings::storage::cache_file());
-        paths.extend(crate::cursor::hint_file());
-    }
-    if level >= 2 {
-        paths.extend(crate::settings::prefs::path());
-        paths.extend(crate::choices::file());
-    }
-    paths
+/// What a start that follows one that died sets aside.
+pub fn kept_cache() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/molcajete"))
 }
 
-/// Moves `path` beside itself as `<name>.set-aside`, over any set aside
-/// before.
-fn set_aside(path: &Path) {
-    if std::fs::symlink_metadata(path).is_err() {
-        return;
-    }
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".set-aside");
-    let aside = PathBuf::from(aside);
-    let _ = std::fs::remove_dir_all(&aside).or_else(|_| std::fs::remove_file(&aside));
-    match std::fs::rename(path, &aside) {
+/// Moves the folder `path` beside itself as `<name>.set-aside`. The copy
+/// set aside before is first moved out of the way, to be deleted later
+/// (returned): deleting hundreds of pictures is not for before the first
+/// frame. A folder that cannot be moved (a mount, say) has what is in it
+/// moved into a `.set-aside` folder inside it instead, so it is not read
+/// either way.
+fn set_aside(path: &Path) -> Option<PathBuf> {
+    std::fs::symlink_metadata(path).ok()?;
+    let beside = |ending: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ending);
+        PathBuf::from(name)
+    };
+    let aside = beside(".set-aside");
+    let older = beside(&format!(".set-aside.old-{}", std::process::id()));
+    let older = std::fs::rename(&aside, &older).ok().map(|()| older);
+    let moved = std::fs::rename(path, &aside).or_else(|error| {
+        if !path.is_dir() {
+            return Err(error);
+        }
+        let inside = path.join(".set-aside");
+        let _ = std::fs::remove_dir_all(&inside);
+        std::fs::create_dir(&inside)?;
+        for entry in std::fs::read_dir(path)?.flatten() {
+            if entry.file_name() != ".set-aside" {
+                std::fs::rename(entry.path(), inside.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    });
+    match moved {
         Ok(()) => eprintln!("molcajete: set aside {} (the last start died soon after starting)", path.display()),
         Err(error) => eprintln!("molcajete: could not set aside {}: {error}", path.display()),
     }
+    older
 }
 
-/// The note, and what to write in it if this start crashes.
+/// The note and the crash marker.
 struct Note {
     path: PathBuf,
-    level: u8,
-    /// For the signal handler, made before it is installed: it may only
-    /// call what is safe in a signal handler.
+    crashed_path: PathBuf,
+    /// Ready-made for the signal handlers, which may only call what is safe
+    /// in one.
     c_path: CString,
-    crashed: Vec<u8>,
+    c_crashed_path: CString,
 }
 
 static NOTE: OnceLock<Note> = OnceLock::new();
-/// Set once the start has run `HEALTHY_AFTER`: a crash after is no crash
-/// at start.
-static HEALTHY: AtomicBool = AtomicBool::new(false);
+/// Set once the start has run `QUICK`: an exit after is not a quick one.
+static PAST: AtomicBool = AtomicBool::new(false);
 
-fn note_text(state: &str, level: u8) -> String {
-    format!("state={state}\nlevel={level}\n")
-}
-
-/// Writes the note and syncs it, so it is there for the next start
+/// Writes `text` to `path` and syncs it, so it is there for the next start
 /// whatever ends this one (XDG_RUNTIME_DIR is normally memory, where the
 /// sync costs nothing; on a disk it would matter).
-fn write_note(state: &str) {
+fn write_synced(path: &Path, text: &[u8]) {
     use std::io::Write;
-    if let Some(note) = NOTE.get() {
-        let _ = std::fs::File::create(&note.path).and_then(|mut file| {
-            file.write_all(note_text(state, note.level).as_bytes())?;
-            file.sync_all()
-        });
+    let _ = std::fs::File::create(path).and_then(|mut file| {
+        file.write_all(text)?;
+        file.sync_all()
+    });
+}
+
+/// `text` written to `path` with only calls safe in a signal handler.
+fn write_in_handler(path: &CString, text: &[u8]) {
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644);
+        if fd >= 0 {
+            libc::write(fd, text.as_ptr().cast(), text.len());
+            libc::fsync(fd);
+            libc::close(fd);
+        }
     }
 }
 
-/// Called first thing, with the lock's path (instance.rs) to put the note
-/// beside: reads the last start's note, sets aside what it calls for, and
-/// starts this start's. Returns how much was set aside.
-pub fn start(lock: &Path) -> u8 {
-    let mut path = lock.as_os_str().to_owned();
-    path.push(".health");
-    let path = PathBuf::from(path);
-    let level = level_after(&read(&std::fs::read_to_string(&path).unwrap_or_default()));
-    for aside in set_aside_at(level) {
-        set_aside(&aside);
+/// Called first thing, with the lock's path (instance.rs) to keep the note
+/// beside: reads how the last start went, sets aside the kept cache if it
+/// died, and starts this start's note. Whether anything was set aside.
+pub fn start(lock: &Path) -> bool {
+    let beside = |ending: &str| {
+        let mut path = lock.as_os_str().to_owned();
+        path.push(ending);
+        PathBuf::from(path)
+    };
+    let (path, crashed_path) = (beside(".health"), beside(".crashed"));
+    let died = read(fresh(&path).as_deref(), fresh(&crashed_path).is_some()) == Last::Died;
+    let _ = std::fs::remove_file(&crashed_path);
+    let test_copy = crate::dry_launch() && std::env::var_os("MOLCAJETE_TEST_HEALTH").is_none_or(|value| value.is_empty());
+    let mut older = None;
+    if let Some(cache) = kept_cache().filter(|_| died) {
+        if test_copy {
+            eprintln!("molcajete: test copy: would set aside {} (the last start died soon after starting)", cache.display());
+        } else {
+            older = set_aside(&cache);
+        }
     }
-    let Ok(c_path) = CString::new(path.as_os_str().as_encoded_bytes()) else { return level };
-    let crashed = note_text("crashed", level).into_bytes();
-    if NOTE.set(Note { path, level, c_path, crashed }).is_err() {
-        return level;
+    let (Ok(c_path), Ok(c_crashed_path)) =
+        (CString::new(path.as_os_str().as_encoded_bytes()), CString::new(crashed_path.as_os_str().as_encoded_bytes()))
+    else {
+        return died;
+    };
+    if NOTE.set(Note { path, crashed_path, c_path, c_crashed_path }).is_err() {
+        return died;
     }
-    write_note("starting");
+    if let Some(note) = NOTE.get() {
+        write_synced(&note.path, b"state=starting\n");
+    }
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Only the main thread's panics end the home screen; a background
         // thread's is its own.
         let main = std::thread::current().name() == Some("main");
-        if main && !HEALTHY.load(Ordering::Relaxed) {
-            write_note("crashed");
+        if main {
+            // Whatever below might block (stderr into a full pipe, say),
+            // the process is gone in three seconds: SIGALRM ends it.
+            unsafe { libc::alarm(3) };
+            if !PAST.load(Ordering::SeqCst)
+                && let Some(note) = NOTE.get()
+            {
+                write_synced(&note.crashed_path, b"crashed\n");
+                // Past its time while writing: not a quick exit after all.
+                if PAST.load(Ordering::SeqCst) {
+                    let _ = std::fs::remove_file(&note.crashed_path);
+                }
+            }
         }
         earlier(info);
         // And end it now. Unwound, the panic leaves GPUI's run loop and
@@ -173,53 +209,70 @@ pub fn start(lock: &Path) -> u8 {
         // there) or die of SIGSEGV. Nothing in the unwinding is needed.
         // The panic was printed to stderr, which keeps nothing back;
         // stdout may (a pipe is block-buffered), so it is flushed first.
-        // mpv dies with this process (PR_SET_PDEATHSIG), and grabbed
-        // controllers and the virtual keyboard go with its open files.
+        // mpv and a Bluetooth scan die with this process
+        // (PR_SET_PDEATHSIG), and grabbed controllers and the virtual
+        // keyboard go with its open files.
         if main {
             use std::io::Write;
             let _ = std::io::stdout().flush();
             unsafe { libc::_exit(101) };
         }
     }));
-    unsafe { libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t) };
-    // Healthy after its time, whatever the interface thread is doing.
+    unsafe {
+        libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+    }
     std::thread::Builder::new()
         .name("health".into())
-        .spawn(|| {
-            std::thread::sleep(HEALTHY_AFTER);
-            HEALTHY.store(true, Ordering::Relaxed);
+        .spawn(move || {
+            // The copy set aside the time before, now that the start is
+            // under way.
+            if let Some(older) = older {
+                let _ = std::fs::remove_dir_all(older);
+            }
+            std::thread::sleep(QUICK);
+            PAST.store(true, Ordering::SeqCst);
             if let Some(note) = NOTE.get() {
                 let _ = std::fs::remove_file(&note.path);
+                let _ = std::fs::remove_file(&note.crashed_path);
             }
         })
         .ok();
-    level
+    died
 }
 
-/// The first frame is up: a stop from now on is no crash at start.
-pub fn first_frame() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        if !HEALTHY.load(Ordering::Relaxed) {
-            write_note("running");
-        }
-    });
-}
-
-/// SIGABRT: notes the crash (only calls that are safe in a signal handler),
-/// then dies of the signal as it would have.
-extern "C" fn on_abort(signal: libc::c_int) {
-    if !HEALTHY.load(Ordering::Relaxed)
+/// Quitting on purpose (an update's restart, Settings' restart): not a
+/// death, however soon.
+pub fn stopped() {
+    if !PAST.load(Ordering::SeqCst)
         && let Some(note) = NOTE.get()
     {
-        unsafe {
-            let fd = libc::open(note.c_path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644);
-            if fd >= 0 {
-                libc::write(fd, note.crashed.as_ptr().cast(), note.crashed.len());
-                libc::close(fd);
-            }
-        }
+        write_synced(&note.path, b"state=stopped\n");
     }
+}
+
+/// SIGABRT: marks the crash, then dies of the signal as it would have.
+extern "C" fn on_abort(signal: libc::c_int) {
+    if !PAST.load(Ordering::SeqCst)
+        && let Some(note) = NOTE.get()
+    {
+        write_in_handler(&note.c_crashed_path, b"crashed\n");
+    }
+    die_of(signal);
+}
+
+/// SIGTERM (a `kill`, or the session ending): stopped on purpose, then
+/// ended by the signal as it would have been.
+extern "C" fn on_term(signal: libc::c_int) {
+    if !PAST.load(Ordering::SeqCst)
+        && let Some(note) = NOTE.get()
+    {
+        write_in_handler(&note.c_path, b"state=stopped\n");
+    }
+    die_of(signal);
+}
+
+fn die_of(signal: libc::c_int) {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
@@ -232,51 +285,66 @@ mod tests {
 
     #[test]
     fn only_a_start_that_died_soon_counts() {
-        assert_eq!(read(""), Last::Fine, "no note: the last one ran its time");
-        assert_eq!(read("state=running\nlevel=0\n"), Last::Fine, "stopped after its first frame: a kill or an update");
-        assert_eq!(read("state=starting\nlevel=0\n"), Last::Died(0), "never reached a first frame");
-        assert_eq!(read("state=crashed\nlevel=1\n"), Last::Died(1));
-        // A note that says nothing sure is no reason to set anything aside.
-        for odd in ["garbage", "state=\n", "\u{0}\u{1}", "state=crashed\nlevel=nine\n"] {
-            assert!(matches!(read(odd), Last::Fine | Last::Died(0)), "{odd:?}");
-        }
-        assert_eq!(read("state=crashed\nlevel=200\n"), Last::Died(MOST));
-    }
-
-    #[test]
-    fn each_quick_death_sets_aside_more_up_to_the_settings_never_the_sign_in() {
-        assert_eq!(level_after(&Last::Fine), 0);
-        assert_eq!(level_after(&Last::Died(0)), 1);
-        assert_eq!(level_after(&Last::Died(1)), 2);
-        assert_eq!(level_after(&Last::Died(2)), 2);
-        assert!(set_aside_at(0).is_empty());
-        let caches = set_aside_at(1);
-        let settings = set_aside_at(2);
-        assert!(caches.iter().any(|path| path.ends_with(".cache/molcajete")));
-        assert!(caches.iter().all(|path| settings.contains(path)));
-        assert!(settings.len() > caches.len());
-        for path in &settings {
-            let text = path.to_string_lossy();
-            assert!(!text.contains("jellyfin.json") && !text.contains("media-servers"), "{text}");
+        assert_eq!(read(None, false), Last::Fine, "no note: it ran its time, or the machine just started");
+        assert_eq!(read(Some("state=stopped\n"), false), Last::Fine, "an update's restart, a kill");
+        assert_eq!(read(Some("state=starting\n"), false), Last::Died, "died some unmarked way within its time");
+        assert_eq!(read(None, true), Last::Died);
+        // A crash marker wins over whatever the note says.
+        assert_eq!(read(Some("state=stopped\n"), true), Last::Died);
+        for odd in ["garbage", "state=\n", "\u{0}\u{1}"] {
+            assert_eq!(read(Some(odd), false), Last::Fine, "{odd:?}");
         }
     }
 
     #[test]
-    fn setting_aside_moves_beside_and_replaces_the_last() {
+    fn only_a_fresh_note_is_read() {
+        let dir = std::env::temp_dir().join(format!("molcajete-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("note");
+        std::fs::write(&note, "state=starting\n").unwrap();
+        assert_eq!(fresh(&note).as_deref(), Some("state=starting\n"));
+        let old = std::time::SystemTime::now() - STALE - Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&note).unwrap().set_modified(old).unwrap();
+        assert_eq!(fresh(&note), None, "left long ago, by a version without this");
+        assert_eq!(fresh(&dir.join("absent")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_cache_is_set_aside_never_what_a_person_gave() {
+        let cache = kept_cache().unwrap();
+        assert!(cache.ends_with(".cache/molcajete"));
+        // The window is the console's.
+        assert_eq!(QUICK, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn setting_aside_moves_beside_and_empties_what_cannot_move() {
         let dir = std::env::temp_dir().join(format!("molcajete-aside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("cache/pictures")).unwrap();
         std::fs::write(dir.join("cache/kept.json"), "[]").unwrap();
-        std::fs::create_dir_all(dir.join("cache.set-aside")).unwrap();
-        set_aside(&dir.join("cache"));
+        std::fs::create_dir_all(dir.join("cache.set-aside/old")).unwrap();
+        let older = set_aside(&dir.join("cache")).expect("the older copy, to delete later");
         assert!(!dir.join("cache").exists());
-        assert!(dir.join("cache.set-aside/kept.json").exists(), "the older one replaced");
-        std::fs::write(dir.join("hint"), "").unwrap();
-        set_aside(&dir.join("hint"));
-        assert!(dir.join("hint.set-aside").exists());
+        assert!(dir.join("cache.set-aside/kept.json").exists());
+        assert!(older.join("old").exists(), "kept until the start is under way");
         // Nothing there: nothing to do.
-        set_aside(&dir.join("absent"));
+        assert_eq!(set_aside(&dir.join("absent")), None);
         assert!(!dir.join("absent.set-aside").exists());
+        // A folder that cannot be moved (here its parent is read-only; on
+        // the TV it could be a mount): what is in it is moved inside.
+        use std::os::unix::fs::PermissionsExt;
+        let stuck = dir.join("locked/cache");
+        std::fs::create_dir_all(stuck.join("jellyfin")).unwrap();
+        std::fs::write(stuck.join("shelves-lists-u1.json"), "[]").unwrap();
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        set_aside(&stuck);
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&stuck).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(left, [".set-aside"]);
+        assert!(stuck.join(".set-aside/shelves-lists-u1.json").exists() && stuck.join(".set-aside/jellyfin").is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

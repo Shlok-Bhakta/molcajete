@@ -76,7 +76,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // If the last start died soon after starting, what it kept is set
+    // If the last start died soon after starting, the kept cache is set
     // aside before anything reads it (health.rs).
     health::start(&lock);
 
@@ -104,7 +104,10 @@ fn main() {
             KeyBinding::new("/", Find, None),
             KeyBinding::new("ctrl-q", Quit, None),
         ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| {
+            health::stopped();
+            cx.quit()
+        });
 
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
         let options = WindowOptions {

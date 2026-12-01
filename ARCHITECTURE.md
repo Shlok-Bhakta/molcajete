@@ -79,30 +79,36 @@ Before anything else, `main` does two things:
   or one with no display at all (over ssh), says so and exits 2 before it
   reads a controller. A nested labwc has its own socket and lock.
 - **Reads the last start's health note** (`health.rs`), kept beside the
-  lock in XDG_RUNTIME_DIR. Each start writes `starting`, then `running` at
-  its first frame, and removes the note once it has run 20 s. A panic on
-  the main thread, or a SIGABRT, in those 20 s writes `crashed`.
+  lock in XDG_RUNTIME_DIR. Each start writes `starting`, and removes the
+  note once it has run 10 s (the console's own count, below). A quit on
+  purpose (an update's restart, Settings' restart) or a SIGTERM in that
+  time writes `stopped`; a panic on the main thread or a SIGABRT writes a
+  crash marker beside it, which nothing else writes.
 
 The `console-app` loop below gives up on a version after three exits
 within ten seconds of starting, and one bad file read at every start (a
 kept-shelves file with an empty shelf once crashed every start) would get
-there on its own. So a note saying `crashed`, or `starting` (it died before
-its first frame), makes the next start set things aside before reading
-them, moved beside as `<name>.set-aside`:
+there on its own. So a crash marker, or a note still saying `starting` (it
+died some other way, a segfault in a driver say, within its ten seconds),
+makes the next start move the cache folder (`~/.cache/molcajete`, with the
+kept shelves) beside as `.set-aside` before reading anything. That is the
+only thing a start reads that it did not make itself and no person typed:
+the settings and the Jellyfin sign-in read as defaults or "signed out"
+whatever is in them, and the track choices, storage scan and browser hint
+are only read later, so they are never set aside. The copy set aside the
+time before is deleted once the start is under way.
 
-| After | Set aside |
-|---|---|
-| one start that died soon | the cache folder (pictures, kept shelves, icons), the storage scan, the browser hint |
-| two in a row | the settings and the track choices too |
-| never | the Jellyfin sign-in and the media servers' keys, which only a person can give again (a damaged one reads as signed out) |
+Bad kept state therefore costs one quick exit, never three. `stopped` or
+no note counts for nothing, a power cut empties XDG_RUNTIME_DIR, and a
+note older than ten minutes (left by a version without this) is ignored.
+A test copy only says what it would set aside, unless
+`MOLCAJETE_TEST_HEALTH` is set. A panic on the main thread ends the
+process at once (exit 101): unwound, it dropped the window through the
+NVIDIA driver over a half-closed Wayland connection, which was seen to
+hang for seconds (a frozen TV that nothing restarts) or die of SIGSEGV;
+an alarm ends it in 3 s should even printing the panic block. mpv and a
+Bluetooth scan die with it (`PR_SET_PDEATHSIG`).
 
-Bad kept state therefore costs at most two quick exits. A start stopped
-after its first frame (an update's restart, a `kill`) leaves `running` and
-counts for nothing, and a power cut empties XDG_RUNTIME_DIR, so neither
-sets anything aside. A panic on the main thread ends the process at once
-(exit 101): unwound, it dropped the window through the NVIDIA driver over
-a half-closed Wayland connection, which was seen to hang for seconds (a
-frozen TV that nothing restarts) or die of SIGSEGV.
 `MOLCAJETE_PREVIEW_PANIC=<seconds>` (test copies only)
 crashes a start on purpose: 0 at once, as a bad file read at start would.
 

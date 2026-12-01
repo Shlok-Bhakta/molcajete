@@ -43,7 +43,9 @@ impl Home {
         if let Some(after) = std::env::var("MOLCAJETE_PREVIEW_PANIC").ok().and_then(|secs| secs.parse::<f64>().ok())
             && crate::dry_launch()
         {
-            assert!(after > 0., "MOLCAJETE_PREVIEW_PANIC");
+            if after <= 0. {
+                panic!("MOLCAJETE_PREVIEW_PANIC");
+            }
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(Duration::from_secs_f64(after)).await;
                 panic!("MOLCAJETE_PREVIEW_PANIC");
