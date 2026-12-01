@@ -10,6 +10,16 @@ use super::*;
 /// command ended, before the app counts as not started.
 const WINDOW_GRACE: Duration = Duration::from_secs(2);
 
+/// What the home screen says about a video that ended without being played
+/// out or put away.
+fn ended_notice(ended: Ended) -> Option<(&'static str, &'static str)> {
+    match ended {
+        Ended::Cut => Some(("The video stopped early", "Jellyfin stopped sending it")),
+        Ended::NotOpened => Some(("The video did not play", "It could not be opened")),
+        Ended::Finished | Ended::Stopped => None,
+    }
+}
+
 impl Home {
     pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
@@ -93,10 +103,16 @@ impl Home {
                 self.reload_watch_data()
             }
             Event::Player(playback, _) if self.playback != Some(playback) => {}
-            Event::Player(_, PlayerEvent::Exited { finished }) => {
+            Event::Player(_, PlayerEvent::Exited { ended }) => {
                 // A file played to its end goes on to the next episode,
                 // unless its card was dismissed, in the same mpv window.
+                let finished = ended == Ended::Finished;
                 let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
+                // One the network or Jellyfin cut off says so rather than
+                // just closing.
+                if let Some((title, detail)) = ended_notice(ended) {
+                    self.notify(title, detail, RED);
+                }
                 match (next, self.jellyfin.clone()) {
                     (Some(media), Some(session)) => self.play(session, media, cx),
                     // mpv waits for a next file: close it, and come back
@@ -232,5 +248,18 @@ impl Home {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_video_cut_off_or_never_opened_is_spoken_of() {
+        assert_eq!(ended_notice(Ended::Cut), Some(("The video stopped early", "Jellyfin stopped sending it")));
+        assert_eq!(ended_notice(Ended::NotOpened), Some(("The video did not play", "It could not be opened")));
+        assert_eq!(ended_notice(Ended::Finished), None);
+        assert_eq!(ended_notice(Ended::Stopped), None);
     }
 }

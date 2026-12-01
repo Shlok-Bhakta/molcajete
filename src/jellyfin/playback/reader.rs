@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// How far short of its length a video may end and still count as played to
+/// the end: the last stretch is credits, and mpv's last position comes a
+/// frame or so before the length.
+const END_SLACK: f64 = 30.;
+
 /// The video mpv is playing, as the reader follows it.
 pub(super) struct Now {
     video: Video,
@@ -37,10 +42,23 @@ impl Now {
     }
 
     /// The video is over: Jellyfin hears where it stopped, and the controls
-    /// that it has.
-    pub(super) fn finish(self, finished: bool) {
+    /// that it has, and how.
+    pub(super) fn finish(self, ended: Ended) {
         let _ = self.video.reports.send((STOPPED, self.position, self.paused));
-        (self.video.on_event)(self.video.playback, PlayerEvent::Exited { finished });
+        (self.video.on_event)(self.video.playback, PlayerEvent::Exited { ended });
+    }
+
+    /// What mpv's `end-file` reason means for this video. mpv says "eof" as
+    /// much for a stream that stopped coming as for one played out, so an end
+    /// well short of a known length is a cut, not a finish.
+    fn ended(&self, reason: Option<&str>) -> Ended {
+        match reason {
+            Some("eof") if self.duration > 0. && self.position < self.duration - END_SLACK => Ended::Cut,
+            Some("eof") => Ended::Finished,
+            Some("error") if self.playing => Ended::Cut,
+            Some("error") => Ended::NotOpened,
+            _ => Ended::Stopped,
+        }
     }
 }
 
@@ -73,7 +91,7 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
         match event["event"].as_str() {
             Some("start-file") => {
                 if let Some(old) = now.take() {
-                    old.finish(false);
+                    old.finish(Ended::Stopped);
                 }
                 // Loads replaced before they started never get a start-file
                 // of their own: they are over.
@@ -91,7 +109,8 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
             }
             Some("end-file") => {
                 if let Some(old) = now.take() {
-                    old.finish(event["reason"] == "eof");
+                    let ended = old.ended(event["reason"].as_str());
+                    old.finish(ended);
                 }
                 // Nothing more to play: closed unless something comes soon.
                 let queue = mpv.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

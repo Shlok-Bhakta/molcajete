@@ -150,7 +150,7 @@ impl Video {
     /// It never started (given up on before mpv opened it, or mpv went):
     /// its controls can go, and there is nothing to tell Jellyfin.
     fn give_up(self) {
-        (self.on_event)(self.playback, PlayerEvent::Exited { finished: false });
+        (self.on_event)(self.playback, PlayerEvent::Exited { ended: Ended::Stopped });
     }
 }
 
@@ -279,6 +279,20 @@ pub(super) fn file_options(start: u64, title: &str, picks: &[(&str, String)]) ->
     options.join(",")
 }
 
+/// How a video came to be over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Played to the end of the file.
+    Finished,
+    /// Stopped, replaced, or mpv went: nothing to say about it.
+    Stopped,
+    /// The stream stopped coming partway through, as when the network drops
+    /// or Jellyfin goes away. mpv calls that the end of the file too.
+    Cut,
+    /// It never started playing: what Jellyfin sent could not be opened.
+    NotOpened,
+}
+
 /// What the player overlay needs to know, sent as it changes.
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
@@ -289,9 +303,9 @@ pub enum PlayerEvent {
     /// whenever the chosen one changes.
     Tracks(Vec<Track>),
     /// This video is over (it ended, was stopped or replaced, failed, or mpv
-    /// exited): its controls can go. `finished` is true when it played to the
-    /// end of the file. mpv itself may stay open for the next video.
-    Exited { finished: bool },
+    /// exited): its controls can go, and `ended` says how. mpv itself may
+    /// stay open for the next video.
+    Exited { ended: Ended },
     /// The final position has been reported (or the report gave up): watch
     /// data can be reloaded.
     Stopped,
@@ -662,7 +676,7 @@ fn run(
         std::mem::take(&mut queue.waiting)
     };
     if let Some(now) = playing {
-        now.finish(false);
+        now.finish(Ended::Stopped);
     }
     left.into_iter().for_each(Video::give_up);
     if let Some(video) = failed {
@@ -792,7 +806,7 @@ mod tests {
                     on_event: std::sync::Arc::new(move |playback, event| {
                         let said = match event {
                             PlayerEvent::Position { position, .. } => format!("{playback} at {position}"),
-                            PlayerEvent::Exited { finished } => format!("{playback} over, finished {finished}"),
+                            PlayerEvent::Exited { ended } => format!("{playback} over, {ended:?}"),
                             other => format!("{playback} {other:?}"),
                         };
                         heard.lock().unwrap().push(said);
@@ -812,7 +826,7 @@ mod tests {
     #[test]
     fn a_load_mpv_refuses_gives_the_video_up() {
         let heard = heard(&[(5, None)], &[json!({"request_id": 5, "error": "loading failed"})]);
-        assert_eq!(heard, ["5 over, finished false"]);
+        assert_eq!(heard, ["5 over, Stopped"]);
     }
 
     #[test]
@@ -825,17 +839,56 @@ mod tests {
             json!({"event": "property-change", "id": 1, "data": 12.5}),
             json!({"event": "end-file", "reason": "eof"}),
         ];
-        assert_eq!(heard(&[(7, None)], &events), ["7 at 12.5", "7 over, finished true"]);
+        assert_eq!(heard(&[(7, None)], &events), ["7 at 12.5", "7 over, Finished"]);
         // Stopped rather than played to the end: not finished.
         let stopped = [events[0].clone(), events[1].clone(), events[3].clone(), json!({"event": "end-file", "reason": "stop"})];
-        assert_eq!(heard(&[(7, None)], &stopped), ["7 at 12.5", "7 over, finished false"]);
+        assert_eq!(heard(&[(7, None)], &stopped), ["7 at 12.5", "7 over, Stopped"]);
+    }
+
+    #[test]
+    fn a_stream_that_stops_coming_is_cut_not_finished() {
+        // mpv says "eof" both when the stream from Jellyfin stops partway
+        // (measured: at 19.1 s of a 60 s file served with its full length but
+        // cut off at a third) and when the file really is played out.
+        let ended_at = |position: f64, duration: f64, reason: &str| {
+            let events = [
+                json!({"request_id": 7, "error": "success", "data": {"playlist_entry_id": 1}}),
+                json!({"event": "start-file", "playlist_entry_id": 1}),
+                json!({"event": "property-change", "id": 3, "data": duration}),
+                json!({"event": "property-change", "id": 1, "data": position}),
+                json!({"event": "end-file", "reason": reason}),
+            ];
+            heard(&[(7, None)], &events).pop().unwrap()
+        };
+        assert_eq!(ended_at(19.125, 60., "eof"), "7 over, Cut");
+        assert_eq!(ended_at(59.916667, 60., "eof"), "7 over, Finished");
+        // Into the credits counts as watched to the end.
+        assert_eq!(ended_at(1420., 1440., "eof"), "7 over, Finished");
+        assert_eq!(ended_at(600., 1440., "eof"), "7 over, Cut");
+        // mpv giving up on a stream that was playing.
+        assert_eq!(ended_at(600., 1440., "error"), "7 over, Cut");
+        // Put away by the viewer: nothing to say, wherever it was.
+        assert_eq!(ended_at(600., 1440., "stop"), "7 over, Stopped");
+        assert_eq!(ended_at(600., 1440., "quit"), "7 over, Stopped");
+    }
+
+    #[test]
+    fn a_stream_that_never_opened_is_said_so() {
+        // Measured: mpv's end for a URL nothing answers on.
+        let events = [
+            json!({"request_id": 7, "error": "success", "data": {"playlist_entry_id": 1}}),
+            json!({"event": "start-file", "playlist_entry_id": 1}),
+            json!({"event": "property-change", "id": 1, "data": null}),
+            json!({"event": "end-file", "reason": "error", "file_error": "loading failed"}),
+        ];
+        assert_eq!(heard(&[(7, None)], &events), ["7 over, NotOpened"]);
     }
 
     #[test]
     fn a_load_replaced_before_it_started_is_over() {
         // Two loads went out; mpv started the second, so the first never will.
         let events = [json!({"event": "start-file", "playlist_entry_id": 2}), json!({"event": "property-change", "id": 1, "data": 3.0})];
-        assert_eq!(heard(&[(1, Some(1)), (2, Some(2))], &events), ["1 over, finished false", "2 at 3"]);
+        assert_eq!(heard(&[(1, Some(1)), (2, Some(2))], &events), ["1 over, Stopped", "2 at 3"]);
     }
 
     #[test]
