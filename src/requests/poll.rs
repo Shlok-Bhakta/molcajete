@@ -190,14 +190,26 @@ mod tests {
     use std::io::{Read, Write};
 
     /// A server on a port of its own that answers one request with `status`
-    /// and `body`; its address.
-    fn answering(status: u16, body: &'static str) -> String {
+    /// and `body` (or, with none, hangs up without answering); its address.
+    /// It waits at most a few seconds for the request, then goes.
+    fn answering(answer: Option<(u16, &'static str)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut request = [0u8; 4096];
-                let _ = stream.read(&mut request);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            if let Some((status, body)) = answer {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
@@ -215,14 +227,14 @@ mod tests {
         // SABnzbd takes its key in the address, and its errors (and a
         // failed request's) can quote the address: every message is fixed.
         let cases = [
-            (answering(200, r#"{"queue": {"slots": []}}"#), Ok(())),
-            (answering(200, r#"{"error": "API Key Incorrect"}"#), Err("The API key was not accepted".to_string())),
+            (answering(Some((200, r#"{"queue": {"slots": []}}"#))), Ok(())),
+            (answering(Some((200, r#"{"error": "API Key Incorrect"}"#))), Err("The API key was not accepted".to_string())),
             (
-                answering(200, r#"{"error": "Not available for 0123456789abcdef0123456789abcdef"}"#),
+                answering(Some((200, r#"{"error": "Not available for 0123456789abcdef0123456789abcdef"}"#))),
                 Err("SABnzbd answered with an error".to_string()),
             ),
-            (answering(401, "{}"), Err("The API key was not accepted".to_string())),
-            (answering(500, "{}"), Err("The server answered 500".to_string())),
+            (answering(Some((401, "{}"))), Err("The API key was not accepted".to_string())),
+            (answering(Some((500, "{}"))), Err("The server answered 500".to_string())),
         ];
         for (url, want) in cases {
             let got = sabnzbd_at(url).map(|_| ());
@@ -231,10 +243,9 @@ mod tests {
                 assert!(!error.contains(KEY), "{error}");
             }
         }
-        // Nothing listening: the address alone, never the key.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
+        // No answer at all (a server that hangs up): the address alone,
+        // never the key.
+        let url = answering(None);
         let error = sabnzbd_at(url.clone()).unwrap_err();
         assert_eq!(error, format!("Could not reach {url}"));
         assert!(!error.contains(KEY));
