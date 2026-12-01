@@ -12,10 +12,10 @@ const END_SLACK: f64 = 30.;
 const END_SHARE: f64 = 0.05;
 const END_FLOOR: f64 = 2.;
 
-/// How far before a resume's saved position its keyframe start may land and
-/// still be reported as the saved position (`Now::reported_position`): more
-/// than the gap between keyframes in any usual encode.
-const RESUME_SLACK: f64 = 20.;
+/// How far past a resume's saved position playing must be to have reached
+/// it. mpv can give back the position asked for, exactly, before it has
+/// landed anywhere; a position this far past it is real.
+const PASSED: f64 = 0.5;
 
 /// The video mpv is playing, as the reader follows it.
 pub(super) struct Now {
@@ -31,12 +31,22 @@ pub(super) struct Now {
     tracks: Vec<Track>,
     /// The saved tracks have been picked (choices.rs), or there are none.
     picked: bool,
-    /// The saved position of a resume, until playing reaches it. A resume
-    /// starts at the keyframe before it (`file_options`), and stopping in
-    /// those few seconds must not move the bookmark back, or clear it.
+    /// The saved position of a resume, until playing passes it or anything
+    /// seeks. A resume starts at the keyframe before it (`file_options`),
+    /// and stopping in those seconds must not move the bookmark back, or
+    /// clear it.
     resume: Option<f64>,
-    /// The first frame is in (mpv's first `playback-restart`).
-    restarted: bool,
+    /// mpv's `seek` events for this video: the first is its start.
+    seeks: u32,
+    /// A seek other than the start's has finished: the hold ends with the
+    /// next position, where mpv now is.
+    moved: bool,
+    /// A seek is on its way (a `seek` without its `playback-restart` yet):
+    /// mpv's positions meanwhile can be its target, or where it landed.
+    seeking: bool,
+    /// mpv has given a position since its last `seek` event: one from that
+    /// seek, not from before it.
+    fresh: bool,
 }
 
 impl Now {
@@ -54,17 +64,51 @@ impl Now {
             reported: Instant::now(),
             tracks: Vec::new(),
             picked,
-            restarted: false,
+            seeks: 0,
+            moved: false,
+            seeking: false,
+            fresh: false,
         }
     }
 
-    /// Where Jellyfin is told the video is: the saved position while the
-    /// video is just short of it, in the seconds a keyframe start goes
-    /// back. Anywhere farther back (the viewer went back) is where it is.
+    /// Where Jellyfin is told the video is: no less than a resume's saved
+    /// position while it holds, else where mpv says.
     fn reported_position(&self) -> f64 {
-        match self.resume {
-            Some(saved) if (saved - RESUME_SLACK..saved).contains(&self.position) => saved,
-            _ => self.position,
+        self.resume.map_or(self.position, |saved| self.position.max(saved))
+    }
+
+    /// mpv says the video is at `at`. Once no seek is on its way: after a
+    /// seek other than the start's, or past the saved position, the hold is
+    /// over.
+    fn heard_position(&mut self, at: f64) {
+        self.position = at;
+        if !self.seeking && (self.moved || self.resume.is_some_and(|saved| at >= saved + PASSED)) {
+            self.resume = None;
+        }
+        self.fresh = true;
+    }
+
+    /// mpv has started a seek.
+    fn heard_seek(&mut self) {
+        self.seeks = self.seeks.saturating_add(1);
+        self.seeking = true;
+        self.fresh = false;
+    }
+
+    /// mpv has finished a seek, or started playing (`playback-restart`).
+    /// Held only after the start's seek alone: after any other (the
+    /// viewer's, mpv's own keys, a chapter), or with no seek at all (mpv
+    /// refused the start), the place is where mpv is from its next
+    /// position on, as for any seek.
+    fn heard_restart(&mut self) {
+        self.seeking = false;
+        if self.seeks != 1 {
+            // Paused, mpv may have nothing new to say after this: the
+            // position it gave during the seek is where it is.
+            if self.fresh {
+                self.resume = None;
+            }
+            self.moved = true;
         }
     }
 
@@ -148,10 +192,14 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                     mpv.close_when_idle(&queue);
                 }
             }
-            // The first frame is in: positions from now on are where it is.
+            Some("seek") => {
+                if let Some(now) = now.as_mut() {
+                    now.heard_seek();
+                }
+            }
             Some("playback-restart") => {
                 if let Some(now) = now.as_mut() {
-                    now.restarted = true;
+                    now.heard_restart();
                 }
             }
             Some("property-change") => {
@@ -162,12 +210,7 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                 match event["id"].as_u64() {
                     Some(1) => {
                         if let Some(at) = event["data"].as_f64() {
-                            now.position = at;
-                            // Before the first frame mpv gives the place it
-                            // was asked for, not where it landed.
-                            if now.restarted && now.resume.is_some_and(|saved| at >= saved) {
-                                now.resume = None;
-                            }
+                            now.heard_position(at);
                             if !now.playing {
                                 now.playing = true;
                                 crate::timing::note(|| format!("play {}: playing", now.video.playback));
