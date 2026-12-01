@@ -113,7 +113,7 @@ fn write_kept(session: &Session, kept: &str, shelves: &[MediaShelf]) {
         return;
     }
     // What has been watched is nobody else's business.
-    let _ = crate::library::write_atomic(&path, |temp| {
+    let _ = crate::library::write_cache(&path, |temp| {
         std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(temp)?.write_all(&json)
     });
 }
@@ -492,7 +492,7 @@ pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, to
     if !whole_picture(&bytes) {
         return None;
     }
-    crate::library::write_atomic(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
+    crate::library::write_cache(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(path)
 }
 

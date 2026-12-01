@@ -134,20 +134,12 @@ pub fn save(servers: &Servers) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
-    let temp = path.with_extension(format!("json.{}.part", std::process::id()));
     let text = serde_json::to_string_pretty(servers).map_err(|error| error.to_string())?;
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| std::fs::rename(&temp, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written.map_err(|error| error.to_string())
+    // Whole, readable by this user only, and on the disk once saved.
+    crate::library::write_atomic(&path, |temp| {
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(temp)?.write_all(text.as_bytes())
+    })
+    .map_err(|error| error.to_string())
 }
 
 /// Takes a key out of text that may contain it (an error naming the URL it

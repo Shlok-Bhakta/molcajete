@@ -522,7 +522,7 @@ fn download_arrow() -> Option<PathBuf> {
     if !path.exists() {
         fs::create_dir_all(path.parent()?).ok()?;
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M32 10 L32 40"/><path d="M20 29 L32 41 L44 29"/><path d="M12 42 L12 52 L52 52 L52 42"/></g></svg>"##;
-        write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+        write_cache(&path, |temp| fs::write(temp, svg)).ok()?;
     }
     Some(path)
 }
@@ -569,7 +569,7 @@ fn drawn_icon(name: &str, svg: &str) -> Option<PathBuf> {
         let path = dir.join(name);
         if fs::read_to_string(&path).ok().as_deref() != Some(svg) {
             fs::create_dir_all(&dir).ok()?;
-            write_atomic(&path, |temp| fs::write(temp, svg)).ok()?;
+            write_cache(&path, |temp| fs::write(temp, svg)).ok()?;
         }
         Some(path)
     })
@@ -636,28 +636,65 @@ pub fn media_item(media: crate::jellyfin::Media) -> Item {
     }
 }
 
-/// Writes a cache file so that it appears whole or not at all: other threads
-/// take a file that exists as finished. `write` fills a temporary file in the
-/// same folder, which is then renamed over `path`.
+/// Writes a file that must survive: it appears whole or not at all, and once
+/// this returns it is on the disk, so a power cut a moment later leaves the
+/// new file or the old one, never an empty one (as a fresh rename can leave
+/// before the data reaches the disk). `write` fills a temporary file in the
+/// same folder, which is synced, renamed over `path`, and the folder synced.
+/// For state that cannot be made again: the Jellyfin sign-in, settings.
 pub fn write_atomic(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    replace(path, write, Some(&DISK))
+}
+
+/// Writes a cache file so that it appears whole or not at all: other threads
+/// take a file that exists as finished. Not forced to the disk: a cache lost
+/// to a power cut is fetched or made again, and pictures come by the dozen.
+pub fn write_cache(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    replace(path, write, None)
+}
+
+/// How `write_atomic` reaches the disk: a seam for its test.
+struct Disk {
+    sync_file: fn(&Path) -> std::io::Result<()>,
+    rename: fn(&Path, &Path) -> std::io::Result<()>,
+    sync_dir: fn(&Path) -> std::io::Result<()>,
+}
+
+const DISK: Disk = Disk {
+    sync_file: |path| fs::File::open(path)?.sync_all(),
+    rename: |from, to| fs::rename(from, to),
+    sync_dir: |dir| fs::File::open(dir)?.sync_all(),
+};
+
+const NO_SYNC: Disk = Disk { sync_file: |_| Ok(()), rename: |from, to| fs::rename(from, to), sync_dir: |_| Ok(()) };
+
+fn replace(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>, durable: Option<&Disk>) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let disk = durable.unwrap_or(&NO_SYNC);
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy();
     let temp = path.with_file_name(format!(
         ".{name}.{}-{}.part",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = write(&temp).and_then(|()| fs::rename(&temp, path));
+    let written = write(&temp).and_then(|()| (disk.sync_file)(&temp)).and_then(|()| (disk.rename)(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
+        return written;
     }
-    written
+    // The rename itself reaches the disk with the folder. It has happened
+    // either way, so a folder that cannot be synced is no failure to report.
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if let Err(error) = (disk.sync_dir)(dir) {
+        eprintln!("molcajete: could not sync {}: {error}", dir.display());
+    }
+    Ok(())
 }
 
-/// Saves a picture as a JPEG with `write_atomic`.
+/// Saves a picture as a JPEG with `write_cache`.
 pub fn save_jpeg(picture: &image::RgbImage, path: &Path) -> std::io::Result<()> {
-    write_atomic(path, |temp| picture.save_with_format(temp, image::ImageFormat::Jpeg).map_err(std::io::Error::other))
+    write_cache(path, |temp| picture.save_with_format(temp, image::ImageFormat::Jpeg).map_err(std::io::Error::other))
 }
 
 /// A game's tile picture, laid out the way Steam's own library shows a
@@ -825,6 +862,53 @@ mod tests {
         fs::write(&manifest, "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n}\n").unwrap();
         let said = run_launch(&game_command_with("287980", Some(&manifest)), true, true);
         assert_eq!(said, ["steam://rungameid/287980"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_must_survive_reaches_the_disk_before_it_replaces_the_old_one() {
+        use std::cell::RefCell;
+        thread_local!(static DONE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        let disk = Disk {
+            sync_file: |path| {
+                DONE.with(|done| done.borrow_mut().push(format!("sync {}", path.file_name().unwrap().to_string_lossy().split('.').nth(1).unwrap())));
+                Ok(())
+            },
+            rename: |from, to| {
+                DONE.with(|done| done.borrow_mut().push(format!("rename to {}", to.file_name().unwrap().to_string_lossy())));
+                fs::rename(from, to)
+            },
+            sync_dir: |dir| {
+                DONE.with(|done| done.borrow_mut().push(format!("sync folder {}", dir.file_name().unwrap().to_string_lossy())));
+                Ok(())
+            },
+        };
+        let dir = std::env::temp_dir().join(format!("molcajete-durable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("jellyfin.json");
+        fs::write(&path, b"old").unwrap();
+        replace(&path, |temp| {
+            DONE.with(|done| done.borrow_mut().push("write".into()));
+            fs::write(temp, b"new")
+        }, Some(&disk))
+        .unwrap();
+        let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(DONE.with(|done| done.take()), ["write", "sync jellyfin", "rename to jellyfin.json", &format!("sync folder {folder}")]);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+
+        // A temporary file that cannot be synced never replaces the old one.
+        let failing = Disk { sync_file: |_| Err(std::io::Error::other("disk gone")), ..disk };
+        assert!(replace(&path, |temp| fs::write(temp, b"newer"), Some(&failing)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no part left behind");
+        // A folder that cannot be synced: the file is in place all the same.
+        let no_folder = Disk { sync_dir: |_| Err(std::io::Error::other("not supported")), ..disk };
+        replace(&path, |temp| fs::write(temp, b"newest"), Some(&no_folder)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"newest");
+        // And for real.
+        write_atomic(&path, |temp| fs::write(temp, b"real")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"real");
         fs::remove_dir_all(&dir).unwrap();
     }
 

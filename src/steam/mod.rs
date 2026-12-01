@@ -280,7 +280,7 @@ pub fn fetch_logo(id: &str) -> Option<bool> {
                     continue;
                 }
                 let path = dir.join(format!("{id}.png"));
-                let saved = fs::create_dir_all(&dir).and_then(|()| crate::library::write_atomic(&path, |temp| fs::write(temp, &bytes)));
+                let saved = fs::create_dir_all(&dir).and_then(|()| crate::library::write_cache(&path, |temp| fs::write(temp, &bytes)));
                 answered(id);
                 return Some(saved.is_ok());
             }
