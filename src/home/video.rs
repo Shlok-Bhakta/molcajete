@@ -176,7 +176,7 @@ impl Home {
             // The made-up playback for screenshots has no mpv to update it.
             let demo = view.demo.is_some();
             let seek = |view: &mut PlayerView, to: f64| {
-                jellyfin::player_command(json!(["seek", to, "absolute"]));
+                jellyfin::player_command(json!(["seek", to, "absolute+exact"]));
                 view.seeked(to);
             };
 
@@ -433,7 +433,7 @@ impl Home {
                 if let Some(at) = view.scrub
                     && view.scrubbed_at.elapsed() >= player::SCRUB_SETTLE
                 {
-                    jellyfin::player_command(serde_json::json!(["seek", at, "absolute"]));
+                    jellyfin::player_command(serde_json::json!(["seek", at, "absolute+exact"]));
                     view.seeked(at);
                     view.scrub = None;
                     cx.notify();

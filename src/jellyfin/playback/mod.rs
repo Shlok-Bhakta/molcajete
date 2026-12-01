@@ -272,9 +272,20 @@ impl Mpv {
 /// mpv's options for one file, quoted as `%length%value` so commas and
 /// brackets in a title cannot break them up: where to start, the title, and
 /// the tracks picked for the show (choices.rs). They apply to that file only.
+///
+/// A resume starts at the keyframe at or before the saved position
+/// (`hr-seek=no`): a precise start decodes everything from that keyframe on
+/// first, about 350 ms for an AV1 episode on the TV against 35 ms, and the
+/// few seconds it goes back are seconds already seen. The player's own seeks
+/// say `exact`, so they stay precise. (Setting `hr-seek` back once the first
+/// frame is in could land on the next file instead, after a quick switch.)
 pub(super) fn file_options(start: u64, title: &str, picks: &[(&str, String)]) -> String {
     let quote = |value: &str| format!("%{}%{value}", value.len());
-    let mut options = vec![format!("start={}", quote(&start.to_string())), format!("force-media-title={}", quote(title))];
+    let mut options = vec![format!("start={}", quote(&start.to_string()))];
+    if start > 0 {
+        options.push(format!("hr-seek={}", quote("no")));
+    }
+    options.push(format!("force-media-title={}", quote(title)));
     options.extend(picks.iter().map(|(option, value)| format!("{option}={}", quote(value))));
     options.join(",")
 }
@@ -824,6 +835,63 @@ mod tests {
         heard.lock().unwrap().clone()
     }
 
+    /// What Jellyfin hears, and what is sent to mpv, for one video resumed
+    /// at `start` as mpv tells `events`.
+    fn resumed(start: f64, events: &[Value]) -> (Vec<Report>, String) {
+        use std::io::{Read as _, Write as _};
+        let mpv = Mpv::new(0);
+        let (reports, heard) = std::sync::mpsc::channel();
+        mpv.queue.lock().unwrap().waiting.push_back(Video {
+            playback: 1,
+            entry: Some(1),
+            start,
+            choice: None,
+            reports,
+            on_event: std::sync::Arc::new(|_, _| {}),
+        });
+        let (sent, mut to_mpv) = UnixStream::pair().unwrap();
+        *mpv.writer.lock().unwrap() = Some(sent);
+        let (mut mpv_side, ours) = UnixStream::pair().unwrap();
+        for event in std::iter::once(&json!({"event": "start-file", "playlist_entry_id": 1})).chain(events) {
+            writeln!(mpv_side, "{event}").unwrap();
+        }
+        drop(mpv_side);
+        drop(watch(&mpv, ours));
+        *mpv.writer.lock().unwrap() = None;
+        let mut commands = String::new();
+        to_mpv.read_to_string(&mut commands).unwrap();
+        (heard.try_iter().collect(), commands)
+    }
+
+    #[test]
+    fn a_resume_from_the_keyframe_before_never_moves_the_bookmark_back() {
+        let position = |at: f64| json!({"event": "property-change", "id": 1, "data": at});
+        let restart = json!({"event": "playback-restart"});
+        let seek = json!({"event": "seek"});
+        let stop = json!({"event": "end-file", "reason": "stop"});
+        let stopped = |start: f64, events: &[Value]| resumed(start, &[events, std::slice::from_ref(&stop)].concat()).0.last().copied();
+        // As mpv tells it: the start seek, the place asked for, the first
+        // frame from the keyframe 9 s before, then stopped before 764.
+        let start = [seek.clone(), position(764.), restart.clone(), position(755.05), position(760.)];
+        let (reports, commands) = resumed(764., &[&start[..], std::slice::from_ref(&stop)].concat());
+        assert_eq!(reports, [(PLAYING, 764., false), (STOPPED, 764., false)]);
+        // Nothing is sent to mpv: `hr-seek=no` stays with this file alone.
+        assert!(commands.is_empty());
+        // mpv seeking by itself near there (ordered chapters) changes nothing.
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), position(758.)]].concat()), Some((STOPPED, 764., false)));
+        // Played past it, then back a little: the real place from then on.
+        assert_eq!(stopped(764., &[&start[..], &[position(770.), seek.clone(), position(761.)]].concat()), Some((STOPPED, 761., false)));
+        // The viewer went well back, even before the first frame: where it is.
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), position(700.)]].concat()), Some((STOPPED, 700., false)));
+        assert_eq!(stopped(764., &[seek.clone(), position(764.), seek, position(600.), restart.clone(), position(601.)]), Some((STOPPED, 601., false)));
+        // Stopped before the first frame: the saved place.
+        assert_eq!(stopped(764., &[position(764.)]), Some((STOPPED, 764., false)));
+        // From the beginning: nothing held.
+        let (reports, commands) = resumed(0., &[json!({"event": "seek"}), position(0.), restart, position(3.), stop]);
+        assert_eq!(reports, [(PLAYING, 0., false), (STOPPED, 3., false)]);
+        assert!(commands.is_empty());
+    }
+
     #[test]
     fn a_load_mpv_refuses_gives_the_video_up() {
         let heard = heard(&[(5, None)], &[json!({"request_id": 5, "error": "loading failed"})]);
@@ -938,7 +1006,7 @@ mod tests {
     fn file_options_survive_commas_and_brackets() {
         assert_eq!(
             file_options(95, "Me, Myself [and I]", &[("alang", "eng,en".into()), ("sid", "no".into())]),
-            "start=%2%95,force-media-title=%18%Me, Myself [and I],alang=%6%eng,en,sid=%2%no"
+            "start=%2%95,hr-seek=%2%no,force-media-title=%18%Me, Myself [and I],alang=%6%eng,en,sid=%2%no"
         );
         // Lengths are in bytes, as mpv counts them.
         assert_eq!(file_options(0, "Café", &[]), "start=%1%0,force-media-title=%5%Café");
@@ -1045,6 +1113,7 @@ mod tests {
                 read_options(&options),
                 [
                     ("start".to_string(), "1234".to_string()),
+                    ("hr-seek".into(), "no".into()),
                     ("force-media-title".into(), title.into()),
                     ("alang".into(), "jpn,ja".into()),
                     ("sid".into(), "no".into()),
