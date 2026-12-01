@@ -74,6 +74,9 @@ pub fn installed(dirs: &[PathBuf]) -> Vec<App> {
             if !seen_ids.insert(id.clone()) {
                 continue;
             }
+            if fs::metadata(&path).is_ok_and(|meta| meta.len() > MOST_DESKTOP_FILE) {
+                continue;
+            }
             let Ok(text) = fs::read_to_string(&path) else { continue };
             if let Some(app) = parse(&id, &text, &desktops, on_path)
                 && seen_names.insert(app.name.to_lowercase())
@@ -185,7 +188,7 @@ pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) ->
     let name = get("Name").filter(|name| !name.is_empty())?.to_string();
     let icon = get("Icon").filter(|icon| !icon.is_empty()).map(String::from);
     let about = get("Comment").or(get("GenericName")).unwrap_or("").to_string();
-    let command = command(exec, &name, icon.as_deref());
+    let command = command(exec, &name, icon.as_deref())?;
     Some(App {
         id: id.to_string(),
         name,
@@ -223,10 +226,18 @@ fn unescape(value: &str) -> String {
     out
 }
 
+/// The longest command a desktop file may come to. A real one is a line;
+/// a damaged one repeating `%c` after a long name could ask for gigabytes,
+/// at every start.
+const MOST_COMMAND: usize = 64 * 1024;
+
+/// The biggest desktop file read (a real one is a few kilobytes).
+const MOST_DESKTOP_FILE: u64 = 1024 * 1024;
+
 /// An `Exec` line as a shell command. The codes for files and URLs are
 /// taken out (nothing is being opened with the app), `%c` is the app's
-/// name, `%i` its icon, and `%%` a plain `%`.
-fn command(exec: &str, name: &str, icon: Option<&str>) -> String {
+/// name, `%i` its icon, and `%%` a plain `%`. None past `MOST_COMMAND`.
+fn command(exec: &str, name: &str, icon: Option<&str>) -> Option<String> {
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let mut out = String::with_capacity(exec.len());
     let mut chars = exec.chars();
@@ -246,8 +257,11 @@ fn command(exec: &str, name: &str, icon: Option<&str>) -> String {
             // Files, URLs, and the desktop file's own place, which is not kept.
             Some(_) | None => {}
         }
+        if out.len() > MOST_COMMAND {
+            return None;
+        }
     }
-    out.trim().to_string()
+    Some(out.trim().to_string())
 }
 
 /// Finds an icon by the name a desktop file gives it (or a path), in the
@@ -370,17 +384,20 @@ mod tests {
 
     #[test]
     fn field_codes_and_escapes() {
-        assert_eq!(command("app --name %c %i %k %%done", "It's", Some("app")), r"app --name 'It'\''s' --icon 'app'  %done");
-        assert_eq!(command("app %i", "App", None), "app");
-        assert_eq!(command(r#"run "two  spaces" %U"#, "App", None), r#"run "two  spaces""#);
+        assert_eq!(command("app --name %c %i %k %%done", "It's", Some("app")).unwrap(), r"app --name 'It'\''s' --icon 'app'  %done");
+        assert_eq!(command("app %i", "App", None).unwrap(), "app");
+        assert_eq!(command(r#"run "two  spaces" %U"#, "App", None).unwrap(), r#"run "two  spaces""#);
         assert_eq!(
-            command(r#"env WINEPREFIX="/home/a/.wine" wine start %f"#, "App", None),
+            command(r#"env WINEPREFIX="/home/a/.wine" wine start %f"#, "App", None).unwrap(),
             r#"env WINEPREFIX="/home/a/.wine" wine start"#
         );
+        // A damaged file asking for gigabytes is left out, not built.
+        let name = "n".repeat(64 * 1024);
+        assert_eq!(command(&"%c".repeat(65_536), &name, None), None);
         assert_eq!(unescape(r"two\swords\\x\q"), r"two words\x\q");
         // As a Wine shortcut has it: the shell then reads `\\` as one backslash.
         let wine = r#"env WINEPREFIX="/p" wine C:\\\\ProgramData\\\\Start\\ Menu\\\\GG.lnk"#;
-        assert_eq!(command(&unescape(wine), "GG", None), r#"env WINEPREFIX="/p" wine C:\\ProgramData\\Start\ Menu\\GG.lnk"#);
+        assert_eq!(command(&unescape(wine), "GG", None).unwrap(), r#"env WINEPREFIX="/p" wine C:\\ProgramData\\Start\ Menu\\GG.lnk"#);
     }
 
     #[test]

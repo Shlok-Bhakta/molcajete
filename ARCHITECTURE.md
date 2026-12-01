@@ -80,7 +80,9 @@ Before anything else, `main` does two things:
   reads a controller. A nested labwc has its own socket and lock.
 - **Reads the last start's health note** (`health.rs`), kept beside the
   lock in XDG_RUNTIME_DIR. Each start writes `starting`, and removes the
-  note once it has run 10 s (the console's own count, below). A quit on
+  note once it has run 10 s (the console's own count, below) and drawn its
+  first frame (a start slow to open its window has not read its kept
+  shelves yet). A quit on
   purpose (an update's restart, Settings' restart) or a SIGTERM in that
   time writes `stopped`; a panic on the main thread or a SIGABRT writes a
   crash marker beside it, which nothing else writes.
@@ -101,8 +103,10 @@ time before is deleted once the start is under way.
 Bad kept state therefore costs one quick exit, never three. `stopped` or
 no note counts for nothing, a power cut empties XDG_RUNTIME_DIR, and a
 note older than ten minutes (left by a version without this) is ignored.
-A test copy only says what it would set aside, unless
-`MOLCAJETE_TEST_HEALTH` is set. A panic on the main thread ends the
+A test copy only says what it would set aside, and leaves the note
+alone for the real start next, unless `MOLCAJETE_TEST_HEALTH` is set.
+Desktop files read at start are bounded too (a damaged one could ask for
+gigabytes of command line). A panic on the main thread ends the
 process at once (exit 101): unwound, it dropped the window through the
 NVIDIA driver over a half-closed Wayland connection, which was seen to
 hang for seconds (a frozen TV that nothing restarts) or die of SIGSEGV;

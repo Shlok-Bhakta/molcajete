@@ -6,7 +6,9 @@
 //! shelf once was) would do that by itself.
 //!
 //! So each start leaves a note beside its display's lock, in XDG_RUNTIME_DIR:
-//! `starting` for its first `QUICK`, after which the note goes. A quit on
+//! `starting` until it has run `QUICK` and drawn its first frame (one slow
+//! to open its window has not read its kept shelves yet), after which the
+//! note goes. A quit on
 //! purpose (an update's restart, Settings' restart) or a SIGTERM (a `kill`)
 //! in that time writes `stopped`. A panic on the main thread or a SIGABRT
 //! writes a crash marker beside it, which no other write touches.
@@ -99,9 +101,14 @@ fn set_aside(path: &Path) -> Option<PathBuf> {
         let inside = path.join(".set-aside");
         let _ = std::fs::remove_dir_all(&inside);
         std::fs::create_dir(&inside)?;
+        // Every entry, whatever one of them does: what cannot be moved (a
+        // mount itself) is a cache, and deleted, or left if even that fails.
         for entry in std::fs::read_dir(path)?.flatten() {
-            if entry.file_name() != ".set-aside" {
-                std::fs::rename(entry.path(), inside.join(entry.file_name()))?;
+            if entry.file_name() == ".set-aside" {
+                continue;
+            }
+            if std::fs::rename(entry.path(), inside.join(entry.file_name())).is_err() {
+                let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
             }
         }
         Ok(())
@@ -124,8 +131,14 @@ struct Note {
 }
 
 static NOTE: OnceLock<Note> = OnceLock::new();
-/// Set once the start has run `QUICK`: an exit after is not a quick one.
+/// Set once the start has run `QUICK` and drawn its first frame: an exit
+/// after is not a quick one.
 static PAST: AtomicBool = AtomicBool::new(false);
+/// Set as a panic on the main thread begins: a SIGTERM then is no stop on
+/// purpose, and writes nothing over the crash on its way.
+static PANICKING: AtomicBool = AtomicBool::new(false);
+/// Set at the first frame (`first_frame`).
+static DREW: AtomicBool = AtomicBool::new(false);
 
 /// Writes `text` to `path` and syncs it, so it is there for the next start
 /// whatever ends this one (XDG_RUNTIME_DIR is normally memory, where the
@@ -161,16 +174,17 @@ pub fn start(lock: &Path) -> bool {
     };
     let (path, crashed_path) = (beside(".health"), beside(".crashed"));
     let died = read(fresh(&path).as_deref(), fresh(&crashed_path).is_some()) == Last::Died;
-    let _ = std::fs::remove_file(&crashed_path);
+    // A test copy (its HOME may be the real one) only says what it would
+    // do, and leaves the note and marker alone, for the real start next.
     let test_copy = crate::dry_launch() && std::env::var_os("MOLCAJETE_TEST_HEALTH").is_none_or(|value| value.is_empty());
-    let mut older = None;
-    if let Some(cache) = kept_cache().filter(|_| died) {
-        if test_copy {
+    if test_copy {
+        if let Some(cache) = kept_cache().filter(|_| died) {
             eprintln!("molcajete: test copy: would set aside {} (the last start died soon after starting)", cache.display());
-        } else {
-            older = set_aside(&cache);
         }
+        return died;
     }
+    let _ = std::fs::remove_file(&crashed_path);
+    let older = kept_cache().filter(|_| died).and_then(|cache| set_aside(&cache));
     let (Ok(c_path), Ok(c_crashed_path)) =
         (CString::new(path.as_os_str().as_encoded_bytes()), CString::new(crashed_path.as_os_str().as_encoded_bytes()))
     else {
@@ -188,6 +202,7 @@ pub fn start(lock: &Path) -> bool {
         // thread's is its own.
         let main = std::thread::current().name() == Some("main");
         if main {
+            PANICKING.store(true, Ordering::SeqCst);
             // Whatever below might block (stderr into a full pipe, say),
             // the process is gone in three seconds: SIGALRM ends it.
             unsafe { libc::alarm(3) };
@@ -224,15 +239,20 @@ pub fn start(lock: &Path) -> bool {
         libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
     }
+    // The copy set aside the time before, now that the start is under way,
+    // on a thread of its own: hundreds of pictures take a while.
+    if let Some(older) = older {
+        std::thread::Builder::new().name("set aside".into()).spawn(move || std::fs::remove_dir_all(older)).ok();
+    }
+    // Past its time once it has run `QUICK` and drawn its first frame:
+    // a start slow to open its window has not read its kept shelves yet.
+    let started = std::time::Instant::now();
     std::thread::Builder::new()
         .name("health".into())
         .spawn(move || {
-            // The copy set aside the time before, now that the start is
-            // under way.
-            if let Some(older) = older {
-                let _ = std::fs::remove_dir_all(older);
+            while started.elapsed() < QUICK || !DREW.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
             }
-            std::thread::sleep(QUICK);
             PAST.store(true, Ordering::SeqCst);
             if let Some(note) = NOTE.get() {
                 let _ = std::fs::remove_file(&note.path);
@@ -241,6 +261,12 @@ pub fn start(lock: &Path) -> bool {
         })
         .ok();
     died
+}
+
+/// The first frame is being drawn (`start` waits for it as well as its
+/// time).
+pub fn first_frame() {
+    DREW.store(true, Ordering::SeqCst);
 }
 
 /// Quitting on purpose (an update's restart, Settings' restart): not a
@@ -267,6 +293,7 @@ extern "C" fn on_abort(signal: libc::c_int) {
 /// ended by the signal as it would have been.
 extern "C" fn on_term(signal: libc::c_int) {
     if !PAST.load(Ordering::SeqCst)
+        && !PANICKING.load(Ordering::SeqCst)
         && let Some(note) = NOTE.get()
     {
         write_in_handler(&note.c_path, b"state=stopped\n");
