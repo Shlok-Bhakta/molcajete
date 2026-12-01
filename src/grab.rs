@@ -484,11 +484,12 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
     let now_held = |device: &RawDevice| -> Held {
-        // The time before the state is read, on the clock events are stamped
-        // with: those stamped up to it came before the read and are part of
-        // it. Any after it are new (a key among them is flushed by the read).
-        let taken = stamp_now(steady);
+        // The axes, then the time on the clock events are stamped with: axis
+        // events stamped up to it are part of what was read (the kernel keeps
+        // them queued through the read). Then the keys, which flushes every
+        // key event still queued, so any read after this are new.
         let axes = device.get_abs_state().ok();
+        let taken = stamp_now(steady);
         let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
@@ -604,21 +605,30 @@ pub struct Held {
 
 /// Passes one batch of events read together to `pad`, and returns the
 /// presses. After a drop (SYN_DROPPED) the pad catches up with `now_held`,
-/// the device's state read then. Events stamped at or before that read are
-/// already part of it, wherever they turn up (the rest of this batch, the
-/// lost packet's tail, axis events the kernel kept queued through the read),
-/// and are skipped rather than counted twice. Everything stamped after it is
-/// new.
+/// the device's state read then. What is already part of that read is
+/// skipped rather than counted twice: the rest of this batch, and axis
+/// events stamped before it, wherever they turn up (the lost packet's tail,
+/// ones the kernel kept queued through the read). Everything else is new.
 fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
     let mut keys = Vec::new();
+    // The rest of the batch a drop came in was read before the catch-up, and
+    // is part of it.
+    let mut caught_up_in_batch = false;
     for raw in batch {
         match raw {
             Raw::Dropped => {
                 let held = now_held();
                 pad.resync(&held);
                 pad.older_than = Some((held.taken, (!held.steady).then(|| now + OLDER_FOR)));
+                caught_up_in_batch = true;
             }
             Raw::Report => {}
+            // A button read in a later batch is always new: reading the keys
+            // flushed the ones queued before (whatever their stamps say; a
+            // driver may stamp a packet before reporting it).
+            Raw::Input(Input::Button(..), _) if caught_up_in_batch => {}
+            Raw::Input(input @ Input::Button(..), _) => keys.extend(pad.input(input, now)),
+            // Axes go by their stamps: older than the read, already part of it.
             Raw::Input(input, stamp) => {
                 if let Some((taken, until)) = pad.older_than {
                     if stamp <= taken && until.is_none_or(|until| now < until) {
@@ -743,6 +753,21 @@ mod tests {
     }
 
     #[test]
+    fn a_button_read_after_the_catch_up_counts_whatever_its_stamp() {
+        let now = Instant::now();
+        let button = |code, down| Input::Button(code, down);
+        // The read saw Select held; the driver stamped Select's release
+        // before the read but reported it after (the keys' read flushed
+        // everything queued before it). The release counts, so the next
+        // Start alone is Enter, not Home.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT]) });
+        assert!(feed(&mut pad, [at(button(KeyCode::BTN_SELECT, false), 9), Raw::Report], now, || unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 11), Raw::Report], now, || unreachable!()), Vec::<Key>::new());
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, false), 12), Raw::Report], now, || unreachable!()), vec![Key::Enter]);
+    }
+
+    #[test]
     fn what_the_kernel_kept_queued_through_the_read_changes_nothing() {
         let now = Instant::now();
         let axis = |code, value| Input::Axis(code, value);
@@ -791,8 +816,8 @@ mod tests {
         feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(100_000), ..Held::default() });
         // Stamped "before" the read because the clock went back: skipped at
         // first, but not for long.
-        assert!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 5)], now, || unreachable!()).is_empty());
-        assert_eq!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 6)], now + ms(2_000), || unreachable!()), vec![Key::Press]);
+        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 5)], now, || unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, -1), 6)], now + ms(2_000), || unreachable!()), vec![Key::Move(Dir::Left)]);
     }
 
     #[test]
