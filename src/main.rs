@@ -57,6 +57,13 @@ fn main() {
     // Safe: nothing else is running yet.
     unsafe { std::env::remove_var("LD_LIBRARY_PATH") };
 
+    // Started as YouTube's helper, which holds its Chrome's DevTools pipe
+    // (youtube.rs): no window of its own, only Chrome's.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(url) = youtube::helper(&args) {
+        std::process::exit(youtube::run_helper(url));
+    }
+
     timing::note(|| "start".into());
     let windowed = std::env::args().any(|arg| arg == "--windowed");
     settings::prefs::apply();

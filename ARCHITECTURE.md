@@ -19,7 +19,7 @@ One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
 | `keyboard.rs`, `keyboard/` | The on-screen keyboard window and layout; it types through a uinput keyboard. |
 | `windows.rs`, `toplevel.rs` | What is on screen: the compositor's window list and the front file (below). |
 | `library.rs`, `apps.rs`, `steam/` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them). |
-| `dial.rs`, `youtube.rs` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome. |
+| `dial.rs`, `youtube.rs`, `youtube/` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome, started by a helper (`molcajete --youtube <url>`) that holds Chrome's DevTools pipe and puts `shim.js` in every page (`devtools.rs`). |
 | `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show. |
 | `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache (only the last frame's pictures while away), motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. |
 
@@ -82,6 +82,8 @@ controls window, a GPUI layer-shell overlay. A spare mpv waits minimized
 with its GPU ready; the home screen brings it forward on the video's first
 report. After a minute behind a game or an app it closes, and opens again
 when the home screen is back in front. Every mpv dies with the home screen.
+YouTube does not: its Chrome lives as long as its helper process, which
+outlives the home screen, and the next home screen finds its window again.
 
 ## How a merge reaches the TV
 

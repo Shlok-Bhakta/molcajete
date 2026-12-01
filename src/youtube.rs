@@ -5,9 +5,34 @@
 //! plays without ads.
 //!
 //! It runs in Chrome, in a profile of its own (so it stays signed in and
-//! never mixes with the Browser tile's tabs), in kiosk mode, and with a TV's
-//! user agent: given a desktop one, youtube.com/tv sends the browser to the
-//! desktop site instead.
+//! never mixes with the Browser tile's tabs), in kiosk mode, and as a TV,
+//! which takes three things, or YouTube sends the desktop site, or the TV
+//! site with blurry pictures and video capped at 720p:
+//!
+//! - A real TV's user agent (Cobalt, YouTube's own TV browser, on a Sony
+//!   BRAVIA). With a made-up one YouTube takes it for a generic smart TV and
+//!   sends 320x180 thumbnails, stretched across the screen.
+//! - Video decoded on the Intel GPU, through VA-API, when there is one
+//!   (`intel_render_node`). On the NVIDIA card, which drives the screen,
+//!   Chrome cannot decode in hardware, says so when the player asks, and
+//!   the player caps itself (AV1 at 1080p, among others).
+//! - `youtube/shim.js` in every page: the player asks whether 60 fps (or
+//!   4K, or HDR) plays by adding `framerate=`, `width=` and so on to
+//!   MediaSource.isTypeSupported, and a desktop Chrome says yes to anything
+//!   (even 9999 fps), so the player trusts none of it and keeps to 30 fps,
+//!   which for most 4K videos means 720p. The shim answers as a 4K SDR TV.
+//!
+//! Chrome 158 ignores --load-extension, so the shim goes in over Chrome's
+//! DevTools protocol, on a pipe (devtools.rs). A script added that way lasts
+//! as long as the connection, and Chrome quits when the pipe closes, so a
+//! small process holds the pipe for Chrome's whole life: this same program,
+//! run as `molcajete --youtube <url>` (`helper`, from main.rs), which starts
+//! Chrome and exits with it. It is a process of its own, not a thread of the
+//! home screen's, so YouTube survives the home screen restarting (after an
+//! update, say) and keeps playing in 4K, as it always has; a thread would
+//! have taken it down with every restart. Unlike an mpv left behind (which
+//! once sat black in front of the next home screen), a YouTube left behind
+//! is found again by its window, and the home screen goes on as its remote.
 //!
 //! While it is in front the home screen keeps the controllers and presses
 //! the keys a TV remote would (see `remote_key`), so the controller works
@@ -18,7 +43,9 @@
 //! Phones cast to it through dial.rs, or by pairing in YouTube's own
 //! Settings > Link with TV code.
 
-use std::path::PathBuf;
+mod devtools;
+
+use std::path::{Path, PathBuf};
 
 use evdev::KeyCode;
 
@@ -42,24 +69,104 @@ fn profile_flag() -> String {
     format!("--user-data-dir={}", profile().display())
 }
 
+/// The user agent of a real TV: Cobalt (YouTube's own TV browser) on a Sony
+/// BRAVIA 4K. YouTube sends it 720p thumbnails and every video format.
+const USER_AGENT: &str = "Mozilla/5.0 (Linux armeabi-v7a; Android 9) Cobalt/22.lts.3.306369-gold (unlike Gecko) \
+     v8/8.8.278.17-jit gles Starboard/13, Sony_ATV_armeabi-v7a_2020/PTT1.190515.001.S70 (Sony, BRAVIA 4K VH2, Wired)";
+
+/// The flag that starts YouTube's helper (`helper`).
+const HELPER_FLAG: &str = "--youtube";
+
 /// A shell command that opens `url` (YouTube's TV interface, perhaps with a
-/// phone's pairing code) in YouTube's own Chrome.
-///
-/// The user agent is a TV's (Samsung's Tizen) on top of the Chrome that is
-/// really running, read at launch, so YouTube offers the video formats this
-/// Chrome can play. Without a TV in it youtube.com/tv sends Chrome to the
-/// desktop site.
+/// phone's pairing code) in YouTube's own Chrome: this program, as its
+/// helper, which starts Chrome and holds its DevTools pipe. The profile flag
+/// rides along unused, so `stop_and_wait` finds a YouTube that is still
+/// starting, before its Chrome is there.
 pub fn command(url: &str) -> String {
-    format!(
-        "v=$(google-chrome-stable --version 2>/dev/null | grep -o '[0-9][0-9]*' | head -1); \
-         exec google-chrome-stable {profile} --class={APP_ID} --ozone-platform=wayland --kiosk \
-         --no-first-run --no-default-browser-check --hide-crash-restore-bubble \
-         --autoplay-policy=no-user-gesture-required \
-         --user-agent=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${{v:-150}}.0.0.0 Safari/537.36 SMART-TV; Tizen 6.0\" \
-         {url}",
-        profile = quote(&profile_flag()),
-        url = quote(url),
-    )
+    let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("molcajete"));
+    format!("exec {} {HELPER_FLAG} {} {}", quote(&program.to_string_lossy()), quote(url), quote(&profile_flag()))
+}
+
+/// The page to open, when this copy was started as YouTube's helper
+/// (`molcajete --youtube <url>`).
+pub fn helper(args: &[String]) -> Option<&str> {
+    match args {
+        [_, flag, url, ..] if flag == HELPER_FLAG => Some(url),
+        _ => None,
+    }
+}
+
+/// YouTube's helper: starts its Chrome on `url`, gives every page the shim,
+/// and returns Chrome's exit code once it has gone (127 if Chrome is not
+/// installed and 126 if it cannot run, as from a shell, so the tile says so).
+pub fn run_helper(url: &str) -> i32 {
+    let intel = intel_render_node(Path::new("/sys/class/drm"));
+    let mut chrome = std::process::Command::new("google-chrome-stable");
+    chrome.args(chrome_args(intel.as_deref()));
+    if intel.is_some() {
+        chrome.env("LIBVA_DRIVER_NAME", "iHD");
+    }
+    match devtools::run(chrome, url) {
+        Ok(status) => status.code().unwrap_or(0),
+        Err(error) => {
+            eprintln!("molcajete: youtube: could not start Chrome: {error}");
+            match error.kind() {
+                std::io::ErrorKind::NotFound => 127,
+                std::io::ErrorKind::PermissionDenied => 126,
+                _ => 1,
+            }
+        }
+    }
+}
+
+/// Chrome's arguments. It opens about:blank, and devtools.rs sends it on to
+/// YouTube once the page has the shim. `intel`: the Intel GPU's render
+/// node, which then decodes video.
+fn chrome_args(intel: Option<&Path>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        &profile_flag(),
+        &format!("--class={APP_ID}"),
+        "--ozone-platform=wayland",
+        "--kiosk",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--hide-crash-restore-bubble",
+        "--autoplay-policy=no-user-gesture-required",
+        &format!("--user-agent={USER_AGENT}"),
+        "--remote-debugging-pipe",
+    ]
+    .map(String::from)
+    .into();
+    if let Some(node) = intel {
+        // VA-API on the Intel GPU (its iHD driver decodes VP9, AV1, HEVC and
+        // H.264), while the NVIDIA card goes on drawing. Its checks are
+        // skipped since they turn down this pairing; it was tried on the TV.
+        args.push(
+            "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiVideoDecoder,VaapiIgnoreDriverChecks"
+                .into(),
+        );
+        args.push(format!("--render-node-override={}", node.display()));
+    }
+    args.push("about:blank".into());
+    args
+}
+
+/// The Intel GPU's render node (`/dev/dri/renderD128`, say), from the
+/// kernel's list under `drm` (`/sys/class/drm`): the first whose driver is
+/// i915 or xe. None on a machine without one.
+fn intel_render_node(drm: &Path) -> Option<PathBuf> {
+    let mut nodes: Vec<String> = std::fs::read_dir(drm)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("renderD"))
+        .collect();
+    nodes.sort();
+    nodes.into_iter().find_map(|name| {
+        let driver = std::fs::read_link(drm.join(&name).join("device/driver")).ok()?;
+        let driver = driver.file_name()?.to_str()?;
+        ["i915", "xe"].contains(&driver).then(|| PathBuf::from("/dev/dri").join(&name))
+    })
 }
 
 /// The page a phone's cast opens: YouTube's TV interface given what the
@@ -139,13 +246,54 @@ mod tests {
     }
 
     #[test]
-    fn the_command_names_its_own_profile_and_window() {
+    fn the_command_starts_the_helper_on_the_page() {
         let command = command("https://www.youtube.com/tv?v=abc");
-        assert!(command.contains("--class=molcajete-youtube"));
-        assert!(command.contains("--kiosk"));
-        assert!(command.contains("/.local/share/molcajete/youtube'"));
-        assert!(command.contains("SMART-TV"));
-        assert!(command.ends_with("'https://www.youtube.com/tv?v=abc'"));
+        assert!(command.starts_with("exec '/"), "{command}");
+        assert!(command.contains(" --youtube 'https://www.youtube.com/tv?v=abc' '--user-data-dir="), "{command}");
+        assert!(command.ends_with("/.local/share/molcajete/youtube'"), "{command}");
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv"])), Some("https://www.youtube.com/tv"));
+        assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv", "--user-data-dir=x"])), Some("https://www.youtube.com/tv"));
+        assert_eq!(helper(&args(&["molcajete"])), None);
+        assert_eq!(helper(&args(&["molcajete", "--windowed"])), None);
+    }
+
+    #[test]
+    fn chrome_is_a_tv_in_its_own_profile_and_window() {
+        let args = chrome_args(None);
+        assert!(args.contains(&"--class=molcajete-youtube".to_string()));
+        assert!(args.contains(&"--kiosk".to_string()));
+        assert!(args.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(args.iter().any(|arg| arg.starts_with("--user-data-dir=") && arg.ends_with("/.local/share/molcajete/youtube")));
+        assert!(args.contains(&format!("--user-agent={USER_AGENT}")));
+        assert!(USER_AGENT.contains("Cobalt/22.lts.3.306369-gold (unlike Gecko) v8/8.8.278.17-jit gles Starboard/13, Sony"));
+        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
+        // No GPU of Intel's, no hardware decode flags: as before.
+        assert!(!args.iter().any(|arg| arg.contains("enable-features") || arg.contains("render-node")));
+
+        let args = chrome_args(Some(Path::new("/dev/dri/renderD128")));
+        assert!(args.contains(&"--render-node-override=/dev/dri/renderD128".to_string()));
+        assert!(args.iter().any(|arg| arg.starts_with("--enable-features=") && arg.contains("VaapiVideoDecoder")));
+        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
+    }
+
+    #[test]
+    fn video_is_decoded_on_the_intel_gpu() {
+        let drm = std::env::temp_dir().join(format!("molcajete-drm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&drm);
+        let node = |name: &str, driver: &str| {
+            std::fs::create_dir_all(drm.join(name).join("device")).unwrap();
+            std::os::unix::fs::symlink(format!("../../../bus/pci/drivers/{driver}"), drm.join(name).join("device/driver")).unwrap();
+        };
+        node("renderD128", "nvidia");
+        node("card0", "i915");
+        assert_eq!(intel_render_node(&drm), None);
+        node("renderD129", "i915");
+        assert_eq!(intel_render_node(&drm), Some(PathBuf::from("/dev/dri/renderD129")));
+        node("renderD130", "xe");
+        assert_eq!(intel_render_node(&drm), Some(PathBuf::from("/dev/dri/renderD129")));
+        std::fs::remove_dir_all(&drm).unwrap();
+        assert_eq!(intel_render_node(&drm), None);
     }
 
     #[test]

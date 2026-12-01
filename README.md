@@ -381,9 +381,13 @@ smart TVs and consoles run: Home with your recommended videos (go back to it
 to refresh), subscriptions, search with its own on-screen keyboard, and
 casting from your phone. It runs in Chrome, full screen, in a profile of its
 own (`~/.local/share/molcajete/youtube`), so it stays signed in and never
-mixes with the Browser tile's tabs. Chrome tells YouTube it is a TV (a Tizen
-user agent on top of the real Chrome version); without that, youtube.com/tv
-sends it to the desktop site.
+mixes with the Browser tile's tabs. Chrome tells YouTube it is a 4K TV: it
+has a real TV's user agent (YouTube's own TV browser, Cobalt, on a Sony
+BRAVIA), decodes video on the Intel GPU when there is one, and answers the
+player's questions about frame rate and resolution as a TV does. Without the
+user agent youtube.com/tv sends it to the desktop site, or sends blurry
+thumbnails; without the rest the player stops at 720p30. Videos play up to
+2160p60, in SDR.
 
 To sign in, choose Sign in in YouTube's menu: it shows a code and a QR code
 for yt.be/activate, which you open on your phone. That is Google's own sign-in
