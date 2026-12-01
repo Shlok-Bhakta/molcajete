@@ -76,6 +76,10 @@ const LIBRARY: Duration = Duration::from_secs(30);
 const NOT_ANSWERING: &str = "Jellyfin is not answering";
 /// What a request says once the server no longer accepts this sign-in.
 pub const SIGNED_OUT: &str = "Jellyfin sign-in expired";
+/// What a request says when the server does not have what was asked for:
+/// an item deleted since it was listed, a Quick Connect code it forgot (or a
+/// proxy in front of a server that went away, which says the same).
+const NOT_FOUND: &str = "Jellyfin could not find it";
 
 /// Whether a failed request says the sign-in was revoked, so the home screen
 /// signs out now rather than at the next start.
@@ -92,6 +96,9 @@ fn words(error: ureq::Error) -> String {
         ureq::Error::StatusCode(502..=504) => NOT_ANSWERING.into(),
         // The server refused the token: revoked, or the user removed.
         ureq::Error::StatusCode(401) => SIGNED_OUT.into(),
+        ureq::Error::StatusCode(404) => NOT_FOUND.into(),
+        // Not "http status: 500" on the screen.
+        ureq::Error::StatusCode(code @ 500..=599) => format!("Jellyfin had a problem ({code})"),
         // The connection lost while the answer was being read as JSON (not
         // an answer too big, which reaches serde as an I/O error too).
         ureq::Error::Json(error) if error.io_error_kind().is_some_and(connection_lost) => NOT_ANSWERING.into(),
@@ -258,7 +265,7 @@ fn sign_in(answer: std::result::Result<(), Option<u16>>) -> SignIn {
 fn quick_connect_words(error: String, waiting: bool) -> String {
     if error == SIGNED_OUT {
         "Quick Connect is turned off".into()
-    } else if waiting && error == ureq::Error::StatusCode(404).to_string() {
+    } else if waiting && error == NOT_FOUND {
         "That code stopped working; try again".into()
     } else {
         error
@@ -352,6 +359,9 @@ mod sign_in_tests {
         assert_eq!(words(ureq::Error::ConnectionFailed), "Jellyfin is not answering");
         assert_eq!(words(ureq::Error::StatusCode(503)), "Jellyfin is not answering");
         assert_ne!(words(ureq::Error::StatusCode(404)), "Jellyfin is not answering");
+        // Said in words, not as a status line.
+        assert_eq!(words(ureq::Error::StatusCode(404)), "Jellyfin could not find it");
+        assert_eq!(words(ureq::Error::StatusCode(500)), "Jellyfin had a problem (500)");
         // A refused sign-in, mid-session, is told apart from everything else.
         assert!(signed_out(&words(ureq::Error::StatusCode(401))));
         for other in [ureq::Error::StatusCode(403), ureq::Error::StatusCode(500), ureq::Error::ConnectionFailed] {
