@@ -328,4 +328,13 @@ mod tests {
         assert_eq!(downloads_beside(&dir.join("media/movies"), ""), vec![dir.join("media/downloads")]);
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn a_bad_mountinfo_never_panics() {
+        for text in crate::fuzz::texts(MOUNTINFO) {
+            bind_source(Path::new("/srv/media"), &text);
+            bind_source(Path::new("/"), &text);
+            bind_source(Path::new(""), &text);
+        }
+    }
 }

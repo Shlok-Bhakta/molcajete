@@ -900,4 +900,57 @@ mod tests {
         assert_eq!((tracks[3].id, tracks[3].selected), (2, true));
         assert!(super::tracks(&Value::Null).is_empty());
     }
+
+    /// What the reader makes of `text` from mpv's socket, for a video waiting.
+    fn heard_text(text: &str) {
+        use std::io::Write as _;
+        let mpv = Mpv::new(0);
+        let (reports, _kept) = std::sync::mpsc::channel();
+        mpv.queue.lock().unwrap().waiting.push_back(Video {
+            playback: 1,
+            entry: Some(1),
+            start: 0.,
+            choice: None,
+            reports,
+            on_event: std::sync::Arc::new(|_, _| {}),
+        });
+        let (mut mpv_side, ours) = UnixStream::pair().unwrap();
+        let writer = {
+            let text = text.to_string();
+            std::thread::spawn(move || {
+                let _ = mpv_side.write_all(text.as_bytes());
+            })
+        };
+        drop(watch(&mpv, ours));
+        let _ = writer.join();
+    }
+
+    #[test]
+    fn bad_words_from_mpv_never_panic() {
+        let events = json!([
+            {"request_id": 1, "error": "success", "data": {"playlist_entry_id": 1}},
+            {"event": "start-file", "playlist_entry_id": 1},
+            {"event": "property-change", "id": 4, "name": "track-list", "data": [
+                {"id": 1, "type": "audio", "lang": "jpn", "title": "Stereo", "demux-channel-count": 2, "selected": true},
+                {"id": 2, "type": "sub", "lang": "eng", "forced": true}
+            ]},
+            {"event": "property-change", "id": 3, "name": "duration", "data": 1440.5},
+            {"event": "property-change", "id": 1, "name": "time-pos", "data": 12.25},
+            {"event": "property-change", "id": 2, "name": "pause", "data": false},
+            {"event": "end-file", "reason": "eof", "playlist_entry_id": 1}
+        ]);
+        let lines = |value: &Value| match value {
+            Value::Array(events) => events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n",
+            other => format!("{other}\n"),
+        };
+        for value in crate::fuzz::values(&events) {
+            heard_text(&lines(&value));
+            if let Some(list) = value.get(2).and_then(|event| event.get("data")) {
+                tracks(list);
+            }
+        }
+        for text in crate::fuzz::texts(&lines(&events)) {
+            heard_text(&text);
+        }
+    }
 }

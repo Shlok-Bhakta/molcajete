@@ -142,4 +142,14 @@ H: Handlers=event7 js5 \n";
         assert_eq!(tidy("Sony Interactive Entertainment DualSense Wireless Controller"), "Sony DualSense Wireless Controller");
         assert_eq!(tidy("Sony Computer Entertainment Wireless Controller"), "Sony Wireless Controller");
     }
+
+    #[test]
+    fn a_bad_device_list_never_panics() {
+        for text in crate::fuzz::texts(DEVICES) {
+            for pad in parse(&text) {
+                tidy(&pad.name);
+            }
+            tidy(&text);
+        }
+    }
 }

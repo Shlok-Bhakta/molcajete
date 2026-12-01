@@ -139,4 +139,13 @@ mod tests {
         assert_eq!(status("").short_version(), "");
         assert_eq!(status("ééééééé").short_version(), "ééééééé");
     }
+
+    #[test]
+    fn a_bad_status_file_never_panics() {
+        for text in crate::fuzz::texts("version=a85fc9e44f69a9830aa4ee694c286b98f8d701d3\nstate=ready\nmessage=Merge pull request #134: x = y\n") {
+            if let Some(status) = parse(&text) {
+                status.short_version();
+            }
+        }
+    }
 }

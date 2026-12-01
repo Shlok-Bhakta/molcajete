@@ -15,7 +15,7 @@ impl Vdf {
     /// Reads as much as makes sense. A file Steam is halfway through writing
     /// just comes out shorter.
     pub fn parse(text: &str) -> Vdf {
-        block(&mut Tokens(text.chars().peekable()))
+        block(&mut Tokens(text.chars().peekable()), 0)
     }
 
     /// The first entry called `key`. Case is ignored: Steam writes "apps" in
@@ -118,23 +118,46 @@ impl Iterator for Tokens<'_> {
     }
 }
 
-fn block(tokens: &mut Tokens) -> Vdf {
+/// The deepest nesting read: Steam's own files go five or six deep. Deeper
+/// blocks are skipped, so a damaged file cannot run the stack out.
+const MAX_DEPTH: usize = 32;
+
+fn block(tokens: &mut Tokens, depth: usize) -> Vdf {
     let mut entries = Vec::new();
     while let Some(token) = tokens.next() {
         let Token::Text(key) = token else {
             // A closing brace ends this block; a stray opening one is skipped
             // with everything inside it.
             if matches!(token, Token::Open) {
-                block(tokens);
+                skip(tokens);
                 continue;
             }
             break;
         };
         match tokens.next() {
             Some(Token::Text(value)) => entries.push((key, Value::Text(value))),
-            Some(Token::Open) => entries.push((key, Value::Block(block(tokens)))),
+            Some(Token::Open) if depth < MAX_DEPTH => entries.push((key, Value::Block(block(tokens, depth + 1)))),
+            Some(Token::Open) => skip(tokens),
             Some(Token::Close) | None => break,
         }
     }
     Vdf(entries)
+}
+
+/// Skips a block whose opening brace has been read, with everything inside
+/// it, without going deeper for each brace.
+fn skip(tokens: &mut Tokens) {
+    let mut open = 1usize;
+    for token in tokens {
+        match token {
+            Token::Open => open += 1,
+            Token::Close => {
+                open -= 1;
+                if open == 0 {
+                    return;
+                }
+            }
+            Token::Text(_) => {}
+        }
+    }
 }

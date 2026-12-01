@@ -494,4 +494,20 @@ H: Handlers=event40 js3 \n";
         let mut watch = LowWatch::default();
         assert_eq!(watch.check(&[pad(4, false)], true), vec![(pad(4, false), Band::Critical)]);
     }
+
+    #[test]
+    fn bad_device_lists_and_state_never_panic() {
+        let joysticks = "I: Bus=0003 Vendor=045e Product=0b12 Version=0509\nN: Name=\"Xbox Wireless Controller\"\nS: Sysfs=/devices/pci0000:00/input/input31\nH: Handlers=event21 js0\n\nI: Bus=0006 Vendor=0000\nN: Name=\"virtual\"\nH: Handlers=js1\n";
+        for text in crate::fuzz::texts(joysticks) {
+            parse_joysticks(&text);
+        }
+        for text in crate::fuzz::texts(r#"{"/sys/class/power_supply/x": "low", "y": "critical", "z": "full"}"#) {
+            parse_warned(&text);
+        }
+        let devices = vec![device("wifi", "connected", "Upstairs"), device("ethernet", "unavailable", "")];
+        for text in crate::fuzz::texts("*:Upstairs:72:WPA2\n :Neighbour:40:WPA3\n") {
+            link_from(&devices, &text);
+            link_from(&[], &text);
+        }
+    }
 }

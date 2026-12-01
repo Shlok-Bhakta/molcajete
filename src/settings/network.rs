@@ -143,19 +143,17 @@ impl Network {
 
 /// Splits one line of terse output into its fields, undoing the escapes.
 pub fn split_terse(line: &str) -> Vec<String> {
-    let mut fields = vec![String::new()];
+    let mut fields = Vec::new();
+    let mut field = String::new();
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    fields.last_mut().unwrap().push(next);
-                }
-            }
-            ':' => fields.push(String::new()),
-            c => fields.last_mut().unwrap().push(c),
+            '\\' => field.extend(chars.next()),
+            ':' => fields.push(std::mem::take(&mut field)),
+            c => field.push(c),
         }
     }
+    fields.push(field);
     fields
 }
 
@@ -601,5 +599,24 @@ mod tests {
         assert!(network.only_wifi_online());
         network.wifi_device = device("wifi", "disconnected");
         assert!(!network.only_wifi_online());
+    }
+
+    #[test]
+    fn bad_nmcli_output_never_panics() {
+        let profiles = profiles();
+        let sample = format!("{WIFI_LIST}\nwlp48s0:wifi:connected:Upstairs\nUpstairs:6c1c0b6e-0000-4000-8000-000000000000:802-11-wireless:wlp48s0\nGENERAL.HWADDR:AA\\:BB\nIP4.ADDRESS[1]:192.168.1.5/24\nIP4.GATEWAY:192.168.1.1\nIP4.DNS[1]:1.1.1.1\nWIFI-PROPERTIES.SPEED:866 Mb/s\nenabled\nenabled\nConnection 'Cafe (5G)' (6c1c0b6e-0000-4000-8000-000000000000) successfully added.\n");
+        for text in crate::fuzz::texts(&sample) {
+            split_terse(&text);
+            parse_wifi_list(&text, &profiles);
+            parse_devices(&text);
+            parse_profiles(&text);
+            parse_details(&text);
+            parse_radio(&text);
+            speed_words(&text);
+            parse_added(&text);
+            join_error(&text);
+            password_fits(&text);
+            password_file(&text);
+        }
     }
 }

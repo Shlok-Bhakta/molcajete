@@ -303,9 +303,8 @@ impl Home {
                     }
                     Row::Output => {
                         if let Some(audio) = quick.audio.as_mut()
-                            && !audio.outputs.is_empty()
+                            && let Some(id) = switch_output(&mut audio.outputs, step)
                         {
-                            let id = switch_output(&mut audio.outputs, step);
                             // The new output's own volume comes back with the read.
                             quick.volume_changed = None;
                             let (events, panel) = (self.events.clone(), quick.alive.clone());
@@ -589,15 +588,18 @@ fn next_volume(volume: f32, muted: bool, step: i32) -> Option<f32> {
 }
 
 /// Makes the output `step` along from the default one (going round) the
-/// default, and returns its id.
-fn switch_output(outputs: &mut [audio::Output], step: i32) -> u32 {
+/// default, and returns its id; none when there are no outputs.
+fn switch_output(outputs: &mut [audio::Output], step: i32) -> Option<u32> {
+    if outputs.is_empty() {
+        return None;
+    }
     let count = outputs.len() as i32;
     let current = outputs.iter().position(|output| output.default).unwrap_or(0) as i32;
     let next = (current + step).rem_euclid(count) as usize;
     for (index, output) in outputs.iter_mut().enumerate() {
         output.default = index == next;
     }
-    outputs[next].id
+    Some(outputs[next].id)
 }
 
 /// A thin track, filled as far as `value` (0 to 1).
@@ -679,10 +681,11 @@ mod tests {
     fn outputs_go_round() {
         let output = |id, default| audio::Output { id, name: format!("out {id}"), default };
         let mut outputs = vec![output(79, true), output(81, false), output(90, false)];
-        assert_eq!(switch_output(&mut outputs, 1), 81);
+        assert_eq!(switch_output(&mut outputs, 1), Some(81));
         assert!(outputs[1].default && !outputs[0].default);
-        assert_eq!(switch_output(&mut outputs, -1), 79);
-        assert_eq!(switch_output(&mut outputs, -1), 90);
+        assert_eq!(switch_output(&mut outputs, -1), Some(79));
+        assert_eq!(switch_output(&mut outputs, -1), Some(90));
+        assert_eq!(switch_output(&mut [], 1), None);
         assert_eq!(outputs.iter().filter(|output| output.default).count(), 1);
     }
 }

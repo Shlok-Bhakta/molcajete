@@ -539,7 +539,7 @@ fn prune_in(dir: &std::path::Path, cap: u64, now: std::time::SystemTime) -> Vec<
 mod tests {
     use serde_json::json;
 
-    use super::{media, picture_name, prune_in, searchable};
+    use super::{MediaShelf, encode, list, media, picture_name, prune_in, searchable};
 
     /// Seconds in Jellyfin's ticks.
     fn ticks(seconds: u64) -> u64 {
@@ -644,5 +644,34 @@ mod tests {
         assert_ne!(picture_name("abc", "Backdrop", Some("9f00aa"), 1920), picture_name("abc", "Backdrop", Some("4b76ce"), 1920));
         assert_eq!(picture_name("abc", "Backdrop", None, 1920), "abc-Backdrop-1920.jpg");
         assert_eq!(picture_name("abc", "Thumb", Some("../x"), 720), "abc-Thumb-720.jpg");
+    }
+
+    #[test]
+    fn bad_items_never_panic() {
+        let sample = json!({
+            "Id": "e6", "Type": "Episode", "Name": "The Hero of the Village", "SeriesName": "Frieren", "SeriesId": "s",
+            "SeasonId": "s1", "ParentIndexNumber": 1, "IndexNumber": 6, "ProductionYear": 2023, "RunTimeTicks": 14_400_000_000u64,
+            "UserData": {"PlaybackPositionTicks": 7_640_130_000u64, "PlayedPercentage": 53.0, "Played": false},
+            "ImageTags": {"Thumb": "t", "Primary": "p"}, "BackdropImageTags": ["b"], "ParentThumbItemId": "show",
+            "ParentThumbImageTag": "t", "Chapters": [{"StartPositionTicks": 0, "Name": "Opening"}],
+            "Trickplay": {"x": {"320": {"Width": 320, "Height": 180, "TileWidth": 10, "TileHeight": 10, "ThumbnailCount": 400, "Interval": 10000}}},
+        });
+        for item in crate::fuzz::values(&sample) {
+            for value in list(&item).iter().chain([&item]) {
+                media(value, None, false);
+            }
+            list(&json!({ "Items": item }));
+        }
+        // Shelves remembered between starts, as read back from the cache.
+        let shelf = MediaShelf { name: "Next up".into(), items: vec![media(&sample, None, false).unwrap()], library: None };
+        let saved = serde_json::to_value(vec![shelf]).unwrap();
+        for value in crate::fuzz::values(&saved) {
+            let _ = serde_json::from_value::<Vec<MediaShelf>>(value);
+        }
+        for text in crate::fuzz::texts(&saved.to_string()) {
+            let _ = serde_json::from_str::<Vec<MediaShelf>>(&text);
+            searchable(&text);
+            encode(&text);
+        }
     }
 }

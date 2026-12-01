@@ -7,6 +7,8 @@ mod choices;
 mod cursor;
 mod detail;
 mod dial;
+#[cfg(test)]
+mod fuzz;
 mod grab;
 mod home;
 mod icons;

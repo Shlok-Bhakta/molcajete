@@ -362,4 +362,27 @@ mod tests {
         assert_eq!(Pick { audio: false, track: Some(sub) }.command(), json!(["set_property", "sid", 3]));
         assert_eq!(Pick { audio: false, track: None }.command(), json!(["set_property", "sid", "no"]));
     }
+
+    #[test]
+    fn a_bad_tracks_file_never_panics() {
+        let choice = Choice { audio: Some(want(Some("eng"), Some("Dub"), false)), subtitles: Some(Subtitles::Off) };
+        let saved = serde_json::to_value(HashMap::from([("show".to_string(), choice)])).unwrap();
+        let tracks = vec![track(1, true, Some("jpn"), None, false, true), track(2, false, Some("eng"), Some("Signs"), true, false)];
+        for value in crate::fuzz::values(&saved) {
+            let Ok(choices) = serde_json::from_value::<HashMap<String, Choice>>(value) else { continue };
+            for choice in choices.values() {
+                options(choice);
+                commands(choice, &tracks);
+                commands(choice, &[]);
+                if let Some(wanted) = &choice.audio {
+                    best(wanted, &tracks);
+                }
+            }
+        }
+        for text in crate::fuzz::texts(&saved.to_string()) {
+            let _ = serde_json::from_str::<HashMap<String, Choice>>(&text);
+            same_language(&text, "en");
+            language_codes(&text);
+        }
+    }
 }

@@ -250,4 +250,18 @@ mod tests {
         assert_eq!(update_words(Some(&status(update::State::Failed, "x")), None), "Fix it");
         assert_eq!(update_words(None, None), "A test build: updates are off");
     }
+
+    #[test]
+    fn bad_system_output_never_panics() {
+        let sample = "NAME=NixOS\nPRETTY_NAME=\"NixOS 26.05 (Yarara)\"\nmodel name\t: 11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz\nMounted on            1B-blocks         Used        Avail\n/                 983349854208 617233805312 316050812928\n/mnt/Media Drive  983349854208 617233805312 316050812928\nNVIDIA GeForce RTX 3060 Laptop GPU, 595.112.07\n";
+        for text in crate::fuzz::texts(sample) {
+            parse_os_release(&text);
+            parse_cpu_model(&text);
+            for drive in parse_df(&text) {
+                drive.label();
+            }
+            parse_gpu_name(&text);
+            short_vendor(&text);
+        }
+    }
 }

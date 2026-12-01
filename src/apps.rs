@@ -417,4 +417,16 @@ mod tests {
         assert_eq!(icon("nothing", &dirs), None);
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn bad_desktop_files_never_panic() {
+        let sample = "[Desktop Entry]\nType=Application\nName=Kodi\nName[de]=Kodi DE\nGenericName=Media Center\n\
+             Comment=Watch and listen\nExec=kodi --standalone %F \"%c\" %% \\\\s\nTryExec=kodi\nIcon=kodi\n\
+             Categories=AudioVideo;Video;TV;\nStartupWMClass=Kodi\nOnlyShowIn=labwc;\nNotShowIn=GNOME;\n\
+             [Desktop Action Fullscreen]\nName=Nope\nExec=other\n";
+        for text in crate::fuzz::texts(sample) {
+            read(&text);
+            parse(&text, &text, std::slice::from_ref(&text), |_| true);
+        }
+    }
 }

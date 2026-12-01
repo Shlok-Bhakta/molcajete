@@ -649,4 +649,15 @@ mod tests {
         let ids: Vec<_> = open.iter().map(|window| (window.app_id.as_str(), window.title.as_str())).collect();
         assert_eq!(ids, [("mpv", "The Apothecary Diaries"), ("molcajete", ""), ("molcajete", "")]);
     }
+
+    #[test]
+    fn bad_wlrctl_output_never_panics() {
+        for text in crate::fuzz::texts("molcajete: molcajete\nmpv: Frieren - E6\nsteam_app_1145360: Hades\ngoogle-chrome:\n") {
+            for code in [None, Some(0), Some(1), Some(-1)] {
+                for window in answer(code, &text).unwrap_or_default() {
+                    known(&window.app_id);
+                }
+            }
+        }
+    }
 }
