@@ -358,7 +358,6 @@ mod sign_in_tests {
         assert_eq!(words(refused), "Jellyfin is not answering");
         assert_eq!(words(ureq::Error::ConnectionFailed), "Jellyfin is not answering");
         assert_eq!(words(ureq::Error::StatusCode(503)), "Jellyfin is not answering");
-        assert_ne!(words(ureq::Error::StatusCode(404)), "Jellyfin is not answering");
         // Said in words, not as a status line.
         assert_eq!(words(ureq::Error::StatusCode(404)), "Jellyfin could not find it");
         assert_eq!(words(ureq::Error::StatusCode(500)), "Jellyfin had a problem (500)");
