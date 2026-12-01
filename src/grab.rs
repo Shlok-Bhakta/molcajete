@@ -475,7 +475,16 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     nonblocking(fd)?;
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
-    let now_held = |device: &RawDevice| -> Held {
+    let now_held = |device: &mut RawDevice| -> Held {
+        // What is still queued happened before now, and is summed up by what
+        // is read next: dropped, so nothing older than that read is played
+        // after it (the kernel keeps axis events through it). A stick that
+        // never rests could keep the queue full, so this stops after a while.
+        for _ in 0..64 {
+            if !device.fetch_events().is_ok_and(|events| events.count() > 0) {
+                break;
+            }
+        }
         let axes = device.get_abs_state().ok();
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
@@ -517,7 +526,8 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
                     _ => return None,
                 })
             });
-            for key in feed(&mut pad, batch, Instant::now(), || now_held(&device)) {
+            let batch: Vec<Raw> = batch.collect();
+            for key in feed(&mut pad, batch, Instant::now(), || now_held(&mut device)) {
                 if send.unbounded_send(key).is_err() {
                     return Ok(());
                 }
@@ -555,10 +565,10 @@ pub struct Held {
 
 /// Passes one batch of events read together to `pad`, and returns the
 /// presses. After a drop (SYN_DROPPED) the pad catches up with `now_held`,
-/// read from the device then. Every event of the batch happened before that
-/// read and is already part of it, so the rest of the batch is skipped
-/// rather than counted twice; the kernel also drops the key events still
-/// queued when the state is read. Everything read after that is new.
+/// which empties the device's queue and then reads its state. Every event
+/// read or queued before that read is part of it, so the rest of the batch
+/// is skipped and the queue thrown away rather than counted twice:
+/// everything read after it is new.
 fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
     let mut keys = Vec::new();
     for raw in batch {
@@ -687,9 +697,9 @@ mod tests {
         let mut stick = Pad::default();
         feed(&mut stick, [Raw::Dropped], now, || Held { left: Some((1., 0.)), ..Held::default() });
         assert!(feed(&mut stick, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.))], now, || unreachable!()).is_empty());
-        // A trigger pulled when the state is read is latched without toggling;
-        // a release and a new pull queued before the read are a real pull,
-        // and toggle once.
+        // A trigger pulled when the state is read is latched without toggling
+        // (anything queued before the read went with it). A release and a new
+        // pull after it are a real pull, and toggle once.
         let mut trigger = Pad::default();
         feed(&mut trigger, [Raw::Dropped], now, || Held { triggers: [Some(1.), None], ..Held::default() });
         assert!(feed(&mut trigger, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.))], now, || unreachable!()).is_empty());
