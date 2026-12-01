@@ -14,7 +14,7 @@ const WINDOW_GRACE: Duration = Duration::from_secs(2);
 /// out or put away.
 fn ended_notice(ended: Ended) -> Option<(&'static str, &'static str)> {
     match ended {
-        Ended::Cut => Some(("The video stopped early", "Jellyfin stopped sending it")),
+        Ended::Cut => Some(("The video stopped early", "The rest of it could not be read")),
         Ended::NotOpened => Some(("The video did not play", "It could not be opened")),
         Ended::Finished | Ended::Stopped => None,
     }
@@ -108,8 +108,8 @@ impl Home {
                 // unless its card was dismissed, in the same mpv window.
                 let finished = ended == Ended::Finished;
                 let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
-                // One the network or Jellyfin cut off says so rather than
-                // just closing.
+                // One cut off (the network, Jellyfin or the disk) or never
+                // opened says so rather than just closing.
                 if let Some((title, detail)) = ended_notice(ended) {
                     self.notify(title, detail, RED);
                 }
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn only_a_video_cut_off_or_never_opened_is_spoken_of() {
-        assert_eq!(ended_notice(Ended::Cut), Some(("The video stopped early", "Jellyfin stopped sending it")));
+        assert_eq!(ended_notice(Ended::Cut), Some(("The video stopped early", "The rest of it could not be read")));
         assert_eq!(ended_notice(Ended::NotOpened), Some(("The video did not play", "It could not be opened")));
         assert_eq!(ended_notice(Ended::Finished), None);
         assert_eq!(ended_notice(Ended::Stopped), None);

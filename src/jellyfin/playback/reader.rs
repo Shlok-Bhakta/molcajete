@@ -4,9 +4,11 @@
 use super::*;
 
 /// How far short of its length a video may end and still count as played to
-/// the end: the last stretch is credits, and mpv's last position comes a
-/// frame or so before the length.
+/// the end: a stream lost in the credits still goes on to the next episode,
+/// and mpv's last position comes a frame or so before the length. At most
+/// `END_SLACK`, and at most `END_SHARE` of a short video.
 const END_SLACK: f64 = 30.;
+const END_SHARE: f64 = 0.05;
 
 /// The video mpv is playing, as the reader follows it.
 pub(super) struct Now {
@@ -49,11 +51,14 @@ impl Now {
     }
 
     /// What mpv's `end-file` reason means for this video. mpv says "eof" as
-    /// much for a stream that stopped coming as for one played out, so an end
-    /// well short of a known length is a cut, not a finish.
+    /// much for a stream that stopped coming as for one played out, so only
+    /// an end at its length is a finish. With no length known there is no
+    /// telling: nothing plays on after it, and nothing is said. (mpv reads
+    /// the length when it opens a file, before it has a position.)
     fn ended(&self, reason: Option<&str>) -> Ended {
         match reason {
-            Some("eof") if self.duration > 0. && self.position < self.duration - END_SLACK => Ended::Cut,
+            Some("eof") if self.duration <= 0. => Ended::Stopped,
+            Some("eof") if self.position < self.duration - END_SLACK.min(self.duration * END_SHARE) => Ended::Cut,
             Some("eof") => Ended::Finished,
             Some("error") if self.playing => Ended::Cut,
             Some("error") => Ended::NotOpened,

@@ -286,8 +286,9 @@ pub enum Ended {
     Finished,
     /// Stopped, replaced, or mpv went: nothing to say about it.
     Stopped,
-    /// The stream stopped coming partway through, as when the network drops
-    /// or Jellyfin goes away. mpv calls that the end of the file too.
+    /// It stopped coming partway through, as when the network drops,
+    /// Jellyfin goes away or the file is cut short. mpv calls that the end
+    /// of the file too.
     Cut,
     /// It never started playing: what Jellyfin sent could not be opened.
     NotOpened,
@@ -836,18 +837,19 @@ mod tests {
             json!({"event": "start-file", "playlist_entry_id": 1}),
             // mpv answers the observation at once, before the file has opened.
             json!({"event": "property-change", "id": 1, "data": null}),
+            json!({"event": "property-change", "id": 3, "data": 12.6}),
             json!({"event": "property-change", "id": 1, "data": 12.5}),
             json!({"event": "end-file", "reason": "eof"}),
         ];
         assert_eq!(heard(&[(7, None)], &events), ["7 at 12.5", "7 over, Finished"]);
         // Stopped rather than played to the end: not finished.
-        let stopped = [events[0].clone(), events[1].clone(), events[3].clone(), json!({"event": "end-file", "reason": "stop"})];
+        let stopped = [events[0].clone(), events[1].clone(), events[4].clone(), json!({"event": "end-file", "reason": "stop"})];
         assert_eq!(heard(&[(7, None)], &stopped), ["7 at 12.5", "7 over, Stopped"]);
     }
 
     #[test]
     fn a_stream_that_stops_coming_is_cut_not_finished() {
-        // mpv says "eof" both when the stream from Jellyfin stops partway
+        // mpv says "eof" both when the stream stops partway
         // (measured: at 19.1 s of a 60 s file served with its full length but
         // cut off at a third) and when the file really is played out.
         let ended_at = |position: f64, duration: f64, reason: &str| {
@@ -865,6 +867,13 @@ mod tests {
         // Into the credits counts as watched to the end.
         assert_eq!(ended_at(1420., 1440., "eof"), "7 over, Finished");
         assert_eq!(ended_at(600., 1440., "eof"), "7 over, Cut");
+        // The credits allowance is 30 s at most, and less for a short video.
+        assert_eq!(ended_at(1409., 1440., "eof"), "7 over, Cut");
+        assert_eq!(ended_at(31., 60., "eof"), "7 over, Cut");
+        assert_eq!(ended_at(2., 25., "eof"), "7 over, Cut");
+        assert_eq!(ended_at(24.2, 25., "eof"), "7 over, Finished");
+        // No length known: no telling a cut from the end, so neither.
+        assert_eq!(ended_at(19., 0., "eof"), "7 over, Stopped");
         // mpv giving up on a stream that was playing.
         assert_eq!(ended_at(600., 1440., "error"), "7 over, Cut");
         // Put away by the viewer: nothing to say, wherever it was.
