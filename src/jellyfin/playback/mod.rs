@@ -764,6 +764,73 @@ mod tests {
         assert_eq!(*PLAYER_BUSY.0.lock().unwrap(), Slot::default());
     }
 
+    /// What the controls hear while `watch` reads `events` from mpv, with
+    /// `videos` loaded (each a playback number and the playlist entry mpv
+    /// gave it, if any).
+    fn heard(videos: &[(u64, Option<i64>)], events: &[Value]) -> Vec<String> {
+        use std::io::Write as _;
+        let mpv = Mpv::new(0);
+        let heard = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (reports, _kept) = std::sync::mpsc::channel();
+        {
+            let mut queue = mpv.queue.lock().unwrap();
+            for &(playback, entry) in videos {
+                let heard = heard.clone();
+                queue.waiting.push_back(Video {
+                    playback,
+                    entry,
+                    start: 0.,
+                    choice: None,
+                    reports: reports.clone(),
+                    on_event: std::sync::Arc::new(move |playback, event| {
+                        let said = match event {
+                            PlayerEvent::Position { position, .. } => format!("{playback} at {position}"),
+                            PlayerEvent::Exited { finished } => format!("{playback} over, finished {finished}"),
+                            other => format!("{playback} {other:?}"),
+                        };
+                        heard.lock().unwrap().push(said);
+                    }),
+                });
+            }
+        }
+        let (mut mpv_side, ours) = UnixStream::pair().unwrap();
+        for event in events {
+            writeln!(mpv_side, "{event}").unwrap();
+        }
+        drop(mpv_side);
+        drop(watch(&mpv, ours));
+        heard.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_load_mpv_refuses_gives_the_video_up() {
+        let heard = heard(&[(5, None)], &[json!({"request_id": 5, "error": "loading failed"})]);
+        assert_eq!(heard, ["5 over, finished false"]);
+    }
+
+    #[test]
+    fn the_first_position_goes_out_only_once_mpv_has_one_and_the_end_says_finished() {
+        let events = [
+            json!({"request_id": 7, "error": "success", "data": {"playlist_entry_id": 1}}),
+            json!({"event": "start-file", "playlist_entry_id": 1}),
+            // mpv answers the observation at once, before the file has opened.
+            json!({"event": "property-change", "id": 1, "data": null}),
+            json!({"event": "property-change", "id": 1, "data": 12.5}),
+            json!({"event": "end-file", "reason": "eof"}),
+        ];
+        assert_eq!(heard(&[(7, None)], &events), ["7 at 12.5", "7 over, finished true"]);
+        // Stopped rather than played to the end: not finished.
+        let stopped = [events[0].clone(), events[1].clone(), events[3].clone(), json!({"event": "end-file", "reason": "stop"})];
+        assert_eq!(heard(&[(7, None)], &stopped), ["7 at 12.5", "7 over, finished false"]);
+    }
+
+    #[test]
+    fn a_load_replaced_before_it_started_is_over() {
+        // Two loads went out; mpv started the second, so the first never will.
+        let events = [json!({"event": "start-file", "playlist_entry_id": 2}), json!({"event": "property-change", "id": 1, "data": 3.0})];
+        assert_eq!(heard(&[(1, Some(1)), (2, Some(2))], &events), ["1 over, finished false", "2 at 3"]);
+    }
+
     #[test]
     fn a_spare_that_keeps_dying_is_tried_again_less_and_less_often() {
         let waits: Vec<u64> = (0..10).map(|deaths| spare::spare_wait(deaths).as_secs()).collect();
