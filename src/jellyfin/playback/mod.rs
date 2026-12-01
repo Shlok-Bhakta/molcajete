@@ -894,29 +894,55 @@ mod tests {
 
     #[test]
     fn a_resume_from_the_keyframe_before_never_moves_the_bookmark_back() {
-        let position = |at: f64| json!({"event": "property-change", "id": 1, "data": at});
+        let at = |at: f64| json!({"event": "property-change", "id": 1, "data": at});
         let restart = json!({"event": "playback-restart"});
         let seek = json!({"event": "seek"});
         let stop = json!({"event": "end-file", "reason": "stop"});
         let stopped = |start: f64, events: &[Value]| resumed(start, &[events, std::slice::from_ref(&stop)].concat()).0.last().copied();
-        // As mpv tells it: the start seek, the place asked for, the first
-        // frame from the keyframe 9 s before, then stopped before 764.
-        let start = [seek.clone(), position(764.), restart.clone(), position(755.05), position(760.)];
+        // As mpv told it on the TV: the start seek, the place asked for, the
+        // first frame from the keyframe 9 s before, then stopped before 764.
+        let start = [seek.clone(), at(764.), restart.clone(), at(755.05), at(760.)];
         let (reports, commands) = resumed(764., &[&start[..], std::slice::from_ref(&stop)].concat());
         assert_eq!(reports, [(PLAYING, 764., false), (STOPPED, 764., false)]);
         // Nothing is sent to mpv: `hr-seek=no` stays with this file alone.
         assert!(commands.is_empty());
-        // mpv seeking by itself near there (ordered chapters) changes nothing.
-        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), position(758.)]].concat()), Some((STOPPED, 764., false)));
-        // Played past it, then back a little: the real place from then on.
-        assert_eq!(stopped(764., &[&start[..], &[position(770.), seek.clone(), position(761.)]].concat()), Some((STOPPED, 761., false)));
-        // The viewer went well back, even before the first frame: where it is.
-        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), position(700.)]].concat()), Some((STOPPED, 700., false)));
-        assert_eq!(stopped(764., &[seek.clone(), position(764.), seek, position(600.), restart.clone(), position(601.)]), Some((STOPPED, 601., false)));
+        let held = Some((STOPPED, 764., false));
+        // The place asked for coming after the first frame; a keyframe far
+        // back; a real frame at exactly the second asked for.
+        assert_eq!(stopped(764., &[seek.clone(), restart.clone(), at(764.), at(755.05)]), held);
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(700.)]), held);
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(764.)]), held);
+        // A seek (the viewer's, or mpv's own keys): where mpv is once it has
+        // finished, back or forward, before the first frame or after.
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), at(758.), restart.clone(), at(758.)]].concat()), Some((STOPPED, 758., false)));
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), restart.clone(), at(0.)]].concat()), Some((STOPPED, 0., false)));
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), seek.clone(), restart.clone(), at(700.)]), Some((STOPPED, 700., false)));
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(764.), seek.clone(), restart.clone(), at(700.)]), Some((STOPPED, 700., false)));
+        // Until that seek has finished, and mpv has said where it is now,
+        // mpv's place is from before it.
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(740.), seek.clone(), at(741.)]), held);
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(760.), seek.clone(), restart.clone()]), held);
+        // A seek's target, given before it is there, ends nothing: not a
+        // second one before the first frame, nor one after another's restart.
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), seek.clone(), at(900.), at(760.)]), held);
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), restart.clone(), seek.clone(), at(758.)]].concat()), held);
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), seek.clone(), at(600.), restart.clone(), at(601.)]), Some((STOPPED, 601., false)));
+        // Paused: mpv gives the seek's place during it and nothing after.
+        assert_eq!(stopped(764., &[&start[..], &[seek.clone(), at(700.), restart.clone()]].concat()), Some((STOPPED, 700., false)));
+        assert_eq!(stopped(764., &[seek.clone(), at(764.), restart.clone(), at(760.), seek.clone(), restart.clone(), at(900.)]), Some((STOPPED, 900., false)));
+        // Played past it: where it is from then on, even short of it again.
+        assert_eq!(stopped(764., &[&start[..], &[at(764.6), at(770.)]].concat()), Some((STOPPED, 770., false)));
+        assert_eq!(stopped(764., &[&start[..], &[at(770.), at(761.)]].concat()), Some((STOPPED, 761., false)));
+        assert_eq!(stopped(764., &[&start[..], &[at(770.), seek.clone(), restart.clone(), at(761.)]].concat()), Some((STOPPED, 761., false)));
+        assert_eq!(stopped(764., &[&start[..], &[at(770.), seek.clone(), at(761.)]].concat()), Some((STOPPED, 761., false)));
         // Stopped before the first frame: the saved place.
-        assert_eq!(stopped(764., &[position(764.)]), Some((STOPPED, 764., false)));
+        assert_eq!(stopped(764., &[seek.clone(), at(764.)]), held);
+        assert_eq!(stopped(764., &[at(764.)]), held);
+        // A start mpv never seeked (it refused): nothing to hold.
+        assert_eq!(stopped(764., &[at(764.), restart.clone(), at(3.), seek.clone(), restart.clone(), at(600.)]), Some((STOPPED, 600., false)));
+        assert_eq!(stopped(764., &[at(764.), restart.clone(), at(3.)]), Some((STOPPED, 3., false)));
         // From the beginning: nothing held.
-        let (reports, commands) = resumed(0., &[json!({"event": "seek"}), position(0.), restart, position(3.), stop]);
+        let (reports, commands) = resumed(0., &[seek, at(0.), restart, at(3.), stop]);
         assert_eq!(reports, [(PLAYING, 0., false), (STOPPED, 3., false)]);
         assert!(commands.is_empty());
     }
