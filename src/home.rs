@@ -54,7 +54,7 @@ use crate::{
     icons::{self, Button},
     input::{self, Nav},
     keyboard::{self, Action, Board, KeyboardView, Typist},
-    jellyfin::{self, MediaShelf, PlayerEvent, Session},
+    jellyfin::{self, Ended, MediaShelf, PlayerEvent, Session},
     player::{self, PlayerView},
     pointer::Browse,
     library::{self, Item, Shelf},
