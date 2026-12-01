@@ -93,7 +93,8 @@ kept-shelves file with an empty shelf once crashed every start) would get
 there on its own. So a crash marker, or a note still saying `starting` (it
 died some other way, a segfault in a driver say, within its ten seconds),
 makes the next start move the cache folder (`~/.cache/molcajete`, with the
-kept shelves) beside as `.set-aside` before reading anything. That is the
+kept shelves) beside as `.set-aside` before reading anything, and read no
+kept shelves that start even if the folder could not be moved. That is the
 only thing a start reads that it did not make itself and no person typed:
 the settings and the Jellyfin sign-in read as defaults or "signed out"
 whatever is in them, and the track choices, storage scan and browser hint
@@ -105,8 +106,8 @@ no note counts for nothing, a power cut empties XDG_RUNTIME_DIR, and a
 note older than ten minutes (left by a version without this) is ignored.
 A test copy only says what it would set aside, and leaves the note
 alone for the real start next, unless `MOLCAJETE_TEST_HEALTH` is set.
-Desktop files read at start are bounded too (a damaged one could ask for
-gigabytes of command line). A panic on the main thread ends the
+Desktop files and Steam's files read at start are bounded too (a damaged
+one could ask for gigabytes). A panic on the main thread ends the
 process at once (exit 101): unwound, it dropped the window through the
 NVIDIA driver over a half-closed Wayland connection, which was seen to
 hang for seconds (a frozen TV that nothing restarts) or die of SIGSEGV;

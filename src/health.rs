@@ -17,7 +17,8 @@
 //! `starting` (it died some other way: a segfault in a driver, say, at any
 //! point in those seconds), sets aside the one thing a start reads that it
 //! did not make itself and no person typed: the cache folder, with the kept
-//! shelves in it. Moved beside as `.set-aside`, never deleted (the copy set
+//! shelves in it, and reads none of it that start even if it could not be
+//! moved (a read-only one). Moved beside as `.set-aside`, never deleted (the copy set
 //! aside the time before is deleted, after the start, off its way). Nothing
 //! else read at start can crash it: the settings and the Jellyfin sign-in
 //! are read as defaults or "signed out" whatever is in them, and the track
@@ -131,14 +132,27 @@ struct Note {
 }
 
 static NOTE: OnceLock<Note> = OnceLock::new();
+/// The last start died soon after starting: this one reads nothing kept,
+/// whether or not the cache could be moved out of the way (a read-only
+/// one cannot).
+static DISTRUST: AtomicBool = AtomicBool::new(false);
+
+/// Whether what the home screen kept may be read this start (the kept
+/// shelves: jellyfin/library.rs).
+pub fn trust_kept() -> bool {
+    !DISTRUST.load(Ordering::SeqCst)
+}
 /// Set once the start has run `QUICK` and drawn its first frame: an exit
 /// after is not a quick one.
 static PAST: AtomicBool = AtomicBool::new(false);
 /// Set as a panic on the main thread begins: a SIGTERM then is no stop on
 /// purpose, and writes nothing over the crash on its way.
 static PANICKING: AtomicBool = AtomicBool::new(false);
-/// Set at the first frame (`first_frame`).
-static DREW: AtomicBool = AtomicBool::new(false);
+/// When the first frame began (`first_frame`).
+static DREW: OnceLock<std::time::Instant> = OnceLock::new();
+/// How long after its first frame began a start counts as having drawn it:
+/// a crash in drawing it (in a driver, say) is still a crash at start.
+const DRAWN_AFTER: Duration = Duration::from_secs(2);
 
 /// Writes `text` to `path` and syncs it, so it is there for the next start
 /// whatever ends this one (XDG_RUNTIME_DIR is normally memory, where the
@@ -181,8 +195,11 @@ pub fn start(lock: &Path) -> bool {
         if let Some(cache) = kept_cache().filter(|_| died) {
             eprintln!("molcajete: test copy: would set aside {} (the last start died soon after starting)", cache.display());
         }
+        // Its panics still end it at once, as the real one's do.
+        end_panics_at_once();
         return died;
     }
+    DISTRUST.store(died, Ordering::SeqCst);
     let _ = std::fs::remove_file(&crashed_path);
     let older = kept_cache().filter(|_| died).and_then(|cache| set_aside(&cache));
     let (Ok(c_path), Ok(c_crashed_path)) =
@@ -196,6 +213,47 @@ pub fn start(lock: &Path) -> bool {
     if let Some(note) = NOTE.get() {
         write_synced(&note.path, b"state=starting\n");
     }
+    end_panics_at_once();
+    unsafe {
+        libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+    }
+    // The copy set aside the time before, now that the start is under way,
+    // on a thread of its own: hundreds of pictures take a while.
+    if let Some(older) = older {
+        std::thread::Builder::new().name("set aside".into()).spawn(move || std::fs::remove_dir_all(older)).ok();
+    }
+    // Past its time once it has run `QUICK` and drawn its first frame:
+    // a start slow to open its window has not read its kept shelves yet.
+    let started = std::time::Instant::now();
+    std::thread::Builder::new()
+        .name("health".into())
+        .spawn(move || {
+            while started.elapsed() < QUICK || DREW.get().is_none_or(|at| at.elapsed() < DRAWN_AFTER) {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            // The note goes first: a SIGTERM in between still writes
+            // `stopped` (no note at all would do as well), never leaves
+            // `starting` for a start that did nothing wrong.
+            if let Some(note) = NOTE.get() {
+                let _ = std::fs::remove_file(&note.path);
+                let _ = std::fs::remove_file(&note.crashed_path);
+            }
+            PAST.store(true, Ordering::SeqCst);
+        })
+        .ok();
+    died
+}
+
+/// The first frame is being drawn (`start` waits for it as well as its
+/// time).
+pub fn first_frame() {
+    let _ = DREW.set(std::time::Instant::now());
+}
+
+/// A panic on the main thread marks the crash (when a note is kept) and
+/// ends the process at once.
+fn end_panics_at_once() {
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Only the main thread's panics end the home screen; a background
@@ -235,38 +293,6 @@ pub fn start(lock: &Path) -> bool {
             unsafe { libc::_exit(101) };
         }
     }));
-    unsafe {
-        libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
-    }
-    // The copy set aside the time before, now that the start is under way,
-    // on a thread of its own: hundreds of pictures take a while.
-    if let Some(older) = older {
-        std::thread::Builder::new().name("set aside".into()).spawn(move || std::fs::remove_dir_all(older)).ok();
-    }
-    // Past its time once it has run `QUICK` and drawn its first frame:
-    // a start slow to open its window has not read its kept shelves yet.
-    let started = std::time::Instant::now();
-    std::thread::Builder::new()
-        .name("health".into())
-        .spawn(move || {
-            while started.elapsed() < QUICK || !DREW.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            PAST.store(true, Ordering::SeqCst);
-            if let Some(note) = NOTE.get() {
-                let _ = std::fs::remove_file(&note.path);
-                let _ = std::fs::remove_file(&note.crashed_path);
-            }
-        })
-        .ok();
-    died
-}
-
-/// The first frame is being drawn (`start` waits for it as well as its
-/// time).
-pub fn first_frame() {
-    DREW.store(true, Ordering::SeqCst);
 }
 
 /// Quitting on purpose (an update's restart, Settings' restart): not a

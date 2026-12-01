@@ -298,14 +298,23 @@ pub fn fetch_logo(id: &str) -> Option<bool> {
     Some(false)
 }
 
+/// The most of a Steam file read (a real one is kilobytes): one damaged or
+/// huge, read at every start, must not take all the memory.
+const MOST_STEAM_FILE: u64 = 16 * 1024 * 1024;
+
+/// A Steam file's text, if it is there and no bigger than `MOST_STEAM_FILE`.
+pub fn read_text(path: &Path) -> Option<String> {
+    (fs::metadata(path).ok()?.len() <= MOST_STEAM_FILE).then(|| fs::read_to_string(path).ok()).flatten()
+}
+
 /// Every installed or installing game in every library folder, tools left out.
 pub fn games() -> Vec<Game> {
     let Some(root) = root() else { return Vec::new() };
-    let folders = fs::read_to_string(root.join("steamapps/libraryfolders.vdf"))
+    let folders = read_text(&root.join("steamapps/libraryfolders.vdf"))
         .map(|text| library_folders(&Vdf::parse(&text)))
         .unwrap_or_default();
     let played = newest_local_config(&root)
-        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|path| read_text(&path))
         .map(|text| play_times(&Vdf::parse(&text)))
         .unwrap_or_default();
 
@@ -318,7 +327,7 @@ pub fn games() -> Vec<Game> {
             if !(file.starts_with("appmanifest_") && file.ends_with(".acf")) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+            let Some(text) = read_text(&entry.path()) else { continue };
             let Some(mut game) = manifest_game(&Vdf::parse(&text)) else { continue };
             if games.iter().any(|other| other.id == game.id) {
                 continue;

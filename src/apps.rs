@@ -242,6 +242,9 @@ fn command(exec: &str, name: &str, icon: Option<&str>) -> Option<String> {
     let mut out = String::with_capacity(exec.len());
     let mut chars = exec.chars();
     while let Some(c) = chars.next() {
+        if out.len() > MOST_COMMAND {
+            return None;
+        }
         if c != '%' {
             out.push(c);
             continue;
@@ -257,11 +260,8 @@ fn command(exec: &str, name: &str, icon: Option<&str>) -> Option<String> {
             // Files, URLs, and the desktop file's own place, which is not kept.
             Some(_) | None => {}
         }
-        if out.len() > MOST_COMMAND {
-            return None;
-        }
     }
-    Some(out.trim().to_string())
+    (out.len() <= MOST_COMMAND).then(|| out.trim().to_string())
 }
 
 /// Finds an icon by the name a desktop file gives it (or a path), in the
@@ -394,6 +394,7 @@ mod tests {
         // A damaged file asking for gigabytes is left out, not built.
         let name = "n".repeat(64 * 1024);
         assert_eq!(command(&"%c".repeat(65_536), &name, None), None);
+        assert_eq!(command(&format!("app {}", "a".repeat(70 * 1024)), "App", None), None);
         assert_eq!(unescape(r"two\swords\\x\q"), r"two words\x\q");
         // As a Wine shortcut has it: the shell then reads `\\` as one backslash.
         let wine = r#"env WINEPREFIX="/p" wine C:\\\\ProgramData\\\\Start\\ Menu\\\\GG.lnk"#;

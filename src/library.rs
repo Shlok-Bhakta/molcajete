@@ -372,7 +372,7 @@ fn game_command_with(id: &str, manifest: Option<&Path>) -> String {
 /// Steam's install record for game `id`, from whichever library folder has it.
 fn manifest(id: &str) -> Option<PathBuf> {
     let root = steam::root()?;
-    let folders = steam::Vdf::parse(&fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default());
+    let folders = steam::Vdf::parse(&steam::read_text(&root.join("steamapps/libraryfolders.vdf")).unwrap_or_default());
     let listed = folders.block("libraryfolders").into_iter().flat_map(|list| list.blocks()).filter_map(|(_, folder)| folder.text("path"));
     std::iter::once(root.clone())
         .chain(listed.map(PathBuf::from))
