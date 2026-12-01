@@ -95,19 +95,18 @@ impl SleepTimer {
     /// sleep included (`since_boot`). `Instant` stops while the machine
     /// sleeps, so after "Sleep now" or the Power page put it to sleep, the
     /// time the timer had left would carry on after waking and send it
-    /// back to sleep later. A machine that slept has its timer off. True
-    /// when it slept since the last look, timer or not.
-    pub fn woke(&mut self, now: Instant, since_boot: Duration) -> bool {
-        let slept = self
-            .looked
-            .replace((now, since_boot))
-            .is_some_and(|(then, boot_then)| since_boot.saturating_sub(boot_then) > now.saturating_duration_since(then) + SLEPT);
-        if slept {
-            self.ends = None;
-            self.warned = false;
-            self.warned_at = None;
+    /// back to sleep later. A machine that slept has its timer off. When it
+    /// slept since the last look, timer or not: that look's `since_boot`,
+    /// from before the sleep.
+    pub fn woke(&mut self, now: Instant, since_boot: Duration) -> Option<Duration> {
+        let (then, boot_then) = self.looked.replace((now, since_boot))?;
+        if since_boot.saturating_sub(boot_then) <= now.saturating_duration_since(then) + SLEPT {
+            return None;
         }
-        slept
+        self.ends = None;
+        self.warned = false;
+        self.warned_at = None;
+        Some(boot_then)
     }
 
     /// Called a few times a second.
@@ -126,6 +125,14 @@ impl SleepTimer {
         }
         Step::Nothing
     }
+}
+
+/// Whether something stamped `stamp` (`since_boot`) came before a sleep
+/// whose last look before it was at `asleep` (`SleepTimer::woke`): in the
+/// same moment, as "Going to sleep" is, or earlier. Anything after came at
+/// least the sleep, which is longer than `SLEPT`, later.
+pub fn from_before(stamp: Duration, asleep: Duration) -> bool {
+    stamp < asleep + SLEPT
 }
 
 /// The time since the machine started, sleep included (CLOCK_BOOTTIME).
@@ -242,14 +249,14 @@ mod tests {
         let boot = secs(1000);
         let mut timer = SleepTimer::default();
         timer.choose(4, start); // an hour
-        assert!(!timer.woke(start, boot));
+        assert_eq!(timer.woke(start, boot), None);
         // Half a second later on both clocks: still on.
-        assert!(!timer.woke(start + Duration::from_millis(500), boot + Duration::from_millis(500)));
+        assert_eq!(timer.woke(start + Duration::from_millis(500), boot + Duration::from_millis(500)), None);
         assert_eq!(timer.left(start + secs(1)), Some(secs(3599)));
         // Ten minutes in, Sleep now: the machine sleeps the night. The
         // clock that counts sleep moved on eight hours more.
         let woke = start + secs(600);
-        assert!(timer.woke(woke, boot + secs(600 + 8 * 3600)));
+        assert_eq!(timer.woke(woke, boot + secs(600 + 8 * 3600)), Some(boot + Duration::from_millis(500)));
         assert_eq!(timer.left(woke), None);
         assert_eq!(timer.tick(woke + secs(3000)), Step::Nothing);
         assert_eq!(timer.choice(), 0);
@@ -272,13 +279,19 @@ mod tests {
         let start = Instant::now();
         let boot = secs(1000);
         let mut timer = SleepTimer::default();
-        assert!(!timer.woke(start, boot), "nothing to compare with yet");
-        assert!(!timer.woke(start + secs(1), boot + secs(1)));
+        assert_eq!(timer.woke(start, boot), None, "nothing to compare with yet");
+        assert_eq!(timer.woke(start + secs(1), boot + secs(1)), None);
         // A slow tick (a busy second or two) is not a sleep.
-        assert!(!timer.woke(start + secs(4), boot + secs(4) + SLEPT));
-        assert!(timer.woke(start + secs(5), boot + secs(4 * 3600)));
+        assert_eq!(timer.woke(start + secs(4), boot + secs(4) + SLEPT), None);
+        let asleep = timer.woke(start + secs(5), boot + secs(4 * 3600)).expect("slept");
+        assert_eq!(asleep, boot + secs(4) + SLEPT);
         // Once, not on every look after.
-        assert!(!timer.woke(start + secs(6), boot + secs(4 * 3600 + 1)));
+        assert_eq!(timer.woke(start + secs(6), boot + secs(4 * 3600 + 1)), None);
+        // "Going to sleep", put up just after that last look, is from before
+        // the sleep; news that came in on waking is not.
+        assert!(from_before(asleep + Duration::from_millis(20), asleep));
+        assert!(from_before(asleep - secs(3), asleep));
+        assert!(!from_before(boot + secs(4 * 3600) - Duration::from_millis(5), asleep));
     }
 
     #[test]
