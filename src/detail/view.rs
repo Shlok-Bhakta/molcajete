@@ -364,7 +364,7 @@ impl Detail {
             Some(div().absolute().top_0().left_0().size_full().opacity(shown).child(strip(list, *scroll, false)))
         });
         let row: AnyElement = if list.is_empty() {
-            let note = if self.failed.is_some() { "Could not read the episodes" } else { "Loading episodes" };
+            let note = self.empty_row_note();
             div().absolute().top(u(20.)).left(u(8.)).text_size(u(28.)).text_color(rgb(OVERLAY)).child(note).into_any_element()
         } else {
             tiles.into_any_element()
