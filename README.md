@@ -221,7 +221,10 @@ ready, with no sound (about 230 MB of memory and 180 MB of graphics memory
 on guac), so a video starts without first starting a player: on guac's TV
 it plays about 30 ms after A and is in front by 55-110 ms, where a spare
 that opened them only for the video took 450-480 and 250-290. Another
-takes its place after each video, and it closes with the home screen.
+takes its place after each video, and it closes with the home screen. After a
+minute with a game or an app in front it closes, leaving that memory to the
+game, and opens again as soon as the home screen is back; the home screen
+also keeps only the pictures on screen then.
 
 Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or
