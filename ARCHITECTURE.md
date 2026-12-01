@@ -97,6 +97,21 @@ size of the screen. The pictures in its atlas are the rest; behind a game or
 an app the spare mpv closes too (about 260 MiB more). `scripts/soak.sh`
 prints memory and graphics memory after each round, to check a change.
 
+## Under load
+
+guac also runs Steam updates, Jellyfin transcodes and builds. Measured on its
+TV at 60 Hz, a held scroll along a shelf keeps every frame (16.7 ms apart,
+the same 90-odd frames in three seconds) with all 16 cores busy, at nice 0
+or 19, with a 4 GB direct disk write, and with 6 GB of memory taken; presses
+reach the screen within the frame. Frames take about a millisecond to build,
+so there is room to spare. Asking the scheduler for short slices for the
+interface thread (`sched_setattr`, EEVDF's custom slice) therefore changed
+nothing and is not done; note that it is refused unless the thread's own
+nice is passed along, since asking for a lower nice than it has needs
+privilege. To measure a held scroll, start each one from the beginning of a
+shelf: one that reaches the end stops there, and the frames left look like
+a stall.
+
 ## How a press travels
 
 1. A controller: `input.rs` reads it with gilrs, turns sticks and the d-pad
