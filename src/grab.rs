@@ -161,6 +161,9 @@ pub struct Pad {
     erase: Option<Repeat>,
     select: bool,
     start: bool,
+    /// Start went down on its own: Enter when it comes back up, unless
+    /// Select joins it first and makes it Select + Start.
+    start_alone: bool,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -174,7 +177,10 @@ impl Pad {
             Input::Button(code, false) => {
                 match code {
                     KeyCode::BTN_SELECT => self.select = false,
-                    KeyCode::BTN_START => self.start = false,
+                    KeyCode::BTN_START => {
+                        self.start = false;
+                        return std::mem::take(&mut self.start_alone).then_some(Key::Enter);
+                    }
                     KeyCode::BTN_TL => self.erase = None,
                     KeyCode::BTN_TL2 => self.triggers[0].0 = false,
                     KeyCode::BTN_TR2 => self.triggers[1].0 = false,
@@ -253,15 +259,18 @@ impl Pad {
             KeyCode::BTN_NORTH => Key::NextField,
             KeyCode::BTN_WEST if self.select => Key::Close,
             KeyCode::BTN_WEST => Key::PreviousField,
+            // Enter waits for the release: an Enter typed at once could
+            // submit a form before Select made it Select + Start.
             KeyCode::BTN_START => {
                 self.start = true;
-                if self.select { Key::Home } else { Key::Enter }
+                self.start_alone = !self.select;
+                return self.select.then_some(Key::Home);
             }
             KeyCode::BTN_MODE => Key::Close,
             KeyCode::BTN_THUMBR => Key::Flip,
-            // Start first: its Enter has gone, but home still comes.
             KeyCode::BTN_SELECT => {
                 self.select = true;
+                self.start_alone = false;
                 return self.start.then_some(Key::Home);
             }
             _ => return None,
@@ -414,9 +423,10 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         if max <= min { 0. } else { (value as f32 - min) / (max - min) * 2. - 1. }
     };
     // Select may still be held from the Select + Y that opened the keyboard;
-    // Y again then closes it.
-    let select = device.get_key_state().is_ok_and(|keys| keys.contains(KeyCode::BTN_SELECT));
-    let mut pad = Pad { select, ..Pad::default() };
+    // Y again then closes it. Start held already makes Select + Start too.
+    let held = device.get_key_state().ok();
+    let down = |code| held.as_ref().is_some_and(|keys| keys.contains(code));
+    let mut pad = Pad { select: down(KeyCode::BTN_SELECT), start: down(KeyCode::BTN_START), ..Pad::default() };
     let fd = device.as_raw_fd();
 
     while open.load(Ordering::Relaxed) {
@@ -500,7 +510,7 @@ mod tests {
             (KeyCode::BTN_TR, Some(Key::Space)),
             (KeyCode::BTN_NORTH, Some(Key::NextField)),
             (KeyCode::BTN_WEST, Some(Key::PreviousField)),
-            (KeyCode::BTN_START, Some(Key::Enter)),
+            (KeyCode::BTN_START, None),
             (KeyCode::BTN_MODE, Some(Key::Close)),
             (KeyCode::BTN_THUMBR, Some(Key::Flip)),
             (KeyCode::BTN_THUMBL, None),
@@ -513,7 +523,7 @@ mod tests {
             assert_eq!(press(&mut pad, code, now), key, "{code:?}");
             pad.input(Input::Button(code, false), now);
         }
-        // Releases never press anything.
+        // Releases press nothing (but Start's, which is its Enter).
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_SOUTH, false), now), None);
     }
 
@@ -524,16 +534,22 @@ mod tests {
         let mut pad = Pad::default();
         assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
         assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Home));
-        release(&mut pad, KeyCode::BTN_START);
+        assert_eq!(release(&mut pad, KeyCode::BTN_START), None);
         release(&mut pad, KeyCode::BTN_SELECT);
-        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Enter));
+        // Start first: no Enter at all, not even on letting go.
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
         assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), Some(Key::Home));
         release(&mut pad, KeyCode::BTN_SELECT);
-        release(&mut pad, KeyCode::BTN_START);
-        // Each alone is what it always was.
-        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Enter));
-        release(&mut pad, KeyCode::BTN_START);
+        assert_eq!(release(&mut pad, KeyCode::BTN_START), None);
+        // Start alone is Enter, when it is let go.
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
+        assert_eq!(release(&mut pad, KeyCode::BTN_START), Some(Key::Enter));
         assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
+        release(&mut pad, KeyCode::BTN_SELECT);
+        // Start already held when the keyboard opened: Select makes the pair.
+        let mut held = Pad { start: true, ..Pad::default() };
+        assert_eq!(press(&mut held, KeyCode::BTN_SELECT, now), Some(Key::Home));
+        assert_eq!(release(&mut held, KeyCode::BTN_START), None);
     }
 
     #[test]
