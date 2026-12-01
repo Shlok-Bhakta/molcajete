@@ -60,6 +60,7 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::timing::frame();
+        crate::health::first_frame();
         if let Some(back) = self.back_at.take()
             && std::env::var_os("MOLCAJETE_DEBUG").is_some()
         {

@@ -116,7 +116,7 @@ pub fn current() -> (Option<Breakdown>, bool) {
     (last.clone(), COUNTING.load(Ordering::SeqCst))
 }
 
-fn cache_file() -> Option<PathBuf> {
+pub(crate) fn cache_file() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state/molcajete/storage.json"))
 }
 

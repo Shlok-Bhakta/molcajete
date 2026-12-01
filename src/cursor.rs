@@ -135,7 +135,7 @@ pub fn click_through(window: &mut Window) {
 }
 
 /// Where the home screen notes that the controls card has been shown.
-fn hint_file() -> Option<PathBuf> {
+pub(crate) fn hint_file() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;

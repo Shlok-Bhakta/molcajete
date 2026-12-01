@@ -70,6 +70,38 @@ trying the best one. Nothing outside GPUI shortens that:
 The Jellyfin shelves remembered from last time are read in `Home::new`, so
 they are in that first frame; the server is asked after.
 
+### One copy per display, and no crash loop
+
+Before anything else, `main` does two things:
+
+- **Takes the display's lock** (`instance.rs`): an exclusive `flock` on a
+  file beside the compositor's socket. A second copy on the same display,
+  or one with no display at all (over ssh), says so and exits 2 before it
+  reads a controller. A nested labwc has its own socket and lock.
+- **Reads the last start's health note** (`health.rs`), kept beside the
+  lock in XDG_RUNTIME_DIR. Each start writes `starting`, then `running` at
+  its first frame, and removes the note once it has run 20 s. A panic on
+  the main thread, or a SIGABRT, in those 20 s writes `crashed`.
+
+The `console-app` loop below gives up on a version after three exits
+within ten seconds of starting, and one bad file read at every start (a
+kept-shelves file with an empty shelf once crashed every start) would get
+there on its own. So a note saying `crashed`, or `starting` (it died before
+its first frame), makes the next start set things aside before reading
+them, moved beside as `<name>.set-aside`:
+
+| After | Set aside |
+|---|---|
+| one start that died soon | the cache folder (pictures, kept shelves, icons), the storage scan, the browser hint |
+| two in a row | the settings and the track choices too |
+| never | the Jellyfin sign-in and the media servers' keys, which only a person can give again (a damaged one reads as signed out) |
+
+Bad kept state therefore costs at most two quick exits. A start stopped
+after its first frame (an update's restart, a `kill`) leaves `running` and
+counts for nothing, and a power cut empties XDG_RUNTIME_DIR, so neither
+sets anything aside. `MOLCAJETE_PREVIEW_PANIC=<seconds>` (test copies only)
+crashes a start on purpose: 0 at once, as a bad file read at start would.
+
 Files that must survive are written with `library::write_atomic`: a
 temporary file beside, synced, renamed over the old one, and the folder
 synced, so a power cut leaves the old file or the new, never an empty one.
@@ -211,7 +243,8 @@ outlives the home screen, and the next home screen finds its window again.
 4. labwc's `console-app` loop (nixos-config, `console-session`) starts the
    next copy: `~/.local/bin/molcajete-dev` if present, else the downloaded
    profile, else the copy built into the system. Three exits within ten
-   seconds of starting move it down a step.
+   seconds of starting move it down a step (which is why a start that dies
+   soon sets its caches aside for the next: see Starting up).
 
 To try a build on the TV without merging, put a wrapper at
 `~/.local/bin/molcajete-dev` and stop the running copy; remove it after.

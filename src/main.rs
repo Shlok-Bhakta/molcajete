@@ -10,6 +10,7 @@ mod dial;
 #[cfg(test)]
 mod fuzz;
 mod grab;
+mod health;
 mod home;
 mod icons;
 mod input;
@@ -68,13 +69,16 @@ fn main() {
     // One home screen per display, taken before any controller, virtual
     // device or sound is touched (instance.rs). Held until this process
     // ends.
-    let _instance = match instance::take() {
-        Ok(lock) => lock,
+    let (_instance, lock) = match instance::take() {
+        Ok(taken) => taken,
         Err(why) => {
             eprintln!("molcajete: {why}");
             std::process::exit(2);
         }
     };
+    // If the last start died soon after starting, what it kept is set
+    // aside before anything reads it (health.rs).
+    health::start(&lock);
 
     timing::note(|| "start".into());
     let windowed = std::env::args().any(|arg| arg == "--windowed");

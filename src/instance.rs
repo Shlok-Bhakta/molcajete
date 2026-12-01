@@ -119,12 +119,14 @@ pub fn lock(path: &Path, socket: &Path, wait: Duration) -> Result<File, Refused>
     }
 }
 
-/// The lock for this copy's display, from its environment.
-pub fn take() -> Result<File, Refused> {
+/// The lock for this copy's display, from its environment, and its path
+/// (health.rs keeps its note beside it).
+pub fn take() -> Result<(File, PathBuf), Refused> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
     let socket = socket_path(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), runtime.as_deref()).ok_or(Refused::NoDisplay(None))?;
     let real = real_socket(&socket).ok_or(Refused::NoDisplay(Some(socket)))?;
-    lock(&lock_path(&real), &real, WAIT)
+    let path = lock_path(&real);
+    lock(&path, &real, WAIT).map(|file| (file, path))
 }
 
 #[cfg(test)]

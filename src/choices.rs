@@ -186,7 +186,7 @@ pub fn commands(choice: &Choice, tracks: &[Track]) -> Vec<Value> {
     commands
 }
 
-fn file() -> Option<PathBuf> {
+pub(crate) fn file() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
