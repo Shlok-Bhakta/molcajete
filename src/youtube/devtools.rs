@@ -13,9 +13,11 @@
 //! it).
 //!
 //! Chrome starts on about:blank. Each page is attached as it appears, paused
-//! before it runs anything, is given the shim, then let go; the first one is
-//! then sent to YouTube, and about:blank is dropped from its history so
-//! YouTube's Back can never land on it.
+//! before it runs anything, is given the shim and a black background, then
+//! let go; the first one is then sent to YouTube, and about:blank is dropped
+//! from its history so YouTube's Back can never land on it. The background:
+//! about:blank is white, and the window shows it for about 300 ms, all over
+//! the TV, before YouTube's first paint.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -28,6 +30,12 @@ use serde_json::{Value, json};
 /// Answers YouTube's extended MediaSource.isTypeSupported probes as a 4K
 /// SDR TV does (see the file).
 pub const SHIM: &str = include_str!("shim.js");
+
+/// What shows where a page paints nothing (about:blank, while Chrome opens):
+/// the TV's black, not a white flash.
+fn black() -> Value {
+    json!({ "r": 0, "g": 0, "b": 0, "a": 1 })
+}
 
 /// What to tell Chrome, as its news comes in. Kept apart from the pipe so
 /// the conversation can be tested on its own.
@@ -92,7 +100,8 @@ impl Driver {
                 // Page.enable first: without it the script was not kept.
                 vec![
                     self.command(Some(attached.clone()), "Page.enable", json!({})),
-                    self.command(Some(attached), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": SHIM })),
+                    self.command(Some(attached.clone()), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": SHIM })),
+                    self.command(Some(attached), "Emulation.setDefaultBackgroundColorOverride", json!({ "color": black() })),
                 ]
             }
             // YouTube is in: once its page has loaded (any sooner and Chrome
@@ -324,11 +333,13 @@ mod tests {
         assert!(driver.on_message(&reply(&start[0])).is_empty());
 
         let setup = driver.on_message(&attached("S1", "page", false));
-        assert_eq!(methods(&setup), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument"]);
+        assert_eq!(methods(&setup), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Emulation.setDefaultBackgroundColorOverride"]);
         assert!(setup.iter().all(|message| message["sessionId"] == "S1"));
         assert_eq!(setup[1]["params"]["source"], SHIM);
+        assert_eq!(setup[2]["params"]["color"], json!({ "r": 0, "g": 0, "b": 0, "a": 1 }));
         // Nothing moves until the script is in.
         assert!(driver.on_message(&reply(&setup[0])).is_empty());
+        assert!(driver.on_message(&reply(&setup[2])).is_empty());
         let go = driver.on_message(&reply(&setup[1]));
         assert_eq!(methods(&go), ["Runtime.runIfWaitingForDebugger", "Page.navigate"]);
         assert_eq!(go[1]["params"]["url"], "https://www.youtube.com/tv?v=abc");
@@ -352,7 +363,7 @@ mod tests {
         let first = driver.on_message(&attached("S1", "page", false));
         driver.on_message(&reply(&first[1]));
         let setup = driver.on_message(&attached("S2", "page", true));
-        assert_eq!(methods(&setup), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument"]);
+        assert_eq!(methods(&setup), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Emulation.setDefaultBackgroundColorOverride"]);
         let go = driver.on_message(&reply(&setup[1]));
         assert_eq!(methods(&go), ["Runtime.runIfWaitingForDebugger"]);
         assert_eq!(go[0]["sessionId"], "S2");
@@ -428,7 +439,7 @@ mod tests {
         stream.extend_from_slice(br#"{"method":"Page.loadEventFired","sessionId":"A""#);
         assert_eq!(
             conversed(&stream),
-            ["Target.setAutoAttach", "Page.enable", "Page.addScriptToEvaluateOnNewDocument"],
+            ["Target.setAutoAttach", "Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Emulation.setDefaultBackgroundColorOverride"],
             "the first command, then the page attached once garbage was passed"
         );
     }
@@ -444,7 +455,7 @@ mod tests {
         assert!(message.capacity() < MAX_MESSAGE, "not kept: {}", message.capacity());
         assert_eq!(read_message(&mut from, &mut message), Read::Message);
         assert_eq!(read_message(&mut from, &mut message), Read::End);
-        assert_eq!(conversed(&stream).len(), 3, "and the next message is answered");
+        assert_eq!(conversed(&stream).len(), 4, "and the next message is answered");
         // Huge and never ended: the reading still finishes.
         assert_eq!(conversed(&vec![b'{'; MAX_MESSAGE * 2]), ["Target.setAutoAttach"]);
     }
