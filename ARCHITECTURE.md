@@ -10,18 +10,20 @@ One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
 
 | Where | What it does |
 |---|---|
-| `home.rs`, `home/` | The home screen and everything that opens over it. `Home` is one GPUI view holding all the state; its methods are split by feature: `view.rs` draws, `nav.rs` routes a press, `listen.rs` handles the window list, pad presses and the tick, `events.rs` handles news from background threads, `video.rs` starts and steers videos, `search.rs` and `search/view.rs` the search and All apps page, `quick.rs` quick settings, `settings.rs` the Settings page's home-side glue, `keys.rs` the on-screen keyboard, `browser.rs` the pointer and YouTube's remote keys, `connect.rs` Jellyfin sign-in and shelf reading, `browse.rs` whole-library shelves, `games.rs` Steam's shelves, `ribbon.rs`/`backdrop.rs`/`corner.rs`/`logo.rs` the row of tiles, the picture behind, the clock corner and game logos, `idle.rs` and `sleep.rs` panel care and the sleep timer, `previews.rs` the `MOLCAJETE_PREVIEW_*` screenshot scenes. |
+| `home.rs`, `home/` | The home screen and everything that opens over it. `Home` is one GPUI view holding all the state; its methods are split by feature: `view.rs` draws, `nav.rs` routes a press, `listen.rs` handles the window list, pad presses and the tick, `events.rs` handles news from background threads, `video.rs` starts and steers videos, `search.rs` and `search/view.rs` the search and All apps page, `quick.rs` quick settings, `settings.rs` and `requests.rs` the Settings and Requests pages' home-side glue, `keys.rs` the on-screen keyboard, `browser.rs` the pointer and YouTube's remote keys, `connect.rs` Jellyfin sign-in and shelf reading, `browse.rs` whole-library shelves, `games.rs` Steam's shelves, `ribbon.rs`/`backdrop.rs`/`corner.rs`/`logo.rs` the row of tiles, the picture behind, the clock corner and game logos, `idle.rs` and `sleep.rs` panel care and the sleep timer, `previews.rs` the `MOLCAJETE_PREVIEW_*` screenshot scenes. |
 | `detail/` | The details page of a show or movie (`mod.rs` state and presses, `view.rs` drawing, `ahead.rs` reading a page ahead while focus rests on its tile). |
 | `player/` | The controls window drawn over mpv: timeline, scrubbing, Skip opening, next episode card (`mod.rs`), the Starting card (`start.rs`), the tracks panel (`tracks.rs`), chapter and track names (`names.rs`), drawing (`view.rs`). |
-| `settings/` | The Settings page: sections and rows (`types.rs`, `rows.rs`, `pages/`), moving and changes (`moving.rs`, `nav.rs`), drawing (`view.rs`), and one file per thing it reads or drives (`network.rs` nmcli, `bluetooth.rs`, `audio.rs` wpctl, `display.rs` wlr-randr, `power.rs`, `storage.rs`, `stats.rs` and `graph.rs` for Activity, `controllers.rs` from the kernel's device list, `system.rs` for About and updates), the tools run through `run.rs` (reads with a time limit). `prefs.rs` keeps the page's own few choices. |
+| `settings/` | The Settings page: sections and rows (`types.rs`, `rows.rs`, `pages/`), moving and changes (`moving.rs`, `nav.rs`), drawing (`view.rs`), one file per section with rows of its own in `pages/` (`network.rs`, `bluetooth.rs`, `controllers.rs`, `sound.rs`, `picture.rs`, `power.rs`, `storage.rs`, `about.rs`), and one file per thing it reads or drives (`network.rs` nmcli, `bluetooth.rs`, `audio.rs` wpctl, `display.rs` wlr-randr, `power.rs`, `storage.rs`, `stats.rs` and `graph.rs` for Activity, `controllers.rs` from the kernel's device list, `system.rs` for About and updates), the tools run through `run.rs` (reads with a time limit). `prefs.rs` keeps the page's own few choices; `tests.rs` drives the page as a whole. |
+| `requests/` | The Requests page: finding a show or movie that is not in the library and asking for it, following requests and downloads. `mod.rs` state and presses, `view.rs` drawing, `api.rs` Jellyseerr, `downloads.rs` the queues of Sonarr, Radarr and SABnzbd, `servers.rs` their addresses and keys (`~/.config/molcajete/media-servers.json`, never shown or logged). Tests read recorded answers from `fixtures/`. |
 | `jellyfin/` | The server: sign-in and requests (`mod.rs`), shelves, search and pictures (`library.rs`), details (`details.rs`), and `playback/`: one mpv at a time (`slot.rs`), the spare mpv kept ready (`spare.rs`), following mpv over its socket (`reader.rs`), progress reports in order (`reports.rs`). |
 | `input.rs`, `grab.rs`, `pointer.rs`, `cursor.rs` | Controllers: reading pads (gilrs), held-direction repeats, who holds the pads, the keyboard's exclusive grab, the browser pointer and its drawing. |
-| `keyboard.rs`, `keyboard/` | The on-screen keyboard window and layout; it types through a uinput keyboard. |
+| `keyboard.rs`, `keyboard/` | The on-screen keyboard window, drawn by `keyboard.rs`; its keys, layers and moves are `layout.rs` (ported from ES-DE's). It types through a uinput keyboard. |
 | `windows.rs`, `toplevel.rs` | What is on screen: the compositor's window list and the front file (below). |
 | `library.rs`, `apps.rs`, `steam/` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them). |
 | `dial.rs`, `youtube.rs`, `youtube/` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome, started by a helper (`molcajete --youtube <url>`) that holds Chrome's DevTools pipe and puts `shim.js` in every page (`devtools.rs`). |
 | `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show. |
-| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache (only the last frame's pictures while away), motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. |
+| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache (only the last frame's pictures while away), motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. `fuzz.rs` (tests only) makes the hostile input every parser of outside data is tested with. |
+| `scripts/` | Testing without the TV, in a hidden labwc: `headless-shot.sh` (a screenshot after some presses), `soak.sh` (rounds of browsing, pages and searches, watching memory, threads and open files), and `virtual-pad.py` (a uinput controller for the real session; it reaches every program on the machine). |
 
 ## Threads and news
 
@@ -32,9 +34,13 @@ keyboard's keys, the browser pointer, update status, events), each of which
 hands what arrives to a `Home` method on the interface thread. Long-running
 threads: `windows` (window list), `controllers` and `gilrs` (pads), `updates`
 (status file, once a second), `status` (nmcli and batteries, every 20 s),
-`dial` and `ssdp` (casting), the shelf reader (every 2 minutes), and one per
-mpv (the spare's, or a video's). Anything that can fail retries with a
-growing pause rather than spinning or giving up for good.
+`dial` and `ssdp` (casting), `windows-ask` and `casts` (window requests and
+casts, one at a time, `tools::serial`), `sound`, the shelf reader (every 2
+minutes), the Requests page's readers (every few seconds while it is open),
+and one per mpv (the spare's, or a video's). Anything that can fail retries
+with a growing pause rather than spinning or giving up for good. A thread
+that cannot start leaves its feature off rather than take the home screen
+down.
 
 ## Starting up
 
@@ -74,7 +80,8 @@ they are in that first frame; the server is asked after.
    front: the home screen, the video (`player_nav`, video.rs), YouTube (sent
    on as remote keys) or nobody (a game or Steam has the pads).
 4. `Home::nav` (nav.rs) gives a home-screen press to whatever is open on
-   top: a video's Starting card, quick settings, Settings, search, a details
+   top, in this order: a video (its Starting card included), the sleep
+   timer's last minute, quick settings, Settings, Requests, search, a details
    page, else the shelves and the ribbon.
 
 While the on-screen keyboard is open, `grab.rs` holds every pad exclusively
