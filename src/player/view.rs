@@ -15,7 +15,9 @@ fn clock(seconds: f64) -> String {
 /// The local time `from_now` seconds from now, as `10:42 PM`.
 fn wall_clock(from_now: f64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
-    let at: libc::time_t = now + from_now.max(0.) as i64;
+    // A nonsense length from mpv (years) shows no end time rather than
+    // overflowing.
+    let Some(at) = now.checked_add(from_now.max(0.) as i64) else { return String::new() };
     // SAFETY: localtime_r only writes the `tm` it is given.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
@@ -577,5 +579,17 @@ impl Render for PlayerView {
         let fade = 1. - self.panel_shown.value_at(now);
         layer = layer.children(self.skip_pill(k, lift, fade, now)).children(self.next_card(k, lift, fade, now));
         root.child(layer.children(self.tracks_panel(k, now))).children(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nonsense_length_shows_no_end_time() {
+        assert!(!wall_clock(90.).is_empty());
+        assert_eq!(wall_clock(9.223372036854776e18), "");
+        assert_eq!(wall_clock(f64::INFINITY), "");
     }
 }

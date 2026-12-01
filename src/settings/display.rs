@@ -215,7 +215,8 @@ impl Output {
                 sizes.push(mode.size());
             }
         }
-        sizes.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)).then(b.0.cmp(&a.0)));
+        let area = |size: &(u32, u32)| u64::from(size.0) * u64::from(size.1);
+        sizes.sort_by(|a, b| area(b).cmp(&area(a)).then(b.0.cmp(&a.0)));
         sizes
     }
 
@@ -357,6 +358,12 @@ mod tests {
     fn sizes_largest_first() {
         let tv = &parse(JSON).unwrap()[0];
         assert_eq!(tv.sizes(), vec![(4096, 2160), (3840, 2160), (1920, 1080)]);
+        // A size whose area does not fit 32 bits still sorts first.
+        let mut odd = parse(JSON).unwrap().remove(0);
+        let mut huge = odd.modes[0];
+        (huge.width, huge.height) = (65536, 65536);
+        odd.modes.push(huge);
+        assert_eq!(odd.sizes()[0], (65536, 65536));
     }
 
     #[test]

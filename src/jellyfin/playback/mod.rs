@@ -335,7 +335,11 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
     if !super::safe_id(id) {
         return None;
     }
-    let index = ((at / trickplay.interval) as u32).min(trickplay.count.saturating_sub(1));
+    // No frames, or no spacing between them: nothing to show.
+    if trickplay.count == 0 || trickplay.interval.is_nan() || trickplay.interval <= 0. {
+        return None;
+    }
+    let index = ((at / trickplay.interval) as u32).min(trickplay.count - 1);
     let per_sheet = per_sheet(trickplay)?;
     let sheet = index / per_sheet;
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(format!(".cache/molcajete/trickplay/{id}-{}", trickplay.width));
@@ -360,8 +364,11 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
     let picture = image::load_from_memory(&bytes).ok()?;
     // Cut the whole sheet into frames at once; the next ones will be wanted soon.
     for (slot, x, y) in frames_on_sheet(trickplay, per_sheet, picture.width(), picture.height()) {
+        // Past the last frame there is no frame to keep, whatever the sheet
+        // holds (and no number that wraps round onto an early one).
+        let Some(index) = (sheet * per_sheet).checked_add(slot).filter(|index| *index < trickplay.count) else { continue };
         let tile = picture.crop_imm(x, y, trickplay.tile_width, trickplay.tile_height).to_rgb8();
-        let _ = crate::library::save_jpeg(&tile, &dir.join(format!("{}.jpg", sheet * per_sheet + slot)));
+        let _ = crate::library::save_jpeg(&tile, &dir.join(format!("{index}.jpg")));
     }
     frame.exists().then_some(frame)
 }
@@ -912,6 +919,16 @@ mod tests {
         let (reports, commands) = resumed(0., &[json!({"event": "seek"}), position(0.), restart, position(3.), stop]);
         assert_eq!(reports, [(PLAYING, 0., false), (STOPPED, 3., false)]);
         assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn no_frames_or_no_spacing_is_no_preview() {
+        let session = Session { token: "t".into(), user_id: "u".into() };
+        let sheet = |count, interval| Trickplay { width: 320, tile_width: 320, tile_height: 180, columns: 10, rows: 10, count, interval };
+        // Answered before any request is made.
+        assert_eq!(preview(&session, "abc", &sheet(0, 10.), 5.), None);
+        assert_eq!(preview(&session, "abc", &sheet(200, 0.), 5.), None);
+        assert_eq!(preview(&session, "abc", &sheet(200, f64::NAN), 5.), None);
     }
 
     #[test]
