@@ -70,6 +70,33 @@ trying the best one. Nothing outside GPUI shortens that:
 The Jellyfin shelves remembered from last time are read in `Home::new`, so
 they are in that first frame; the server is asked after.
 
+## Memory
+
+Started, the home screen takes about 165 MB, of which only some 50 MB is its
+own (heap and anonymous maps). The rest is code mapped from disk, clean
+pages the system can drop under pressure: NVIDIA's libraries (about 50 MB),
+the binary (26 MB) and LLVM and Mesa (32 MB), there because wgpu loads every
+Vulkan driver, llvmpipe included, to list them. Leaving those drivers out
+takes `VK_LOADER_DRIVERS_SELECT`, which every game and app started from here
+would inherit, so it is not done.
+
+What grows is decoded pictures, held twice: in memory and on the graphics
+card. `pictures.rs` keeps up to 96 MB of them, the tiles of the shelves
+visited last, so a shelf comes back whole at once, but at most three
+backdrops (4.8 to 8.3 MB each) beyond those on screen: a backdrop is read
+again in the quarter second before it shows. Pictures are already about the
+size they are drawn at (tiles 480 to 720 wide, backdrops 1920), so decoding
+them smaller would gain little. After a minute behind a game or an app only
+the pictures on screen are kept. glibc hands freed memory back after each
+eviction (`malloc_trim`); fewer malloc arenas (`MALLOC_ARENA_MAX=2`) changed
+nothing measurable.
+
+On the graphics card, about 130 MiB at 4K is GPUI's own and fixed: three
+swap chain images (FIFO, a frame latency of 2) and a depth buffer, each the
+size of the screen. The pictures in its atlas are the rest; behind a game or
+an app the spare mpv closes too (about 260 MiB more). `scripts/soak.sh`
+prints memory and graphics memory after each round, to check a change.
+
 ## How a press travels
 
 1. A controller: `input.rs` reads it with gilrs, turns sticks and the d-pad
