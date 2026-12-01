@@ -41,17 +41,15 @@ impl Home {
                 jellyfin::keep_spare_player();
             }
             // A read that started earlier but finished later is stale.
-            // Reads are numbered from 1; 0 is the shelves remembered from
-            // last time, taken only before any read.
+            // Reads are numbered from 1; the shelves remembered from last
+            // time went up before any (connect.rs).
             Event::Shelves(asked, media) => {
                 crate::timing::note(|| "media shelves in".into());
                 if asked >= self.shelves_asked {
                     self.shelves_asked = asked;
                     // Remembered in the order they are shown, so an older
                     // read can never replace a newer one.
-                    if asked > 0
-                        && let Some(session) = &self.jellyfin
-                    {
+                    if let Some(session) = &self.jellyfin {
                         jellyfin::keep_shelves(session, KEPT_LISTS, media.clone());
                     }
                     self.set_media_shelves(media, false);

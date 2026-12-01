@@ -16,19 +16,22 @@ impl Home {
             // boot, or paged out to disk) is asked again, more slowly each
             // time, rather than taken for a sign-in that expired.
             Some(session) => {
+                // The shelves as they were last time, in the very first
+                // frame: after an update the server may take seconds to
+                // answer, and even the first event is handled only once that
+                // frame is on screen. Two small files, read in a millisecond
+                // or two; anything read from the server replaces them.
+                if let Some(lists) = jellyfin::kept_shelves(&session, KEPT_LISTS) {
+                    self.set_media_shelves(lists, false);
+                }
+                if let Some(libraries) = jellyfin::kept_shelves(&session, KEPT_LIBRARIES) {
+                    self.set_media_shelves(libraries, true);
+                }
+                crate::timing::note(|| "kept shelves up".into());
                 // One poke waiting is enough: presses while it asks add none.
                 let (poke, poked) = std::sync::mpsc::sync_channel::<()>(1);
                 self.jellyfin_poke = Some(poke);
                 std::thread::spawn(move || {
-                    // The shelves as they were last time, at once: after an
-                    // update the server may take seconds to answer. They
-                    // go before anything read now, which replaces them.
-                    if let Some(lists) = jellyfin::kept_shelves(&session, KEPT_LISTS) {
-                        let _ = events.unbounded_send(Event::Shelves(0, lists));
-                    }
-                    if let Some(libraries) = jellyfin::kept_shelves(&session, KEPT_LIBRARIES) {
-                        let _ = events.unbounded_send(Event::Library(libraries));
-                    }
                     let mut wait = Duration::from_secs(2);
                     let mut told = false;
                     while !events.is_closed() {
