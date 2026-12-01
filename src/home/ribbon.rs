@@ -436,10 +436,11 @@ impl Home {
 #[derive(Debug, PartialEq)]
 enum Banner {
     Short,
-    /// One word of eight letters ("Requests"): it cannot wrap except by
-    /// breaking the word, so it is made a little smaller to fit on one line.
+    /// One word about eight letters wide (`text_width` 8: "Requests"): it
+    /// cannot wrap except by breaking the word, so it is made a little
+    /// smaller to fit on one line.
     OneLongWord,
-    /// One word of nine ("Wreckfest"): smaller again.
+    /// One word about nine wide ("Wreckfest"): smaller again.
     OneLongerWord,
     /// Long enough to wrap onto two smaller lines.
     Long,
