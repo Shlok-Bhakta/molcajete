@@ -683,4 +683,7 @@ fn the_update_line_follows_the_updater_while_about_is_open() {
     };
     page.update(Update::Updater(Some(downloading)));
     assert_eq!(updates(&page).as_deref(), Some("Downloading 2222222"));
+    // The status file gone again: back to the version.
+    page.update(Update::Updater(None));
+    assert_eq!(updates(&page).as_deref(), Some("Version 1111111"));
 }
