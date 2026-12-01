@@ -287,8 +287,10 @@ impl Search {
             self.results = self.pool.clone();
             self.looking = Looking::Found;
         } else if !jellyfin::searchable(query) {
+            // Nothing is called punctuation alone; only an empty field asks
+            // for a name.
             self.results.clear();
-            self.looking = Looking::Idle;
+            self.looking = if query.is_empty() { Looking::Idle } else { Looking::Found };
         } else {
             let mut found: Vec<(u8, &Item)> =
                 self.pool.iter().filter_map(|item| Some((rank(&item.title, query)?, item))).collect();
@@ -751,7 +753,22 @@ impl Home {
 
 #[cfg(test)]
 mod tests {
-    use super::rank;
+    use super::{Looking, Scope, Search, rank};
+
+    #[test]
+    fn punctuation_alone_finds_nothing_rather_than_asking_for_a_name() {
+        for scope in [Scope::Games, Scope::Apps] {
+            let mut search = Search::new(scope, Vec::new());
+            search.query = "!?!".into();
+            search.match_here();
+            assert!(matches!(search.looking, Looking::Found) && search.results.is_empty());
+        }
+        // An empty field still asks, except on All apps, which lists them all.
+        let mut search = Search::new(Scope::Games, Vec::new());
+        search.query = "  ".into();
+        search.match_here();
+        assert!(matches!(search.looking, Looking::Idle));
+    }
 
     #[test]
     fn names_match_typed_text_best_first() {
