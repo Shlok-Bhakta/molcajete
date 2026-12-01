@@ -328,8 +328,9 @@ pub fn set_wifi(on: bool) -> Result<String, String> {
     run::change("nmcli", &["radio", "wifi", if on { "on" } else { "off" }], None)
 }
 
-/// How long a Wi-Fi scan may take before it is given up on. One takes a
-/// few seconds; an nmcli that never answers would leave "Looking…" for ever.
+/// How long nmcli may take to answer a request to scan before it is given
+/// up on. NetworkManager answers at once (the results come in over the next
+/// few seconds); an nmcli that never answers would leave "Looking…" for ever.
 const RESCAN_TIME: Duration = Duration::from_secs(15);
 
 pub fn rescan() -> Result<String, String> {
