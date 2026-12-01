@@ -314,7 +314,12 @@ impl Detail {
         if !self.episodes.contains_key(season)
             && let Some(list) = jellyfin::cached_episodes(&self.session, season)
         {
+            // A list from before is no answer to a read that just failed.
+            let failed = self.season_failed.borrow().contains(season);
             self.update(Update::Episodes(self.page, season.to_string(), list));
+            if failed {
+                self.season_failed.borrow_mut().insert(season.to_string());
+            }
         }
     }
 
