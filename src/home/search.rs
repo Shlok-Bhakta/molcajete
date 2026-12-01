@@ -251,7 +251,8 @@ impl Search {
     fn step(&self, index: usize, nav: Nav) -> Option<Option<usize>> {
         let lines = self.lines();
         let (row, column) = self.place(&lines, index);
-        let line = &lines[row].items;
+        // No rows (results cleared under the focus): nowhere to go.
+        let line = &lines.get(row)?.items;
         // Up and down keep the column, or take the last tile of a short row.
         let in_row = |row: usize| {
             let items: &Range<usize> = &lines[row].items;
@@ -761,7 +762,9 @@ impl Home {
 
 #[cfg(test)]
 mod tests {
-    use super::{Looking, Scope, Search, rank};
+    use super::{COLUMNS, Looking, Nav, Scope, Search, append, rank};
+    use crate::library::{self, Item};
+    use serde_json::json;
 
     #[test]
     fn punctuation_alone_finds_nothing_rather_than_asking_for_a_name() {
@@ -796,5 +799,99 @@ mod tests {
         assert_eq!(rank("Die Straße", "strasse"), Some(1));
         assert_eq!(rank("Celeste", "  "), None);
         assert_eq!(rank("Half-Life: Alyx", "life alyx"), Some(1));
+    }
+
+    fn titled(title: &str) -> Item {
+        Item { title: title.into(), ..library::search_tile("x") }
+    }
+
+    fn found(kinds: &[&str]) -> Vec<Item> {
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(at, kind)| library::media_item(crate::jellyfin::media(&json!({"Id": format!("{at}"), "Type": kind, "Name": format!("{kind} {at}")}), None, false).unwrap()))
+            .collect()
+    }
+
+    fn with(results: Vec<Item>) -> Search {
+        let mut search = Search::new(Scope::Jellyfin, Vec::new());
+        search.results = results;
+        search
+    }
+
+    #[test]
+    fn shows_and_movies_come_first_and_episodes_start_their_own_row() {
+        let search = with(found(&["Series", "Movie", "Series", "Episode", "Episode"]));
+        let lines = search.lines();
+        let rows: Vec<_> = lines.iter().map(|line| (line.items.clone(), line.heading)).collect();
+        assert_eq!(rows, [(0..3, Some("Shows and movies")), (3..5, Some("Episodes"))]);
+        // One kind alone needs no headings; a full row wraps.
+        let search = with(found(&["Series"; 7]));
+        let rows: Vec<_> = search.lines().iter().map(|line| (line.items.clone(), line.heading)).collect();
+        assert_eq!(rows, [(0..COLUMNS, None), (COLUMNS..7, None)]);
+        // Only movies above the episodes: named for what they are.
+        assert_eq!(with(found(&["Movie", "Episode"])).lines()[0].heading, Some("Movies"));
+        assert!(with(Vec::new()).lines().is_empty());
+    }
+
+    #[test]
+    fn moving_in_the_grid_keeps_the_column_and_goes_up_to_the_field() {
+        // Two full rows and a short third: 0-4, 5-9, 10-11.
+        let search = with(found(&["Series"; 12]));
+        assert_eq!(search.step(0, Nav::Left), None);
+        assert_eq!(search.step(0, Nav::Right), Some(Some(1)));
+        assert_eq!(search.step(4, Nav::Right), None, "the end of a row");
+        assert_eq!(search.step(2, Nav::Up), Some(None), "the field");
+        assert_eq!(search.step(2, Nav::Down), Some(Some(7)));
+        assert_eq!(search.step(8, Nav::Down), Some(Some(11)), "the last tile of a short row");
+        assert_eq!(search.step(11, Nav::Down), None);
+        assert_eq!(search.step(11, Nav::Up), Some(Some(6)));
+        // A focus left behind by results that went: nowhere, not a panic.
+        assert_eq!(with(Vec::new()).step(3, Nav::Down), None);
+        assert_eq!(with(found(&["Series"; 2])).step(9, Nav::Right), None);
+    }
+
+    #[test]
+    fn the_focused_row_and_the_next_stay_on_screen() {
+        let mut search = with(found(&["Series"; 30]));
+        search.move_to(Some(0));
+        assert_eq!(search.top_row, 0);
+        // Rows of 256 with 16 between fit three to the results area.
+        search.move_to(Some(10));
+        assert_eq!(search.top_row, 1, "row 2 and row 3 on screen");
+        // The last row has none after it: it ends at the bottom.
+        search.move_to(Some(25));
+        assert_eq!(search.top_row, 3);
+        // Back up to the first row, and to the field: scrolled back to the top.
+        search.move_to(Some(2));
+        assert_eq!(search.top_row, 0);
+        search.move_to(None);
+        assert_eq!((search.top_row, search.focus), (0, None));
+    }
+
+    #[test]
+    fn games_and_apps_are_matched_here_best_first() {
+        let pool = ["Celeste", "Hollow Knight", "Hades", "Hades II", "Knights of Pen & Paper"].map(titled).to_vec();
+        let mut search = Search::new(Scope::Games, pool.clone());
+        search.query = "hades".into();
+        search.match_here();
+        let names: Vec<_> = search.results.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(names, ["Hades", "Hades II"]);
+        search.query = "knight".into();
+        search.match_here();
+        let names: Vec<_> = search.results.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(names, ["Knights of Pen & Paper", "Hollow Knight"], "a name starting with it first");
+        // All apps lists everything before anything is typed.
+        let mut apps = Search::new(Scope::Apps, pool);
+        apps.match_here();
+        assert_eq!(apps.results.len(), 5);
+    }
+
+    #[test]
+    fn the_query_stops_growing_at_its_limit() {
+        let mut query = "a".repeat(super::MAX_QUERY - 1);
+        assert!(append(&mut query, "é"));
+        assert!(!append(&mut query, "b"), "full, counted in letters, not bytes");
+        assert_eq!(query.chars().count(), super::MAX_QUERY);
     }
 }
