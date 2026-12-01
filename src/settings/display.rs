@@ -420,4 +420,48 @@ mod tests {
         let setup = Setup { adaptive_sync: None, ..setup };
         assert!(!args("HDMI-A-1", &setup).join(" ").contains("adaptive"));
     }
+
+    #[test]
+    fn bad_wlr_randr_output_never_panics() {
+        for text in crate::fuzz::texts(JSON) {
+            for output in parse(&text).unwrap_or_default() {
+                output.label();
+                output.current();
+                output.setup();
+                for size in output.sizes() {
+                    size_words(size);
+                    for mode in output.rates(size) {
+                        rate_words(mode.refresh);
+                    }
+                    output.closest(size, 60.);
+                }
+                scale_words(output.scale);
+            }
+        }
+        for value in crate::fuzz::values(&serde_json::from_str(JSON).unwrap()) {
+            let _ = parse(&value.to_string());
+        }
+        for words in [f64::NAN, f64::INFINITY, -1., 0., 1e300] {
+            rate_words(words);
+            scale_words(words);
+        }
+        size_words((0, 0));
+        size_words((u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn a_bad_edid_never_panics() {
+        let mut edid = vec![0u8; 256];
+        edid[128] = 0x02;
+        edid[130] = 127;
+        for bytes in crate::fuzz::bytes(&edid) {
+            edid_hdr(&bytes);
+        }
+        // Every length byte and tag in an extension block.
+        for fill in [0x00, 0x1f, 0xe2, 0xff] {
+            let mut edid = vec![fill; 256];
+            edid[128] = 0x02;
+            edid_hdr(&edid);
+        }
+    }
 }

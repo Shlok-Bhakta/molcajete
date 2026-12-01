@@ -217,4 +217,12 @@ mod tests {
     fn passwords_are_not_logged() {
         assert_eq!(shown(&["dev", "wifi", "connect", "Home", "password", "hunter2"]), "dev wifi connect Home password ••••");
     }
+
+    #[test]
+    fn bad_error_text_never_panics() {
+        for text in crate::fuzz::texts("Error: Connection activation failed: (7) Secrets were required (\u{1b}[31mred\u{1b}[0m) ()(12x) (é)") {
+            clean_error(&text);
+            strip_ansi(&text);
+        }
+    }
 }

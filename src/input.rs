@@ -751,4 +751,13 @@ mod tests {
         assert!(held.repeat(start + Duration::from_millis(379)).is_none());
         assert_eq!(held.wait(start), REPEAT_DELAY);
     }
+
+    #[test]
+    fn a_bad_preview_pad_script_never_panics() {
+        for text in crate::fuzz::texts("press South\nrelease South\naxis LeftStickX 0.7\naxis LeftStickY -1e309\ndisconnect\n") {
+            for line in text.lines().chain([text.as_str()]) {
+                Ev::parse(line);
+            }
+        }
+    }
 }

@@ -68,4 +68,14 @@ mod tests {
         assert_eq!(parse("{}"), Prefs { sounds: true });
         assert_eq!(parse(r#"{"sounds": false, "later": 3}"#), Prefs { sounds: false });
     }
+
+    #[test]
+    fn a_bad_prefs_file_never_panics() {
+        for text in crate::fuzz::texts(r#"{"sounds": false, "later": 3}"#) {
+            parse(&text);
+        }
+        for value in crate::fuzz::values(&serde_json::json!({"sounds": false})) {
+            parse(&value.to_string());
+        }
+    }
 }

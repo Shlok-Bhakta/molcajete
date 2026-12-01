@@ -231,4 +231,13 @@ mod tests {
         let battery = stats::Battery { charge: 1., status: "Discharging".into(), watts: None };
         assert_eq!(battery_words(&battery, Some(false)), "100%, on battery");
     }
+
+    #[test]
+    fn bad_power_output_never_panics() {
+        for text in crate::fuzz::texts("eco\ncomfort\nturbo\ns \"challenge\"\n") {
+            parse_modes(&text);
+            parse_busctl_string(&text);
+            performance_words(&text);
+        }
+    }
 }

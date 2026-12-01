@@ -578,4 +578,27 @@ mod tests {
         assert_eq!(id, "ffffffff-ffff-4fff-bfff-ffffffffffff");
         assert_eq!(id.len(), 36);
     }
+
+    #[test]
+    fn bad_requests_never_panic() {
+        let body = "pairingCode=1234-abcd&v=dQw4w9WgXcQ&t=12&theme=cl";
+        let wire = format!("POST /apps/YouTube HTTP/1.1\r\nHost: 192.168.1.20:56790\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nOrigin: package:com.google.android.youtube\r\n\r\n{body}", body.len());
+        for text in crate::fuzz::texts(&wire) {
+            if let Ok(request) = read_request(std::io::Cursor::new(text.as_bytes())) {
+                respond(&request, &device(), HERE, true);
+                respond(&request, &device(), HERE, false);
+            }
+            wants_dial(&text);
+        }
+        for text in crate::fuzz::texts(body) {
+            for path in ["/apps/YouTube", "/apps/YouTube/run", "/dd.xml", "/apps/", &text] {
+                for method in ["GET", "POST", "DELETE", &text] {
+                    respond(&request(method, path, None, &text), &device(), HERE, true);
+                }
+            }
+        }
+        for text in crate::fuzz::texts("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nST: urn:dial-multiscreen-org:service:dial:1\r\n") {
+            wants_dial(&text);
+        }
+    }
 }

@@ -300,7 +300,9 @@ impl Pairing {
         }
         // Only whole lines: a read can end halfway through "Failed to pair:
         // org.bluez.Error.AlreadyExists".
-        let now = &out[self.from.min(out.len())..];
+        // Output that is not this one grown (never from bluetoothctl) starts
+        // over rather than be cut mid-letter.
+        let now = out.get(self.from..).unwrap_or(out);
         let now = &now[..now.rfind('\n').map_or(0, |end| end + 1)];
         let failed = || now.lines().map(str::trim).find(|line| line.contains("Failed")).map(str::to_string);
         match self.stage {
@@ -551,5 +553,22 @@ mod tests {
         assert!(is_address("98:7A:14:01:02:03"));
         assert!(!is_address("98:7A:14:01:02"));
         assert!(!is_address("98:7A:14:01:02:0G"));
+    }
+
+    #[test]
+    fn bad_bluetoothctl_output_never_panics() {
+        let sample = format!("{SHOW}\n{INFO}\nDevice 98:7A:14:01:02:03 Xbox Wireless Controller\nAgent registered\n[agent] Confirm passkey 123456 (yes/no):\nPairing successful\nFailed to pair: org.bluez.Error.AlreadyExists\n");
+        let mut pairing = Pairing::new("98:7A:14:01:02:03");
+        for text in crate::fuzz::texts(&sample) {
+            parse_show(&text);
+            parse_devices(&text);
+            parse_info("98:7A:14:01:02:03", &text).kind();
+            is_address(&text);
+            let _ = outcome(&text, "successful", "It did not work");
+            icon(&text);
+            // One pairing fed unrelated outputs in turn, longer and shorter.
+            pairing.step(&text);
+            Pairing::new(&text).step(&text);
+        }
     }
 }

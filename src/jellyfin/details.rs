@@ -556,4 +556,39 @@ mod tests {
         remember_details(generation, &session, &opened, &describe(&item, &opened, Vec::new(), None));
         assert!(cached_details(&session, &opened).is_none());
     }
+
+    #[test]
+    fn bad_details_never_panic() {
+        let item = json!({
+            "Id": "show", "Type": "Series", "Name": "The Show", "ProductionYear": 2008, "RunTimeTicks": 81_600_000_000u64,
+            "EndDate": "2013-09-29T00:00:00.0000000Z", "Status": "Ended", "OfficialRating": "TV-14", "CommunityRating": 8.9,
+            "Genres": ["Drama", "Crime"], "Overview": "<p>A <b>teacher</b></p>turns &amp; more", "ImageTags": {"Logo": "l"},
+            "BackdropImageTags": ["b"],
+        });
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series", "Name": "The Show" }));
+        let seasons = vec![Season { id: "s1".into(), name: "Season 1".into() }];
+        let sample_episode = json!({
+            "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "s1", "IndexNumber": 3, "ParentIndexNumber": 1,
+            "Name": "Three", "Overview": "<i>x</i>", "RunTimeTicks": 14_400_000_000u64, "ImageTags": {"Primary": "p"},
+            "UserData": {"Played": true, "PlaybackPositionTicks": 99_999_999_999_999u64},
+        });
+        for value in crate::fuzz::values(&item) {
+            describe(&value, &opened, seasons.clone(), None);
+            describe(&value, &opened, Vec::new(), episode(&sample_episode, None));
+        }
+        for value in crate::fuzz::values(&sample_episode) {
+            if let Some(episode) = episode(&value, None) {
+                episode.code();
+                episode.left();
+                episode.progress();
+            }
+        }
+        for text in crate::fuzz::texts("<p>A <b>teacher</b></p>turns &amp; more &lt; &#39; &unknown; <br/>") {
+            plain(&text);
+        }
+        for ticks in [0, 1, u64::MAX] {
+            clock(ticks);
+            duration(ticks);
+        }
+    }
 }

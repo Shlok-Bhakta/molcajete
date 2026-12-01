@@ -52,8 +52,9 @@ pub struct Bytes {
 impl Bytes {
     /// 0 to 1.
     pub fn fraction(&self) -> f32 {
-        let total = self.to_download + self.to_stage;
-        if total == 0 { 0. } else { ((self.downloaded + self.staged) as f32 / total as f32).min(1.) }
+        // Summed without wrapping: the counts come from Steam's files.
+        let total = self.to_download.saturating_add(self.to_stage);
+        if total == 0 { 0. } else { (self.downloaded.saturating_add(self.staged) as f32 / total as f32).min(1.) }
     }
 
     /// Whether there is still something to fetch, as against writing out.
@@ -642,5 +643,27 @@ mod tests {
         assert_eq!(logo("391540"), None);
         assert_eq!(logo_in(&cache, None, "504230"), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bad_steam_files_never_panic() {
+        let sample = format!("{MANIFEST}\n{LIBRARY_FOLDERS}\n{LOCAL_CONFIG}\n// comment\n\"key\" \"va\\\\lue \\\"q\\\" \\n\"\n[$WIN32]\n");
+        for text in crate::fuzz::texts(&sample) {
+            let vdf = Vdf::parse(&text);
+            library_folders(&vdf);
+            play_times(&vdf);
+            if let Some(game) = manifest_game(&vdf) {
+                game.download_line();
+                game.played_line(-1);
+                game.played_line(i64::MAX);
+            }
+        }
+        // A manifest whose numbers are all at the top of their range.
+        let top = manifest("Top", u64::MAX, [u64::MAX; 4]);
+        let game = manifest_game(&Vdf::parse(&top)).unwrap();
+        game.download_line();
+        Download::from_flags(u64::MAX, Bytes { to_download: u64::MAX, downloaded: u64::MAX, to_stage: u64::MAX, staged: u64::MAX }).bar();
+        bytes_text(u64::MAX);
+        local_day(u64::MAX);
     }
 }

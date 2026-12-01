@@ -200,4 +200,15 @@ Settings\n \
         assert_eq!(volume_arg(1.4), "1.00");
         assert_eq!(volume_arg(-0.1), "0.00");
     }
+
+    #[test]
+    fn bad_wpctl_output_never_panics() {
+        for text in crate::fuzz::texts(&format!("{STATUS}\nVolume: 0.40 [MUTED]\n")) {
+            for output in parse_status(&text) {
+                icon(&friendly(&output.name));
+            }
+            parse_volume(&text);
+            icon(&friendly(&text));
+        }
+    }
 }

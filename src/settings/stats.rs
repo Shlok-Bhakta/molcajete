@@ -39,8 +39,10 @@ pub fn parse_cpu(stat: &str) -> Option<CpuTimes> {
     if fields.len() < 4 {
         return None;
     }
-    let total: u64 = fields.iter().sum();
-    let idle = fields[3] + fields.get(4).copied().unwrap_or(0);
+    // Counters near the top of their range must not overflow: summed
+    // without wrapping, and the idle share no more than the whole.
+    let total = fields.iter().fold(0u64, |sum, field| sum.saturating_add(*field));
+    let idle = fields[3].saturating_add(fields.get(4).copied().unwrap_or(0)).min(total);
     Some(CpuTimes { busy: total - idle, total })
 }
 
@@ -70,8 +72,8 @@ pub fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
 /// Bytes received and sent so far by the network interfaces that are real
 /// hardware (`physical`), from `/proc/net/dev`.
 pub fn parse_net_dev(text: &str, physical: impl Fn(&str) -> bool) -> (u64, u64) {
-    let mut received = 0;
-    let mut sent = 0;
+    let mut received: u64 = 0;
+    let mut sent: u64 = 0;
     for line in text.lines().skip(2) {
         let Some((name, counters)) = line.split_once(':') else { continue };
         let name = name.trim();
@@ -80,8 +82,8 @@ pub fn parse_net_dev(text: &str, physical: impl Fn(&str) -> bool) -> (u64, u64) 
         }
         let fields: Vec<u64> = counters.split_whitespace().map(|field| field.parse().unwrap_or(0)).collect();
         if fields.len() >= 9 {
-            received += fields[0];
-            sent += fields[8];
+            received = received.saturating_add(fields[0]);
+            sent = sent.saturating_add(fields[8]);
         }
     }
     (received, sent)
@@ -551,5 +553,25 @@ mod tests {
         assert_eq!(bytes_short(12_300_000.), "12 MB");
         assert_eq!(bytes_short(441_780_490_240.), "442 GB");
         assert_eq!(bytes_rate(2_500_000.), "2.5 MB/s");
+    }
+
+    #[test]
+    fn bad_proc_and_nvidia_output_never_panics() {
+        let sample = format!("{STAT}\n{NET_DEV}\nMemTotal: 16070424 kB\nMemAvailable: 12427804 kB\n37, 1000, 6144, 53, 15.00\nPOWER_SUPPLY_STATUS=Charging\nPOWER_SUPPLY_CAPACITY=55\nPOWER_SUPPLY_POWER_NOW=15000000\nPOWER_SUPPLY_ENERGY_NOW=30000000\nPOWER_SUPPLY_ENERGY_FULL=60000000\n");
+        let before = parse_cpu(STAT).unwrap();
+        for text in crate::fuzz::texts(&sample) {
+            if let Some(after) = parse_cpu(&text) {
+                cpu_usage(before, after);
+                cpu_usage(after, before);
+            }
+            parse_meminfo(&text);
+            parse_net_dev(&text, |_| true);
+            parse_nvidia(&text);
+            parse_battery(&text);
+        }
+        // Counters at the very top of their range.
+        let top = format!("cpu  {}\n", vec![u64::MAX.to_string(); 8].join(" "));
+        parse_cpu(&top);
+        parse_net_dev(&format!("a\nb\n eth0: {}\n eth1: {0}\n", vec![u64::MAX.to_string(); 16].join(" ")), |_| true);
     }
 }
