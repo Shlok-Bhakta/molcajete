@@ -251,6 +251,9 @@ pub enum Update {
     Power(power::Power),
     Storage(system::Storage),
     About(system::About),
+    /// The updater's status alone, read again while About is shown: the
+    /// rest of About is slow to read and read once.
+    Updater(Option<crate::update::Status>),
     Pads(Vec<controllers::Pad>),
     /// A new sample for the graphs.
     Stats,

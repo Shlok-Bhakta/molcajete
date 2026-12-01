@@ -668,3 +668,19 @@ fn a_charge_limit_that_is_not_working_says_so() {
     assert!(matches!(row.kind, Kind::Choose { at: 1, .. }));
     assert_eq!(row.sub.as_deref(), Some("Not working. Set to 60%, but it is still charging at 98%"));
 }
+
+#[test]
+fn the_update_line_follows_the_updater_while_about_is_open() {
+    let mut page = page();
+    page.state.about = Some(system::About { version: Some("1111111aaaa".into()), ..system::About::default() });
+    let updates = |page: &Settings| page.rows_of(Section::About).into_iter().find(|row| row.key == Key::Updates).and_then(|row| row.sub);
+    assert_eq!(updates(&page).as_deref(), Some("Version 1111111"));
+    let downloading = crate::update::Status {
+        state: crate::update::State::Downloading,
+        version: "2222222bbbb".into(),
+        message: String::new(),
+        fresh: true,
+    };
+    page.update(Update::Updater(Some(downloading)));
+    assert_eq!(updates(&page).as_deref(), Some("Downloading 2222222"));
+}

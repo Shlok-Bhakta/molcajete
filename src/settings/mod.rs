@@ -313,6 +313,11 @@ impl Settings {
             }
             Update::Storage(storage) => self.state.storage = Some(storage),
             Update::About(about) => self.state.about = Some(about),
+            Update::Updater(status) => {
+                if let Some(about) = self.state.about.as_mut() {
+                    about.update = status;
+                }
+            }
             Update::Pads(pads) => self.state.pads = Some(pads),
             Update::Stats => {}
             Update::Done(done) => self.done(done),
@@ -484,6 +489,10 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
         if last_round.elapsed() >= every {
             last_round = Instant::now();
             wanted |= parts_for(section) & !(part::STORAGE | part::ABOUT);
+            // An update downloading or installed while About is open shows.
+            if section == Section::About && live() {
+                send(Update::Updater(crate::update::read_status()));
+            }
         }
         if wanted & part::NETWORK != 0 && live() {
             send(Update::Network(network::read(first && !run::dry(), &mut ssids)));
