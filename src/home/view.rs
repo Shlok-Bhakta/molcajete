@@ -236,7 +236,7 @@ impl Render for Home {
         // A game shows its own logo, when it has one that reads. Long
         // titles wrap onto two smaller lines rather than running across
         // the picture.
-        let long_title = focused.title.chars().count() > 22;
+        let long_title = text_width(&focused.title) > 22;
         let title = match focused.game.as_ref().and_then(|game| logo::shown(&game.id)) {
             Some(logo) => logo.view(k),
             None => div()
@@ -376,5 +376,47 @@ impl Home {
             .overflow_hidden()
             .bg(hsla(0., 0., 0., 1.))
             .font_family("Patrick Hand")
+    }
+}
+
+/// How wide `text` runs, in Latin letters: the characters of Chinese,
+/// Japanese and Korean, and full-width forms, take two. A title of 20 of
+/// them is as wide as one of 40 letters, and wants the smaller size too.
+pub(super) fn text_width(text: &str) -> usize {
+    text.chars().map(|c| if wide(c) { 2 } else { 1 }).sum()
+}
+
+fn wide(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD
+    )
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::text_width;
+
+    #[test]
+    fn wide_letters_count_twice() {
+        assert_eq!(text_width("Frieren"), 7);
+        assert_eq!(text_width("葬送のフリーレン"), 16);
+        assert_eq!(text_width("스파이 패밀리"), 13);
+        assert_eq!(text_width("ＡＢＣ"), 6);
+        // Accented Latin is one each.
+        assert_eq!(text_width("Amélie"), 6);
+        // Over the long-title line: 12 wide ones are 24.
+        assert!(text_width("葬送のフリーレン旅の終わ") > 22);
     }
 }

@@ -320,7 +320,7 @@ impl Home {
                         .min_w_0()
                         .overflow_hidden()
                         .line_height(gpui::relative(1.05))
-                        .text_size(u(match (item.title.chars().count() > 9, on) {
+                        .text_size(u(match (super::view::text_width(&item.title) > 9, on) {
                             (false, true) => 44.,
                             (false, false) => 38.,
                             (true, true) => 36.,
