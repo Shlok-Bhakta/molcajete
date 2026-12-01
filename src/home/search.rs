@@ -647,10 +647,11 @@ impl Home {
             return;
         }
         let query = search.query.trim().to_string();
-        // Punctuation alone would match everything.
+        // Punctuation alone would match everything: not asked, and nothing
+        // is called that. Only an empty field asks for a name.
         if !jellyfin::searchable(&query) {
             search.results.clear();
-            search.looking = Looking::Idle;
+            search.looking = if query.is_empty() { Looking::Idle } else { Looking::Found };
             search.focus = None;
             search.top_row = 0;
             search.scroll.jump(0.);
