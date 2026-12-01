@@ -133,6 +133,15 @@ struct Stick {
 }
 
 impl Stick {
+    /// A stick at (`x`, `y`), counted in the direction it points, without
+    /// that counting as a move.
+    fn at(x: f32, y: f32) -> Stick {
+        let mut stick = Stick::default();
+        stick.moved(true, x);
+        stick.moved(false, y);
+        stick
+    }
+
     /// Moves one axis; returns the new direction when it changed.
     fn moved(&mut self, horizontal: bool, value: f32) -> Option<Option<Dir>> {
         if horizontal { self.x = value } else { self.y = value }
@@ -161,6 +170,9 @@ pub struct Pad {
     erase: Option<Repeat>,
     select: bool,
     start: bool,
+    /// Each hat axis's last value (-1, 0 or 1): one that comes again changes
+    /// nothing.
+    hats: [i32; 2],
     /// Start went down on its own: Enter when it comes back up, unless
     /// Select joins it first and makes it Select + Start.
     start_alone: bool,
@@ -170,26 +182,28 @@ pub struct Pad {
 }
 
 impl Pad {
-    /// Starts again from the buttons `held` now, after events were lost
-    /// (SYN_DROPPED): nothing goes on repeating, and no Select or Start is
-    /// counted down that has come up meanwhile. Sticks start again at rest.
-    /// `pulled` is each analog trigger's position now (-1..1), if known: a
-    /// pull already latched stays so until let go, without toggling again.
-    pub fn resync(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
-        self.select = held(KeyCode::BTN_SELECT);
-        self.start = held(KeyCode::BTN_START);
+    /// Starts again from what is `held` now, after events were lost
+    /// (SYN_DROPPED). Nothing goes on repeating, and no Select or Start is
+    /// counted down that has come up meanwhile. The hats, sticks and triggers
+    /// take their positions now without that counting as a move or a pull,
+    /// so an older report of the same position read later changes nothing.
+    pub fn resync(&mut self, held: &Held) {
+        let down = |code: KeyCode| held.keys.contains(&code);
+        self.select = down(KeyCode::BTN_SELECT);
+        self.start = down(KeyCode::BTN_START);
         self.start_alone = false;
         // LB erases again when pressed again: its own release may be lost.
         self.erase = None;
-        self.triggers[0].0 = held(KeyCode::BTN_TL2);
-        self.triggers[1].0 = held(KeyCode::BTN_TR2);
-        for (trigger, value) in self.triggers.iter_mut().zip(pulled) {
-            // Let go below a third, as in `input`.
-            trigger.1 = trigger.1 && value.is_some_and(|value| (value + 1.) / 2. > 0.33);
+        self.triggers[0].0 = down(KeyCode::BTN_TL2);
+        self.triggers[1].0 = down(KeyCode::BTN_TR2);
+        for (trigger, value) in self.triggers.iter_mut().zip(held.triggers) {
+            // Past halfway, or still past a third if it was pulled, as in `input`.
+            trigger.1 = value.is_some_and(|value| (value + 1.) / 2. > if trigger.1 { 0.33 } else { 0.5 });
         }
+        self.hats = held.hats;
         self.dpad = None;
-        self.left = Stick::default();
-        self.right = Stick::default();
+        self.left = held.left.map_or_else(Stick::default, |(x, y)| Stick::at(x, y));
+        self.right = held.right.map_or_else(Stick::default, |(x, y)| Stick::at(x, y));
     }
 
     /// One event at `now`: the press it makes, if any.
@@ -218,6 +232,10 @@ impl Pad {
             }
             // Some pads report the d-pad as a hat instead of buttons.
             Input::Hat(hat, value) => {
+                let axis = usize::from(hat == AbsoluteAxisCode::ABS_HAT0Y);
+                if std::mem::replace(&mut self.hats[axis], value.signum()) == value.signum() {
+                    return None;
+                }
                 let (back, forward) = if hat == AbsoluteAxisCode::ABS_HAT0X { (Dir::Left, Dir::Right) } else { (Dir::Up, Dir::Down) };
                 let dir = match value {
                     ..0 => back,
@@ -458,10 +476,17 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
     let now_held = |device: &RawDevice| -> Held {
-        let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
         let axes = device.get_abs_state().ok();
-        let pulled = [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ].map(|axis| axes.as_ref().map(|state| scale(axis, state[axis.0 as usize].value)));
-        (keys, pulled)
+        let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
+        let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
+        let stick = |x, y| at(x).zip(at(y));
+        Held {
+            keys: device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default(),
+            triggers: [at(AbsoluteAxisCode::ABS_Z), at(AbsoluteAxisCode::ABS_RZ)],
+            hats: [raw(AbsoluteAxisCode::ABS_HAT0X).unwrap_or(0).signum(), raw(AbsoluteAxisCode::ABS_HAT0Y).unwrap_or(0).signum()],
+            left: stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y),
+            right: stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY),
+        }
     };
 
     while open.load(Ordering::Relaxed) {
@@ -516,9 +541,17 @@ enum Raw {
     Input(Input),
 }
 
-/// What is held at a moment: the buttons down, and each analog trigger's
-/// position (-1..1) if known.
-type Held = (Vec<KeyCode>, [Option<f32>; 2]);
+/// What is held at a moment, read from the device: the buttons down, each
+/// analog trigger's position and the sticks' (-1..1), and the hats (-1, 0
+/// or 1). What cannot be read is at rest.
+#[derive(Default)]
+pub struct Held {
+    pub keys: Vec<KeyCode>,
+    pub triggers: [Option<f32>; 2],
+    pub hats: [i32; 2],
+    pub left: Option<(f32, f32)>,
+    pub right: Option<(f32, f32)>,
+}
 
 /// Passes one batch of events read together to `pad`, and returns the
 /// presses. After a drop (SYN_DROPPED) the pad catches up with `now_held`,
@@ -531,8 +564,7 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
     for raw in batch {
         match raw {
             Raw::Dropped => {
-                let (down, pulled) = now_held();
-                pad.resync(|code| down.contains(&code), pulled);
+                pad.resync(&now_held());
                 break;
             }
             Raw::Report => {}
@@ -617,6 +649,10 @@ mod tests {
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_SOUTH, false), now), None);
     }
 
+    fn holding(keys: &[KeyCode]) -> Held {
+        Held { keys: keys.to_vec(), ..Held::default() }
+    }
+
     #[test]
     fn after_a_drop_the_pad_catches_up_once_and_the_next_packet_counts() {
         let now = Instant::now();
@@ -629,11 +665,36 @@ mod tests {
         // of the batch is the past it describes. Nothing comes of it, and
         // nothing goes on repeating, even in silence.
         let batch = [Raw::Dropped, Raw::Report, button(KeyCode::BTN_START, true), button(KeyCode::BTN_START, false), button(KeyCode::BTN_SELECT, true)];
-        assert!(feed(&mut pad, batch, now, || (vec![KeyCode::BTN_SELECT, KeyCode::BTN_TL], [None, None])).is_empty());
+        assert!(feed(&mut pad, batch, now, || holding(&[KeyCode::BTN_SELECT, KeyCode::BTN_TL])).is_empty());
         assert!(pad.tick(now + ms(5_000)).is_empty());
         // The very next packet counts, against Select really held.
         assert_eq!(feed(&mut pad, [button(KeyCode::BTN_START, true), Raw::Report], now, || unreachable!()), vec![Key::Home]);
         assert_eq!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || unreachable!()), vec![Key::Press]);
+    }
+
+    #[test]
+    fn axis_reports_older_than_the_catch_up_change_nothing_they_already_show() {
+        let now = Instant::now();
+        // The kernel keeps axis events queued through the read. The hat is
+        // held right when the state is read; the rest of the lost packet,
+        // "hat right", read after, changes nothing, and nothing repeats.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, || Held { hats: [1, 0], ..Held::default() });
+        assert!(feed(&mut pad, [Raw::Input(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1)), Raw::Report], now, || unreachable!()).is_empty());
+        assert!(pad.tick(now + ms(5_000)).is_empty());
+        // A stick already pushed when the state is read does not move again
+        // for an older report of the same push.
+        let mut stick = Pad::default();
+        feed(&mut stick, [Raw::Dropped], now, || Held { left: Some((1., 0.)), ..Held::default() });
+        assert!(feed(&mut stick, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.))], now, || unreachable!()).is_empty());
+        // A trigger pulled when the state is read is latched without toggling;
+        // a release and a new pull queued before the read are a real pull,
+        // and toggle once.
+        let mut trigger = Pad::default();
+        feed(&mut trigger, [Raw::Dropped], now, || Held { triggers: [Some(1.), None], ..Held::default() });
+        assert!(feed(&mut trigger, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.))], now, || unreachable!()).is_empty());
+        let replay = [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, -1.)), Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.))];
+        assert_eq!(feed(&mut trigger, replay, now, || unreachable!()), vec![Key::Shift]);
     }
 
     #[test]
@@ -645,25 +706,25 @@ mod tests {
         press(&mut pad, KeyCode::BTN_DPAD_RIGHT, now);
         pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now);
         // Every release was lost; nothing is down now.
-        pad.resync(|_| false, [None, None]);
+        pad.resync(&Held::default());
         assert!(pad.tick(now + ms(5_000)).is_empty() && pad.wait(now).is_none());
         // Select no longer counts: Start alone is Enter again.
         assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), Some(Key::Enter));
-        // A stick still pushed moves again on its next report.
+        // A stick at rest now moves on its next push.
         assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now), Some(Key::Move(Dir::Right)));
         // What is still held stays held.
         let mut held = Pad::default();
-        held.resync(|code| code == KeyCode::BTN_SELECT, [None, None]);
-        // A trigger let go during the drop toggles again on its next pull;
-        // one still pulled stays latched (no second toggle).
+        held.resync(&holding(&[KeyCode::BTN_SELECT]));
+        assert_eq!(press(&mut held, KeyCode::BTN_START, now), Some(Key::Home));
+        // A trigger let go during the drop toggles again on its next pull.
         let mut triggers = Pad::default();
         assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.), now), Some(Key::Shift));
-        triggers.resync(|_| false, [Some(-1.), None]);
+        triggers.resync(&Held { triggers: [Some(-1.), None], ..Held::default() });
         assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.), now), Some(Key::Shift));
-        triggers.resync(|_| false, [Some(1.), None]);
+        // One still pulled stays latched: no second toggle.
+        triggers.resync(&Held { triggers: [Some(1.), None], ..Held::default() });
         assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 0.9), now), None);
-        assert_eq!(press(&mut held, KeyCode::BTN_START, now), Some(Key::Home));
     }
 
     #[test]
