@@ -68,7 +68,8 @@ impl Home {
         if let Some(page) = self.detail.as_mut() {
             page.close_now();
         }
-        self.close_search(cx);
+        // Quietly: the notice below makes the sound.
+        self.put_search_away(cx);
         if let Some(at) = self.shelves[0].items.iter().position(|item| item.connects_jellyfin) {
             self.shelf = 0;
             self.item[0] = at;
