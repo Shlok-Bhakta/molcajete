@@ -13,6 +13,7 @@ mod grab;
 mod home;
 mod icons;
 mod input;
+mod instance;
 mod jellyfin;
 mod keyboard;
 mod library;
@@ -63,6 +64,17 @@ fn main() {
     if let Some(url) = youtube::helper(&args) {
         std::process::exit(youtube::run_helper(url));
     }
+
+    // One home screen per display, taken before any controller, virtual
+    // device or sound is touched (instance.rs). Held until this process
+    // ends.
+    let _instance = match instance::take() {
+        Ok(lock) => lock,
+        Err(why) => {
+            eprintln!("molcajete: {why}");
+            std::process::exit(2);
+        }
+    };
 
     timing::note(|| "start".into());
     let windowed = std::env::args().any(|arg| arg == "--windowed");
