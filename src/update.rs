@@ -107,3 +107,36 @@ fn parse(text: &str) -> Option<Status> {
         fresh: true,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{State, Status, parse};
+
+    #[test]
+    fn the_updaters_status_is_read_whatever_order_and_extra_lines() {
+        let ready = parse("version=a85fc9e44f69a9830aa4ee694c286b98f8d701d3\nstate=ready\nmessage=Merge pull request #134: x = y\nother=ignored\n").unwrap();
+        assert_eq!(ready.state, State::Ready);
+        assert_eq!(ready.short_version(), "a85fc9e");
+        // Only the first `=` splits: a message can hold more.
+        assert_eq!(ready.message, "Merge pull request #134: x = y");
+        assert_eq!(parse("state=downloading").unwrap().state, State::Downloading);
+        let failed = parse("state=failed\nmessage=It did not start").unwrap();
+        assert_eq!((failed.state, failed.version.as_str()), (State::Failed, ""));
+    }
+
+    #[test]
+    fn a_file_cut_short_or_unknown_is_no_status() {
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("version=abc"), None);
+        assert_eq!(parse("state=rebooting"), None);
+        assert_eq!(parse("stat"), None);
+    }
+
+    #[test]
+    fn a_short_version_is_never_cut_mid_character_or_past_the_end() {
+        let status = |version: &str| Status { state: State::Ready, version: version.into(), message: String::new(), fresh: true };
+        assert_eq!(status("abc").short_version(), "abc");
+        assert_eq!(status("").short_version(), "");
+        assert_eq!(status("ééééééé").short_version(), "ééééééé");
+    }
+}
