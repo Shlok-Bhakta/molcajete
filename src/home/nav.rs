@@ -126,6 +126,8 @@ impl Home {
             // B puts away the Quick Connect code.
             Nav::Back => {
                 if self.connect_code.take().is_some() {
+                    // Given up on: when it runs out it says nothing.
+                    self.connect_attempt += 1;
                     sound::play(Sound::Back);
                 }
             }

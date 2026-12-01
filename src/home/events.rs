@@ -10,9 +10,17 @@ impl Home {
     pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Cast(cast) => self.cast(cast),
-            Event::Code(code, link) => {
-                self.connect_code = Some(code);
-                self.connect_link = Some(link);
+            Event::Code(attempt, code, link) => {
+                if attempt == self.connect_attempt {
+                    self.connect_code = Some(code);
+                    self.connect_link = Some(link);
+                }
+            }
+            Event::ConnectFailed(attempt, error) => {
+                if attempt == self.connect_attempt && self.jellyfin.is_none() {
+                    return self.on_event(Event::Failed(error), cx);
+                }
+                eprintln!("molcajete: an earlier Quick Connect code ended: {error}");
             }
             Event::SignedIn(session) => {
                 crate::timing::note(|| "signed in".into());
