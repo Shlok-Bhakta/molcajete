@@ -81,7 +81,8 @@ impl Home {
 
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
-        if let Some(playback) = self.playback.take() {
+        // A test copy's playback never starts, so sends no reports.
+        if let Some(playback) = self.playback.take().filter(|_| !crate::dry_launch()) {
             self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));
         }
         if let Some(handle) = self.player.take() {

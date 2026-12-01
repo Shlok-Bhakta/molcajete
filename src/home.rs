@@ -96,7 +96,8 @@ const NOTICE_TIME: Duration = Duration::from_secs(7);
 /// A ready update restarts the home screen only after this long without input.
 const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
 /// How long an update's restart waits, at most, for a closed video's last
-/// reports to reach Jellyfin: four tries of 30 s and the pauses between.
+/// reports to reach Jellyfin: the stop's four tries of 30 s and the pauses
+/// between (a report still going ahead of it can use some of this).
 const REPORTS_WAIT: Duration = Duration::from_secs(150);
 /// After handing the screen to an app, the pads are left to it for this long
 /// even if the app's window has not come up yet.
