@@ -157,50 +157,10 @@ impl Home {
     }
 
     /// Swaps the shelves of the kinds `replaced` picks for `new`, keeping
-    /// every shelf in the order of its kind. Focus stays on the same shelf
-    /// and item where it can, and every shelf keeps its place. When the
-    /// focused shelf goes away (Downloads, once they are done), focus moves
-    /// to the shelf above it.
+    /// every shelf in the order of its kind (`swap_shelves`).
     pub(super) fn replace_shelves(&mut self, replaced: impl Fn(Kind) -> bool, new: Vec<Shelf>) {
-        // A shelf is known by its name and kind (a library may be called
-        // "Next up" too), an item by its Jellyfin or Steam id (episodes of
-        // one show share a title).
-        let shelf_key = |shelf: &Shelf| (shelf.name.clone(), shelf.kind);
-        let item_key = |item: &library::Item| match (&item.media, &item.game) {
-            (Some(media), _) => media.id.clone(),
-            (None, Some(game)) => game.id.clone(),
-            (None, None) => item.title.clone(),
-        };
-        let focused_index = self.shelf;
-        let focused_shelf = self.shelves.get(self.shelf).map(shelf_key);
-        let focused_item = self.focused_item().map(item_key);
-        let places: Vec<((String, Kind), usize)> =
-            self.shelves.iter().zip(&self.item).map(|(shelf, &item)| (shelf_key(shelf), item)).collect();
-
-        self.shelves.retain(|shelf| !replaced(shelf.kind));
-        self.shelves.extend(new);
-        // Stable, so shelves of one kind keep the order they came in.
-        self.shelves.sort_by_key(|shelf| shelf.kind);
-
-        self.item = self
-            .shelves
-            .iter()
-            .map(|shelf| {
-                let place = places.iter().find(|(key, _)| *key == shelf_key(shelf)).map_or(0, |(_, item)| *item);
-                place.min(shelf.items.len().saturating_sub(1))
-            })
-            .collect();
-        self.shelf = focused_shelf
-            .and_then(|key| self.shelves.iter().position(|shelf| shelf_key(shelf) == key))
-            .unwrap_or_else(|| focused_index.saturating_sub(1).min(self.shelves.len() - 1));
-        let items = &self.shelves[self.shelf].items;
-        if let Some(index) = focused_item.and_then(|key| items.iter().position(|item| item_key(item) == key)) {
-            self.item[self.shelf] = index;
-        }
-    }
-
-    fn focused_item(&self) -> Option<&library::Item> {
-        self.shelves.get(self.shelf)?.items.get(*self.item.get(self.shelf)?)
+        let shelves = std::mem::take(&mut self.shelves);
+        (self.shelves, self.item, self.shelf) = swap_shelves(shelves, &self.item, self.shelf, replaced, new);
     }
 
     /// Puts arrived pictures on every tile and search result for that item.
@@ -320,6 +280,47 @@ impl Home {
     }
 }
 
+/// The shelves of the kinds `replaced` picks swapped for `new`, keeping
+/// every shelf in the order of its kind, with each shelf's focused item
+/// (`item`) and the focused shelf (`shelf`) carried over. Focus stays on the
+/// same shelf and item where it can, and every shelf keeps its place. When
+/// the focused shelf goes away (Downloads, once they are done), focus moves
+/// to the shelf above it.
+fn swap_shelves(mut shelves: Vec<Shelf>, item: &[usize], shelf: usize, replaced: impl Fn(Kind) -> bool, new: Vec<Shelf>) -> (Vec<Shelf>, Vec<usize>, usize) {
+    // A shelf is known by its name and kind (a library may be called
+    // "Next up" too), an item by its Jellyfin or Steam id (episodes of
+    // one show share a title).
+    let shelf_key = |shelf: &Shelf| (shelf.name.clone(), shelf.kind);
+    let item_key = |item: &library::Item| match (&item.media, &item.game) {
+        (Some(media), _) => media.id.clone(),
+        (None, Some(game)) => game.id.clone(),
+        (None, None) => item.title.clone(),
+    };
+    let focused_shelf = shelves.get(shelf).map(shelf_key);
+    let focused_item = shelves.get(shelf).and_then(|focused| focused.items.get(*item.get(shelf)?)).map(item_key);
+    let places: Vec<((String, Kind), usize)> = shelves.iter().zip(item).map(|(shelf, &item)| (shelf_key(shelf), item)).collect();
+
+    shelves.retain(|shelf| !replaced(shelf.kind));
+    shelves.extend(new);
+    // Stable, so shelves of one kind keep the order they came in.
+    shelves.sort_by_key(|shelf| shelf.kind);
+
+    let mut items: Vec<usize> = shelves
+        .iter()
+        .map(|shelf| {
+            let place = places.iter().find(|(key, _)| *key == shelf_key(shelf)).map_or(0, |(_, item)| *item);
+            place.min(shelf.items.len().saturating_sub(1))
+        })
+        .collect();
+    let to = focused_shelf
+        .and_then(|key| shelves.iter().position(|shelf| shelf_key(shelf) == key))
+        .unwrap_or_else(|| shelf.saturating_sub(1).min(shelves.len() - 1));
+    if let Some(index) = focused_item.and_then(|key| shelves[to].items.iter().position(|item| item_key(item) == key)) {
+        items[to] = index;
+    }
+    (shelves, items, to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +339,52 @@ mod tests {
         assert!(asks.0.is_empty());
         // Other items are not held up.
         assert!(asks.ask("b", start));
+    }
+
+    fn shelf(name: &str, kind: Kind, titles: &[&str]) -> Shelf {
+        let items = titles
+            .iter()
+            .map(|title| library::Item { title: title.to_string(), ..library::search_tile("x") })
+            .collect();
+        Shelf { name: name.into(), items, kind, library: None }
+    }
+
+    fn names(shelves: &[Shelf]) -> Vec<&str> {
+        shelves.iter().map(|shelf| shelf.name.as_str()).collect()
+    }
+
+    #[test]
+    fn new_shelves_go_in_their_kinds_place_and_focus_stays_on_its_tile() {
+        let shelves = vec![shelf("Home", Kind::Home, &["a", "b", "c"]), shelf("Games", Kind::GameLibrary, &["g1", "g2"])];
+        // Focus on Home's "c"; Games on "g2".
+        let lists = vec![shelf("Continue watching", Kind::Lists, &["e1", "e2"])];
+        let (shelves, items, at) = swap_shelves(shelves, &[2, 1], 0, |kind| kind == Kind::Lists, lists);
+        assert_eq!(names(&shelves), ["Home", "Continue watching", "Games"]);
+        assert_eq!((at, items), (0, vec![2, 0, 1]));
+    }
+
+    #[test]
+    fn a_refreshed_shelf_keeps_focus_on_the_same_tile_where_it_moved() {
+        let shelves = vec![shelf("Home", Kind::Home, &["a"]), shelf("Next up", Kind::Lists, &["x", "y", "z"])];
+        // "y" focused; the refresh puts a new episode in front of it.
+        let fresh = vec![shelf("Next up", Kind::Lists, &["new", "x", "y", "z"])];
+        let (shelves, items, at) = swap_shelves(shelves, &[0, 1], 1, |kind| kind == Kind::Lists, fresh);
+        assert_eq!((at, shelves[at].items[items[at]].title.as_str()), (1, "y"));
+        // Its tile gone, focus keeps its place, within the shelf.
+        let fresh = vec![shelf("Next up", Kind::Lists, &["x"])];
+        let (_, items, at) = swap_shelves(shelves, &items, at, |kind| kind == Kind::Lists, fresh);
+        assert_eq!((at, items[at]), (1, 0));
+    }
+
+    #[test]
+    fn when_the_focused_shelf_goes_focus_moves_to_the_one_above() {
+        let shelves = vec![
+            shelf("Home", Kind::Home, &["a", "b"]),
+            shelf("Downloads", Kind::Games, &["d"]),
+            shelf("Movies", Kind::Library, &["m"]),
+        ];
+        let (shelves, items, at) = swap_shelves(shelves, &[1, 0, 0], 1, |kind| kind == Kind::Games, Vec::new());
+        assert_eq!(names(&shelves), ["Home", "Movies"]);
+        assert_eq!((at, items[at]), (0, 1), "Home, still on its own tile");
     }
 }
