@@ -92,12 +92,64 @@ impl Home {
                 pictures.push(picture);
             }
         }
-        let others = pictures.iter().filter(|picture| Some(**picture) != now_showing).count();
-        if others == 0 {
-            return None;
+        turn_pick(&pictures, turn, now_showing)
+    }
+}
+
+/// The picture for idle turn `turn` among `pictures`, never the one
+/// `now_showing`; none when there is nothing else to show.
+fn turn_pick(pictures: &[&PathBuf], turn: usize, now_showing: Option<&PathBuf>) -> Option<PathBuf> {
+    let others = pictures.iter().filter(|picture| Some(**picture) != now_showing).count();
+    if others == 0 {
+        return None;
+    }
+    let at = turn % pictures.len();
+    let pick = if Some(pictures[at]) == now_showing { pictures[(at + 1) % pictures.len()] } else { pictures[at] };
+    Some(pick.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pan_starts_still_and_stays_gentle() {
+        // The first frame after input is exactly where it was.
+        let still = pan(Duration::ZERO);
+        assert_eq!((still.zoom, still.x, still.y), (0., 0., 0.));
+        for second in (0..1200).step_by(7) {
+            let at = pan(Duration::from_secs(second));
+            assert!((0. ..=0.05).contains(&at.zoom), "zoom {} at {second} s", at.zoom);
+            assert!(at.x.abs() <= 1. && at.y.abs() <= 0.6, "({}, {}) at {second} s", at.x, at.y);
         }
-        let at = turn % pictures.len();
-        let pick = if Some(pictures[at]) == now_showing { pictures[(at + 1) % pictures.len()] } else { pictures[at] };
-        Some(pick.clone())
+    }
+
+    #[test]
+    fn the_screen_dims_smoothly_over_three_seconds_and_stays_dim() {
+        assert_eq!(dimmed(Duration::ZERO), 0.);
+        assert!(dimming(Duration::from_millis(2999)) && !dimming(DIM_FADE));
+        let mut last = 0.;
+        for tenth in 1..=40 {
+            let now = dimmed(Duration::from_millis(tenth * 100));
+            assert!(now >= last && now <= 1., "{now} after {last}");
+            last = now;
+        }
+        assert_eq!(dimmed(Duration::from_secs(60)), 1.);
+    }
+
+    #[test]
+    fn an_idle_turn_never_shows_the_picture_already_up() {
+        let (a, b, c) = (PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c"));
+        let pictures = [&a, &b, &c];
+        for turn in 0..12 {
+            assert_ne!(turn_pick(&pictures, turn, Some(&b)), Some(b.clone()), "turn {turn}");
+        }
+        // Turns go round all the others.
+        let picked: std::collections::HashSet<_> = (0..6).filter_map(|turn| turn_pick(&pictures, turn, Some(&a))).collect();
+        assert_eq!(picked, [b.clone(), c.clone()].into_iter().collect());
+        // Nothing else to show: no turn.
+        assert_eq!(turn_pick(&[&a], 3, Some(&a)), None);
+        assert_eq!(turn_pick(&[], 0, None), None);
+        assert_eq!(turn_pick(&[&a], 0, None), Some(a.clone()));
     }
 }
