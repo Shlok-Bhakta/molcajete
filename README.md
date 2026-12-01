@@ -306,10 +306,11 @@ nix run github:Shlok-Bhakta/molcajete              # full screen
 nix run github:Shlok-Bhakta/molcajete -- --windowed
 ```
 
-Every push to `main` is built by CI and published to a small binary cache at
-`https://shlok-bhakta.github.io/molcajete` (key
+Every push to `main` is built by CI and published, a few minutes later, to a
+small binary cache at `https://shlok-bhakta.github.io/molcajete` (key
 `molcajete.cache-1:1yyQtkRb/7f3TQ2hummCEyAftpUseAOz55xvBeHbzIo=`), so
-`nix run` downloads it instead of compiling. Accept the flake's settings when
+`nix run` downloads it instead of compiling (a commit CI has not finished
+yet is compiled). Accept the flake's settings when
 asked, or add the cache to your Nix configuration.
 
 To work on it:
@@ -328,7 +329,17 @@ Two scripts test without the TV, in a hidden Wayland session:
 `scripts/soak.sh [cycles]` browses, opens details pages, quick settings and
 searches over and over, printing the memory, threads and open files after
 each round (a dry run: nothing plays, no watch history changes). It fails if
-threads or open files keep growing.
+threads or open files keep growing. `nix develop` brings grim, wtype and
+wlr-randr for them; labwc comes from the system, since packaging it would
+pull a desktop's worth into the shell.
+
+Some switches exist only for tests and screenshots, alongside the ones each
+section mentions: `MOLCAJETE_PREVIEW_PLAYER` shows the video controls over a
+made-up episode with no mpv (`opening`, `next`, `tracks` or `starting` picks
+the scene), `MOLCAJETE_PREVIEW_KEYBOARD=1` opens the on-screen keyboard at
+start and `MOLCAJETE_PREVIEW_KEYS=right,down,press` presses its keys (in a
+test copy), `MOLCAJETE_PREVIEW_CAST=<query>` acts as a phone casting it, and
+`MOLCAJETE_MEDIA_SERVERS=<file>` gives the Requests page another servers file.
 
 | Input | Action |
 |---|---|
