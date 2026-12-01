@@ -5,38 +5,83 @@
 //! hang there left a black screen for good.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
-/// Runs `command` and waits at most `limit` for it, with what it prints on
-/// standard output. One still running then is killed, with anything it
-/// started, and counts as no answer (`None`), as does one that would not
-/// start.
-pub fn output_within(command: &mut Command, limit: Duration) -> Option<Output> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
-    // Read on a thread of its own, so the wait can end.
-    let mut stdout = child.stdout.take()?;
-    let reading = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        out
+/// Why `run_within` has nothing to show.
+#[derive(Debug)]
+pub enum Unanswered {
+    /// It would not start.
+    NotStarted(std::io::Error),
+    /// It was still running, or still holding its output open, at the limit:
+    /// it was killed, with everything it started.
+    TimedOut,
+}
+
+/// Runs `command`, with `input` on its standard input, and waits at most
+/// `limit` for it to finish and close its output: one still going then is
+/// killed, with anything it started (it leads its own process group). What
+/// it prints on both outputs is read, and the input written, on threads, so
+/// the wait always ends at the limit, even when something it started in the
+/// background still holds the outputs open. (Something that left the group,
+/// a daemon in a session of its own, can then keep a reader thread waiting
+/// until it closes them: the caller is not kept waiting.)
+pub fn run_within(command: &mut Command, limit: Duration, input: Option<&[u8]>) -> Result<Output, Unanswered> {
+    let mut child = command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(Unanswered::NotStarted)?;
+    // Written on a thread of its own: a program that fills its output before
+    // reading its input would otherwise hold the wait up before it began.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let errors = std::thread::spawn(move || all(stderr));
+        let out = all(stdout);
+        let _ = send.send((out, errors.join().unwrap_or_default()));
     });
     let deadline = Instant::now() + limit;
-    loop {
+    // Done printing is not done: it may close its output and go on.
+    let finished = receive.recv_timeout(limit).ok().and_then(|(stdout, stderr)| loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Some(Output { status, stdout: reading.join().unwrap_or_default(), stderr: Vec::new() }),
+            Ok(Some(status)) => break Some(Output { status, stdout, stderr }),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                // SAFETY: kill only sends a signal, to the group this child leads.
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-                let _ = child.wait();
-                return None;
-            }
+            _ => break None,
         }
+    });
+    finished.ok_or(()).map_err(|()| {
+        // SAFETY: kill only sends a signal, to the group this child leads.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+        let _ = child.wait();
+        Unanswered::TimedOut
+    })
+}
+
+fn all(pipe: Option<impl Read>) -> Vec<u8> {
+    let mut text = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = pipe.read_to_end(&mut text);
     }
+    text
+}
+
+/// Runs `command` and waits at most `limit` for it (`run_within`), with
+/// what it printed; no answer (`None`) if it would not start or took too
+/// long.
+pub fn output_within(command: &mut Command, limit: Duration) -> Option<Output> {
+    run_within(command, limit, None).ok()
 }
 
 /// Runs a shell command, waiting at most `limit`; see `output_within`.
@@ -131,6 +176,46 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(*done.lock().unwrap(), [1, 3]);
+    }
+
+    #[test]
+    fn one_that_leaves_something_holding_its_output_is_not_waited_on_for_ever() {
+        // It answers and exits, but what it started in the background keeps
+        // its output open: the wait still ends at the limit, and the
+        // background one is killed with it.
+        let marker = std::env::temp_dir().join(format!("molcajete-tools-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let started = Instant::now();
+        // The marker's path as an argument, never split by the shell.
+        let script = "(sleep 2; touch \"$0\") & echo early";
+        assert!(matches!(
+            run_within(Command::new("sh").arg("-c").arg(script).arg(&marker), Duration::from_millis(300), None),
+            Err(Unanswered::TimedOut)
+        ));
+        // Well short of the 2 s it would take had it waited for the child.
+        assert!(started.elapsed() < Duration::from_millis(1800), "{:?}", started.elapsed());
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "what it started was killed with it");
+    }
+
+    #[test]
+    fn a_big_input_cannot_hold_the_wait_up() {
+        // It writes before it reads, more than a pipe holds; were the input
+        // written first, both would wait on each other past the limit.
+        let started = Instant::now();
+        let input = vec![b'x'; 4 << 20];
+        let out = run_within(Command::new("sh").arg("-c").arg("head -c 1048576 /dev/zero; cat >/dev/null; echo done >&2"), Duration::from_secs(10), Some(&input));
+        assert_eq!(out.unwrap().stderr, b"done\n");
+        assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    #[test]
+    fn both_outputs_and_the_input_come_through() {
+        let out = run_within(Command::new("sh").arg("-c").arg("read line; echo \"got $line\"; echo oops >&2; exit 3"), Duration::from_secs(5), Some(b"psk\n")).unwrap();
+        assert_eq!(out.stdout, b"got psk\n");
+        assert_eq!(out.stderr, b"oops\n");
+        assert_eq!(out.status.code(), Some(3));
+        assert!(matches!(run_within(&mut Command::new("/nonexistent/program"), Duration::from_secs(1), None), Err(Unanswered::NotStarted(_))));
     }
 
     #[test]

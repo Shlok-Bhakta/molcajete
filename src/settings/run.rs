@@ -7,9 +7,9 @@
 //! down.
 
 use std::{
-    io::{Read, Write},
+    io::Write,
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// The longest a read may take. bluetoothctl waits for ever for a bluetoothd
@@ -83,49 +83,28 @@ fn shown(args: &[&str]) -> String {
     out.join(" ")
 }
 
-/// `limit`: how long to wait before giving up on it and stopping it.
+/// `limit`: how long to wait before giving up on it and stopping it, with
+/// everything it started (`tools::run_within`).
 fn output(program: &str, args: &[&str], input: Option<&str>, limit: Option<Duration>) -> Result<String, String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("{program}: {error}"))?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(input.as_bytes());
-    }
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C");
     let out = match limit {
-        None => child.wait_with_output(),
-        Some(limit) => {
-            // What it prints is read on threads, so the wait can end.
-            let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-            let (send, receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let errors = std::thread::spawn(move || all(stderr));
-                let out = all(stdout);
-                let _ = send.send((out, errors.join().unwrap_or_default()));
-            });
-            let deadline = Instant::now() + limit;
-            // Done printing is not done: it may close its output and go on.
-            let finished = receive.recv_timeout(limit).ok().and_then(|(stdout, stderr)| loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Some(Ok(std::process::Output { status, stdout, stderr })),
-                    Err(error) => break Some(Err(error)),
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-                    Ok(None) => break None,
+        None => command
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+                    let _ = stdin.write_all(input.as_bytes());
                 }
-            });
-            match finished {
-                Some(out) => out,
-                None => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(did_not_answer(program));
-                }
-            }
-        }
+                child.wait_with_output()
+            }),
+        Some(limit) => match crate::tools::run_within(&mut command, limit, input.map(str::as_bytes)) {
+            Ok(out) => Ok(out),
+            Err(crate::tools::Unanswered::TimedOut) => return Err(did_not_answer(program)),
+            Err(crate::tools::Unanswered::NotStarted(error)) => Err(error),
+        },
     }
     .map_err(|error| format!("{program}: {error}"))?;
     let stdout = strip_ansi(&String::from_utf8_lossy(&out.stdout));
@@ -136,15 +115,6 @@ fn output(program: &str, args: &[&str], input: Option<&str>, limit: Option<Durat
         let said = stderr.lines().chain(stdout.lines()).map(str::trim).find(|line| !line.is_empty());
         Err(said.map(clean_error).unwrap_or_else(|| format!("{program} failed")))
     }
-}
-
-/// Everything a pipe gives until it closes.
-fn all(pipe: Option<impl Read>) -> Vec<u8> {
-    let mut text = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut text);
-    }
-    text
 }
 
 /// "Error: Connection activation failed: (7) Secrets were required..." reads
@@ -199,6 +169,7 @@ pub fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn colour_codes_are_removed() {
