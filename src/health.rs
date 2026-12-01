@@ -27,6 +27,10 @@
 //! The runtime folder is emptied when the machine starts, so a power cut
 //! never counts. Set aside means moved beside, never deleted.
 //!
+//! A panic on the main thread ends the process at once (exit 101) rather
+//! than unwinding through GPUI's window teardown, which in the NVIDIA
+//! driver was seen to hang for seconds or die of SIGSEGV.
+//!
 //! So bad kept state costs at most two quick exits, never the three that
 //! make the console give up.
 
@@ -150,10 +154,19 @@ pub fn start(lock: &Path) -> u8 {
     std::panic::set_hook(Box::new(move |info| {
         // Only the main thread's panics end the home screen; a background
         // thread's is its own.
-        if !HEALTHY.load(Ordering::Relaxed) && std::thread::current().name() == Some("main") {
+        let main = std::thread::current().name() == Some("main");
+        if main && !HEALTHY.load(Ordering::Relaxed) {
             write_note("crashed");
         }
         earlier(info);
+        // And end it now. Unwound, the panic leaves GPUI's run loop and
+        // drops the window, whose surface the NVIDIA driver tears down over
+        // a Wayland connection already half gone: seen to hang for seconds
+        // (a frozen TV the console never restarts, as the process is still
+        // there) or die of SIGSEGV. Nothing in the unwinding is needed.
+        if main {
+            unsafe { libc::_exit(101) };
+        }
     }));
     unsafe { libc::signal(libc::SIGABRT, on_abort as *const () as libc::sighandler_t) };
     // Healthy after its time, whatever the interface thread is doing.

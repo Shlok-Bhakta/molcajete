@@ -99,7 +99,11 @@ them, moved beside as `<name>.set-aside`:
 Bad kept state therefore costs at most two quick exits. A start stopped
 after its first frame (an update's restart, a `kill`) leaves `running` and
 counts for nothing, and a power cut empties XDG_RUNTIME_DIR, so neither
-sets anything aside. `MOLCAJETE_PREVIEW_PANIC=<seconds>` (test copies only)
+sets anything aside. A panic on the main thread ends the process at once
+(exit 101): unwound, it dropped the window through the NVIDIA driver over
+a half-closed Wayland connection, which was seen to hang for seconds (a
+frozen TV that nothing restarts) or die of SIGSEGV.
+`MOLCAJETE_PREVIEW_PANIC=<seconds>` (test copies only)
 crashes a start on purpose: 0 at once, as a bad file read at start would.
 
 Files that must survive are written with `library::write_atomic`: a
