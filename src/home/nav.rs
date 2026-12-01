@@ -123,9 +123,11 @@ impl Home {
                     }
                 }
             }
-            // B puts away the Quick Connect code.
+            // B puts away the Quick Connect code, or gives up on one still
+            // being asked for.
             Nav::Back => {
-                if self.connect_code.take().is_some() {
+                let asking = std::mem::take(&mut self.connect_asking);
+                if self.connect_code.take().is_some() || asking {
                     // Given up on: when it runs out it says nothing.
                     self.connect_attempt += 1;
                     sound::play(Sound::Back);

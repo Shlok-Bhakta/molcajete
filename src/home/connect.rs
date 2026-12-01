@@ -83,6 +83,7 @@ impl Home {
     pub(super) fn connect_jellyfin(&mut self) {
         let events = self.events.clone();
         self.connect_attempt += 1;
+        self.connect_asking = true;
         let attempt = self.connect_attempt;
         std::thread::spawn(move || {
             let result = jellyfin::quick_connect_start().and_then(|(code, secret)| {

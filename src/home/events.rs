@@ -13,12 +13,14 @@ impl Home {
             Event::Code(attempt, code, link) => {
                 // Not after signing in meanwhile (an earlier code approved).
                 if attempt == self.connect_attempt && self.jellyfin.is_none() {
+                    self.connect_asking = false;
                     self.connect_code = Some(code);
                     self.connect_link = Some(link);
                 }
             }
             Event::ConnectFailed(attempt, error) => {
                 if attempt == self.connect_attempt && self.jellyfin.is_none() {
+                    self.connect_asking = false;
                     return self.on_event(Event::Failed(error), cx);
                 }
                 eprintln!("molcajete: an earlier Quick Connect code ended: {error}");
@@ -30,6 +32,7 @@ impl Home {
                 // Any attempt still running is over: its code or its end
                 // would come up out of nowhere, even after a sign-out.
                 self.connect_attempt += 1;
+                self.connect_asking = false;
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
                 if fresh {

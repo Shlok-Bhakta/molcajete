@@ -217,6 +217,9 @@ pub struct Home {
     /// out after five minutes: it must not then put away the code on screen
     /// or say it failed.
     connect_attempt: u64,
+    /// A code asked for that has not come yet: B gives up on it too, so it
+    /// does not come up after.
+    connect_asking: bool,
     /// Wakes the sign-in at start, which asks a server that is not answering
     /// again more and more slowly: a press on a Jellyfin tile asks at once.
     jellyfin_poke: Option<std::sync::mpsc::SyncSender<()>>,
@@ -478,6 +481,7 @@ impl Home {
             connect_code: None,
             connect_link: None,
             connect_attempt: 0,
+            connect_asking: false,
             jellyfin_poke: None,
             connect_shown: None,
             events,
