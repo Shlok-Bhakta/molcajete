@@ -5,10 +5,12 @@ use super::*;
 
 /// How far short of its length a video may end and still count as played to
 /// the end: a stream lost in the credits still goes on to the next episode,
-/// and mpv's last position comes a frame or so before the length. At most
-/// `END_SLACK`, and at most `END_SHARE` of a short video.
+/// and mpv's last position is the last frame's, which can come well before
+/// the length in a slow-moving video. At most `END_SLACK`, at most
+/// `END_SHARE` of a short video, but never under `END_FLOOR`.
 const END_SLACK: f64 = 30.;
 const END_SHARE: f64 = 0.05;
+const END_FLOOR: f64 = 2.;
 
 /// The video mpv is playing, as the reader follows it.
 pub(super) struct Now {
@@ -58,7 +60,7 @@ impl Now {
     fn ended(&self, reason: Option<&str>) -> Ended {
         match reason {
             Some("eof") if self.duration <= 0. => Ended::Stopped,
-            Some("eof") if self.position < self.duration - END_SLACK.min(self.duration * END_SHARE) => Ended::Cut,
+            Some("eof") if self.position < self.duration - END_SLACK.min(self.duration * END_SHARE).max(END_FLOOR) => Ended::Cut,
             Some("eof") => Ended::Finished,
             Some("error") if self.playing => Ended::Cut,
             Some("error") => Ended::NotOpened,

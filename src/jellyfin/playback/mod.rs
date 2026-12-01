@@ -872,6 +872,8 @@ mod tests {
         assert_eq!(ended_at(31., 60., "eof"), "7 over, Cut");
         assert_eq!(ended_at(2., 25., "eof"), "7 over, Cut");
         assert_eq!(ended_at(24.2, 25., "eof"), "7 over, Finished");
+        // A 2 s clip at 5 fps: its last frame is at 1.8 s.
+        assert_eq!(ended_at(1.8, 2., "eof"), "7 over, Finished");
         // No length known: no telling a cut from the end, so neither.
         assert_eq!(ended_at(19., 0., "eof"), "7 over, Stopped");
         // mpv giving up on a stream that was playing.
