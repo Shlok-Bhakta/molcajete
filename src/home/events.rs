@@ -27,6 +27,9 @@ impl Home {
                 crate::timing::note(|| "signed in".into());
                 self.connect_link = None;
                 let fresh = self.connect_code.take().is_some();
+                // Any attempt still running is over: its code or its end
+                // would come up out of nowhere, even after a sign-out.
+                self.connect_attempt += 1;
                 self.shelves[0].items.retain(|item| !item.connects_jellyfin);
                 self.item[0] = self.item[0].min(self.shelves[0].items.len() - 1);
                 if fresh {
