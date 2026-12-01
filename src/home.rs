@@ -123,6 +123,9 @@ const STAY_HOME_AT_START: Duration = Duration::from_secs(5);
 /// How long an app just started is shown as opening (and a second A on it
 /// ignored) while its window is on its way. Steam can take this long.
 const OPENING_WAIT: Duration = Duration::from_secs(30);
+/// How soon an app's command must fail to count as an app that did not start
+/// (`launch_app`).
+const CLOSED_AT_ONCE: Duration = Duration::from_secs(10);
 /// After B stops a video the home screen is in front at once, and counts as
 /// in front this long even while the window watcher still sees mpv, which
 /// is being ended behind it.
@@ -355,6 +358,10 @@ enum Event {
     SleepFailed(String),
     /// App launch number `u64` did not start: its title, its command, and why.
     NotStarted(u64, String, String, String),
+    /// App launch number `u64` (its title, command and the window it waits
+    /// for) ended in failure within moments: it did not start, if that window
+    /// never showed.
+    ClosedAtOnce(u64, String, String, Option<windows::Match>),
 }
 
 impl Home {
