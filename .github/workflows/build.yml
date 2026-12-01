@@ -56,6 +56,9 @@ jobs:
           # Roots the dependency build so the cache keeps it.
           nix build .#deps --out-link result-deps
 
+      - name: Clippy, with warnings as errors
+        run: nix build -L .#checks.x86_64-linux.clippy --no-link
+
       - name: Check the dev shell evaluates
         run: nix develop -c true
 

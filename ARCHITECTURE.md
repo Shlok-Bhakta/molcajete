@@ -123,7 +123,9 @@ outlives the home screen, and the next home screen finds its window again.
 ## How a merge reaches the TV
 
 1. A push to `main` is built by CI (`.github/workflows/build.yml`), which
-   signs the result into a binary cache published on GitHub Pages.
+   runs the tests and clippy (any warning fails it), and signs the result
+   into a binary cache published on GitHub Pages. Pull requests get the same
+   build and checks.
 2. On guac a systemd timer (nixos-config, `molcajete-update`) checks `main`
    once a minute, builds it from that cache into
    `~/.local/state/molcajete/profile`, and writes the status file
