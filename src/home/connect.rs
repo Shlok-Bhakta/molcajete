@@ -126,8 +126,13 @@ impl Home {
             let mut retry = Duration::from_secs(10);
             while !events.is_closed() {
                 let asked = ask_number();
+                // Their tiles with no picture yet, fetched once they are up.
+                let mut first = Vec::new();
                 let read = match jellyfin::shelves(&session) {
-                    Ok(shelves) => events.unbounded_send(Event::Shelves(asked, shelves)).is_ok(),
+                    Ok(shelves) => {
+                        first = browse::missing_tiles(&shelves);
+                        events.unbounded_send(Event::Shelves(asked, shelves)).is_ok()
+                    }
                     // Revoked while signed in: say so now, and stop reading.
                     Err(error) if jellyfin::signed_out(&error) => {
                         let _ = events.unbounded_send(Event::SignedOut);
@@ -140,11 +145,20 @@ impl Home {
                 };
                 // The libraries keep their own two minutes, whatever the
                 // short lists did.
-                if Instant::now() >= libraries_at {
-                    if !browse::load(&session, &events) {
-                        return;
-                    }
-                    libraries_at = Instant::now() + Duration::from_secs(120);
+                // The short lists' missing pictures come in while the
+                // libraries are read, not after.
+                let alive = std::thread::scope(|scope| {
+                    let lists = scope.spawn(|| first.is_empty() || browse::fetch_tiles(&session, first, &events, || true));
+                    let libraries = if Instant::now() >= libraries_at {
+                        libraries_at = Instant::now() + Duration::from_secs(120);
+                        browse::load(&session, &events)
+                    } else {
+                        true
+                    };
+                    lists.join().unwrap_or(true) && libraries
+                });
+                if !alive {
+                    return;
                 }
                 // A failed read is tried again soon rather than in two minutes:
                 // after 10 seconds, then 20, 40 and 80 while it keeps failing.

@@ -19,12 +19,17 @@ use crate::{
     library::{self, Kind, Shelf},
 };
 
-/// Pictures fetched at once. The server is usually on the same machine.
-const FETCHERS: usize = 4;
+/// Pictures fetched at once, as a browser asks one server: on the same
+/// machine it makes little odds, from another on the network it halves the
+/// wait over four.
+const FETCHERS: usize = 6;
 /// Fetched pictures are sent in batches at most this often, so the screen
 /// redraws a few times a second rather than once per picture.
 const BATCH_EVERY: Duration = Duration::from_millis(400);
 
+/// The tiles a shelf shows at once, for `MOLCAJETE_TIMING`'s count of
+/// pictures still to come there.
+const FIRST_SCREEN: usize = 6;
 /// How long after a failed background download the next focus tries again.
 const HERO_RETRY: Duration = Duration::from_secs(30);
 
@@ -95,16 +100,24 @@ pub(super) fn load(session: &Session, events: &UnboundedSender<Event>) -> bool {
         }
     };
     jellyfin::keep_shelves(session, super::KEPT_LIBRARIES, shelves.clone());
-    let missing: Vec<Media> = shelves
-        .iter()
-        .flat_map(|shelf| &shelf.items)
-        .filter(|media| media.tile.is_none() && media.art.tile.is_some())
-        .cloned()
-        .collect();
+    // The first screen of every shelf before anything further along.
+    let missing = missing_tiles(&shelves);
     if events.unbounded_send(Event::Library(shelves)).is_err() {
         return false;
     }
     fetch_tiles(session, missing, events, || true)
+}
+
+/// The tiles of `shelves` with no picture kept yet, in the order to fetch
+/// them: every shelf's first tile, then every shelf's second, and so on, so
+/// what shows first on each shelf comes first, whichever shelf is opened.
+pub(super) fn missing_tiles(shelves: &[MediaShelf]) -> Vec<Media> {
+    let longest = shelves.iter().map(|shelf| shelf.items.len()).max().unwrap_or(0);
+    (0..longest)
+        .flat_map(|place| shelves.iter().filter_map(move |shelf| shelf.items.get(place)))
+        .filter(|media| media.tile.is_none() && media.art.tile.is_some())
+        .cloned()
+        .collect()
 }
 
 /// Fetches tile pictures for `items` on a few threads and sends them in
@@ -186,6 +199,16 @@ impl Home {
         if let Some(search) = self.search.as_mut() {
             search.apply_pictures(&pictures);
         }
+        crate::timing::note(|| {
+            let missing = self
+                .shelves
+                .iter()
+                .filter(|shelf| matches!(shelf.kind, Kind::Lists | Kind::Library))
+                .flat_map(|shelf| shelf.items.iter().take(FIRST_SCREEN))
+                .filter(|item| item.media.is_some() && item.tile.is_none())
+                .count();
+            format!("pictures in: {}, first screens still without {missing}", pictures.len())
+        });
     }
 
     /// Fetches up to `count` background pictures that were left out, for
@@ -386,5 +409,18 @@ mod tests {
         let (shelves, items, at) = swap_shelves(shelves, &[1, 0, 0], 1, |kind| kind == Kind::Games, Vec::new());
         assert_eq!(names(&shelves), ["Home", "Movies"]);
         assert_eq!((at, items[at]), (0, 1), "Home, still on its own tile");
+    }
+
+    #[test]
+    fn the_first_tiles_of_every_shelf_are_fetched_before_any_further_along() {
+        let item = |id: &str| crate::jellyfin::media(&serde_json::json!({"Id": id, "Type": "Movie", "ImageTags": {"Primary": "tag"}}), None, false).unwrap();
+        let shelf = |name: &str, ids: &[&str]| MediaShelf { name: name.into(), items: ids.iter().map(|id| item(id)).collect(), library: None };
+        let mut kept = item("kept");
+        kept.tile = Some("/kept.jpg".into());
+        let mut shelves = vec![shelf("Anime", &["a1", "a2", "a3", "a4"]), shelf("Movies", &["m1"]), shelf("Shows", &["s1", "s2"])];
+        shelves[0].items.insert(1, kept);
+        let order: Vec<String> = missing_tiles(&shelves).into_iter().map(|media| media.id).collect();
+        assert_eq!(order, ["a1", "m1", "s1", "s2", "a2", "a3", "a4"], "the kept one is left out");
+        assert!(missing_tiles(&[]).is_empty());
     }
 }

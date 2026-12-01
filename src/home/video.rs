@@ -73,7 +73,10 @@ impl Home {
             std::thread::spawn(move || {
                 let asked = ask_number();
                 if let Ok(shelves) = jellyfin::shelves(&session) {
-                    let _ = events.unbounded_send(Event::Shelves(asked, shelves));
+                    let missing = browse::missing_tiles(&shelves);
+                    if events.unbounded_send(Event::Shelves(asked, shelves)).is_ok() {
+                        browse::fetch_tiles(&session, missing, &events, || true);
+                    }
                 }
             });
         }
