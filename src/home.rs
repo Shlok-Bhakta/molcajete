@@ -4,6 +4,7 @@
 mod backdrop;
 mod browse;
 mod browser;
+mod cast_watch;
 mod connect;
 mod corner;
 mod events;
@@ -292,6 +293,8 @@ pub struct Home {
     /// How many handoffs there have been (`hand_over`): an app's failure to
     /// start only undoes the latest.
     launches: u64,
+    /// The cast still waiting for YouTube's window (cast_watch.rs).
+    cast_watch: cast_watch::CastWatch,
     /// How many times that has been asked.
     sleep_asks: Arc<AtomicU64>,
     /// Since when something else has been in front of the home screen, and
@@ -344,6 +347,9 @@ enum Event {
     QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
     Cast(crate::dial::Cast),
+    /// Cast number `u64`'s YouTube (its helper, so its Chrome) has ended,
+    /// with this exit code.
+    CastEnded(u64, cast_watch::Ended),
     /// The machine did not go to sleep, and why (quick.rs).
     SleepFailed(String),
     /// App launch number `u64` did not start: its title, its command, and why.
@@ -523,6 +529,7 @@ impl Home {
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
+            cast_watch: cast_watch::CastWatch::default(),
             away: None,
             sleep_asks: Arc::new(AtomicU64::new(0)),
         };

@@ -10,6 +10,11 @@ impl Home {
     pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Cast(cast) => self.cast(cast),
+            Event::CastEnded(number, ended) => {
+                if let Some(why) = self.cast_watch.ended(number, ended) {
+                    self.notify("YouTube did not start", why, RED);
+                }
+            }
             Event::Code(attempt, code, link) => {
                 // Not after signing in meanwhile (an earlier code approved).
                 if attempt == self.connect_attempt && self.jellyfin.is_none() {

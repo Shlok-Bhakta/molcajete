@@ -62,6 +62,9 @@ impl Home {
             },
             crate::dial::Cast::Stop => None,
         };
+        // Numbered: a YouTube that ends within seconds of this cast did not
+        // start (cast_watch.rs).
+        let number = self.cast_watch.start(command.is_some());
         if command.is_some() {
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
             // Coming home a moment ago must not pull the home screen back
@@ -76,16 +79,34 @@ impl Home {
         // thread, and one cast at a time. Casts that come together (a phone
         // that sent twice, two phones) come down to the newest, rather than
         // each closing the YouTube the other just opened.
-        static CASTS: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Option<String>>>> = std::sync::OnceLock::new();
+        // The helper is watched and timed, so a YouTube that ends at once
+        // (Chrome missing, or closing straight away) is said, not left at
+        // "opening".
+        // A cast's number and command, or None to stop.
+        type Casts = std::sync::mpsc::Sender<Option<(u64, String)>>;
+        static CASTS: std::sync::OnceLock<std::sync::Mutex<Casts>> = std::sync::OnceLock::new();
+        let events = self.events.clone();
         let casts = CASTS.get_or_init(|| {
-            std::sync::Mutex::new(crate::tools::serial("casts", true, |command: Option<String>| {
+            std::sync::Mutex::new(crate::tools::serial("casts", true, move |cast: Option<(u64, String)>| {
                 youtube::stop_and_wait();
-                if let Some(command) = command {
-                    launch(&command);
+                let Some((number, command)) = cast else { return };
+                match std::process::Command::new("sh").arg("-c").arg(&command).spawn() {
+                    Ok(mut child) => {
+                        let (events, started) = (events.clone(), std::time::Instant::now());
+                        std::thread::spawn(move || {
+                            let code = child.wait().ok().and_then(|status| status.code());
+                            let ended = super::cast_watch::Ended::Exit(started.elapsed(), code);
+                            let _ = events.unbounded_send(Event::CastEnded(number, ended));
+                        });
+                    }
+                    Err(error) => {
+                        eprintln!("molcajete: could not start `{command}`: {error}");
+                        let _ = events.unbounded_send(Event::CastEnded(number, super::cast_watch::Ended::NoShell));
+                    }
                 }
             }))
         });
-        let _ = casts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(command);
+        let _ = casts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(command.map(|command| (number, command)));
     }
 
     /// The virtual keyboard, made the first time it is needed.
