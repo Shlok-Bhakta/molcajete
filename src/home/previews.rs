@@ -69,5 +69,13 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.preview_settings(&what, cx));
             });
         }
+        // For screenshots: the Requests page at a tab, such as "downloads"
+        // or "search:fog" (requests/mod.rs).
+        if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_REQUESTS") {
+            let handle = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |home, cx| home.preview_requests(&what, cx));
+            });
+        }
     }
 }

@@ -20,6 +20,7 @@ mod motion;
 mod pictures;
 mod player;
 mod pointer;
+mod requests;
 mod settings;
 mod sound;
 mod status;

@@ -152,6 +152,10 @@ impl Home {
                     self.type_out(action);
                 }
                 self.close_keyboard(cx);
+                // OK saves a Requests text box, as Start does.
+                if self.requests_typing() && self.screen.home_in_front() {
+                    self.requests_nav(Nav::Select, cx);
+                }
             }
             _ => self.type_out(action),
         }

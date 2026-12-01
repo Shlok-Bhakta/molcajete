@@ -1,0 +1,4 @@
+{"page": 1, "pageSize": 50, "totalRecords": 1, "records": [
+  {"id": 5, "title": "Night.Ferry.2025.1080p.WEB", "size": 4294967296, "sizeleft": 1073741824, "timeleft": "00:02:40", "status": "downloading", "trackedDownloadState": "downloading", "downloadId": "SABnzbd_nzo_ferry", "downloadClient": "SABnzbd", "protocol": "usenet",
+   "movie": {"title": "Night Ferry", "year": 2025}}
+]}

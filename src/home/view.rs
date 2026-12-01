@@ -86,6 +86,9 @@ impl Render for Home {
         if let Some(page) = self.settings_view(window, k, dx, dy) {
             return self.root(cx).child(page).children(quick).children(notice);
         }
+        if let Some(page) = self.requests_view(window, k, dx, dy) {
+            return self.root(cx).child(page).children(quick).children(notice);
+        }
         // The search page covers the whole screen once it is fully up; on
         // its way in or out it is drawn on black over the shelves.
         let search = match self.search_view(window, k, dx, dy) {
@@ -343,7 +346,7 @@ impl Home {
             .on_action(cx.listener(|this, _: &Find, _, cx| {
                 // "/" is bound to Find, the keyboard's Start; on the search
                 // page it is a character.
-                if this.search_in_front() || this.settings_typing() {
+                if this.search_in_front() || this.settings_typing() || this.requests_typing() {
                     cx.propagate();
                 } else {
                     this.key_nav(Nav::Search, cx);
@@ -351,7 +354,7 @@ impl Home {
             }))
             .on_action(cx.listener(|this, _: &Details, _, cx| {
                 // Y is bound to Details; on the search page it is a letter.
-                if this.search_in_front() || this.settings_typing() {
+                if this.search_in_front() || this.settings_typing() || this.requests_typing() {
                     cx.propagate();
                 } else {
                     this.key_nav(Nav::Details, cx);
@@ -360,14 +363,14 @@ impl Home {
             .on_action(cx.listener(|this, _: &Secondary, _, cx| {
                 // X is bound to Secondary; on the search page it is a letter,
                 // so let the key press go on to `search_key`.
-                if this.search_in_front() || this.settings_typing() {
+                if this.search_in_front() || this.settings_typing() || this.requests_typing() {
                     cx.propagate();
                 } else {
                     this.key_nav(Nav::Secondary, cx);
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if !this.settings_key(event, cx) {
+                if !this.settings_key(event, cx) && !this.requests_key(event, cx) {
                     this.search_key(event, cx);
                 }
             }))

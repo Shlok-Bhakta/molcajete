@@ -17,6 +17,9 @@ impl Home {
         if self.keyboard.is_some() && self.settings_typing() && nav == Nav::Select {
             return self.settings_nav(nav, cx);
         }
+        if self.keyboard.is_some() && self.requests_typing() && nav == Nav::Select {
+            return self.requests_nav(nav, cx);
+        }
         if self.keyboard.is_some() && !self.search_in_front() {
             if nav == Nav::Back {
                 self.close_keyboard(cx);
@@ -54,6 +57,9 @@ impl Home {
         // Settings covers everything and takes every press while it is up.
         if self.settings_in_front() {
             return self.settings_nav(nav, cx);
+        }
+        if self.requests_in_front() {
+            return self.requests_nav(nav, cx);
         }
         if self.detail.as_ref().is_some_and(Detail::is_gone) {
             self.detail = None;
@@ -103,6 +109,7 @@ impl Home {
                     },
                     _ if item.opens_apps => self.open_search(search::Scope::Apps, false, cx),
                     _ if item.opens_settings => self.open_settings(cx),
+                    _ if item.opens_requests => self.open_requests(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
                     _ => self.open_item(&item),
                 }

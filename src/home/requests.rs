@@ -1,0 +1,139 @@
+//! The home screen's side of the Requests page (src/requests): opening and
+//! closing it, passing it presses and typed text, its news, and opening
+//! something it found in Jellyfin.
+
+use std::time::{Duration, Instant};
+
+use gpui::{AnyElement, Context, KeyDownEvent, Window};
+
+use super::{Event, GREEN, Home, RED, clock};
+use crate::{
+    input::Nav,
+    jellyfin,
+    requests::{Outcome, Requests, Update},
+};
+
+impl Home {
+    pub(super) fn open_requests(&mut self, cx: &mut Context<Self>) {
+        if self.requests.is_some() {
+            return;
+        }
+        let events = self.events.clone();
+        let page = Requests::next_id();
+        self.requests = Some(Requests::open(page, move |update| {
+            let _ = events.unbounded_send(Event::Requests(page, update));
+        }));
+        // While it is open: notes running out and the animations.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let open = this.update(cx, |this, cx| {
+                    let Some(page) = this.requests.as_mut() else { return false };
+                    if page.tick() {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(open, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// For screenshots: the page open at a tab (see `Requests::preview`).
+    pub(super) fn preview_requests(&mut self, what: &str, cx: &mut Context<Self>) {
+        self.open_requests(cx);
+        if let Some(page) = self.requests.as_mut() {
+            page.preview(what);
+        }
+    }
+
+    pub(super) fn requests_in_front(&self) -> bool {
+        self.requests.is_some()
+    }
+
+    pub(super) fn requests_typing(&self) -> bool {
+        self.requests.as_ref().is_some_and(Requests::typing)
+    }
+
+    pub(super) fn requests_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
+        let keyboard = self.keyboard.is_some();
+        let Some(page) = self.requests.as_mut() else { return };
+        if page.is_gone() {
+            self.requests = None;
+            return;
+        }
+        let outcome = page.nav(nav, keyboard);
+        self.requests_outcome(outcome, cx);
+        if self.keyboard.is_some() && !self.requests_typing() {
+            self.close_keyboard(cx);
+        }
+        cx.notify();
+    }
+
+    fn requests_outcome(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        match outcome {
+            Outcome::Stay => {}
+            Outcome::Close | Outcome::CloseKeyboard => self.close_keyboard(cx),
+            Outcome::OpenKeyboard => self.open_keyboard(cx),
+            Outcome::Play(id) => {
+                self.close_keyboard(cx);
+                let Some(session) = self.jellyfin.clone() else {
+                    return self.notify("Connect Jellyfin first", "Then it can be played from here", RED);
+                };
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    let _ = events.unbounded_send(match jellyfin::item(&session, &id) {
+                        Ok(media) => Event::OpenMedia(media),
+                        Err(error) => Event::Failed(error),
+                    });
+                });
+            }
+        }
+    }
+
+    /// Typed text for the page's text box. True when the page took it.
+    pub(super) fn requests_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.requests.as_mut().filter(|page| page.typing()) else { return false };
+        let stroke = &event.keystroke;
+        if stroke.modifiers.control && stroke.key == "a" {
+            page.clear_text();
+            cx.notify();
+            return true;
+        }
+        if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
+            return true;
+        }
+        match (stroke.key.as_str(), &stroke.key_char) {
+            ("backspace", _) => page.type_text(None),
+            (_, Some(text)) if !text.is_empty() && !text.chars().any(char::is_control) => page.type_text(Some(text)),
+            _ => return true,
+        }
+        self.last_input = Instant::now();
+        cx.notify();
+        true
+    }
+
+    /// News for page number `id`; a page closed since does not get it.
+    pub(super) fn on_requests_update(&mut self, id: u64, update: Update, cx: &mut Context<Self>) {
+        let Some(page) = self.requests.as_mut().filter(|page| page.id == id) else { return };
+        let outcome = page.update(update);
+        let notices = page.notices();
+        for (title, detail) in notices {
+            self.notify(title, detail, GREEN);
+        }
+        self.requests_outcome(outcome, cx);
+    }
+
+    pub(super) fn requests_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+        let page = self.requests.as_mut()?;
+        let view = page.view(window, k, dx, dy, clock());
+        if view.is_none() {
+            self.requests = None;
+        }
+        view
+    }
+}
