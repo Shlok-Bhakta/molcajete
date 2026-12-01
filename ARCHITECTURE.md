@@ -21,7 +21,7 @@ One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
 | `library.rs`, `apps.rs`, `steam/` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them). |
 | `dial.rs`, `youtube.rs` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome. |
 | `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show. |
-| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache, motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit. |
+| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache, motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. |
 
 ## Threads and news
 
@@ -71,7 +71,11 @@ behind the game that was in front.
 It acts on windows over the same protocol (`toplevel::act`, through
 `windows::bring_forward`, `windows::stop` and the watcher's tidying):
 bringing one forward, closing, minimizing and full screen, each with a
-two-second limit and `wlrctl` only as the fallback.
+two-second limit and `wlrctl` only as the fallback. Requests made from the
+home screen go through one thread in the order they were made
+(`tools::serial`), so a later one (the home button) is never overtaken by an
+earlier one (a video coming forward). Casts go one at a time the same way,
+coming down to the newest.
 
 Videos: mpv runs as its own full-screen window (app id `mpv`) under the
 controls window, a GPUI layer-shell overlay. A spare mpv waits minimized
