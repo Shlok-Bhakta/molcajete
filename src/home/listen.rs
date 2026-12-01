@@ -50,6 +50,8 @@ impl Home {
             });
         }
         self.watch_game_from_home();
+        // Back home: the spare opens again at once, not at the next tick.
+        self.let_go_while_away(cx);
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
@@ -187,10 +189,13 @@ impl Home {
     /// Out of sight for a while (a game, a video, an app): only the pictures
     /// the home screen will show on coming back keep their memory, in RAM
     /// and on the graphics card, which a game may want. The rest are read
-    /// again if they are needed.
+    /// again if they are needed. Behind a game or an app, the spare mpv
+    /// closes too, and opens again as soon as the home screen is back.
     fn let_go_while_away(&mut self, cx: &mut Context<Self>) {
         if self.screen.home_in_front() {
-            self.away = None;
+            if self.away.take().is_some_and(|(_, let_go)| let_go) {
+                jellyfin::rest_spare_player(false);
+            }
             return;
         }
         let (since, let_go) = self.away.get_or_insert_with(|| (Instant::now(), false));
@@ -198,6 +203,11 @@ impl Home {
             *let_go = true;
             let gone = self.pictures.update(cx, |pictures, cx| pictures.keep_only_last_frame(cx));
             crate::timing::note(|| format!("away: let go of {} MB of pictures", gone / (1024 * 1024)));
+            // Not behind a video of ours: it has no spare while it plays,
+            // and its successor is wanted as soon as it ends.
+            if !self.screen.player_in_front() {
+                jellyfin::rest_spare_player(true);
+            }
         }
     }
 }

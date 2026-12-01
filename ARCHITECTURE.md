@@ -21,7 +21,7 @@ One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
 | `library.rs`, `apps.rs`, `steam/` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them). |
 | `dial.rs`, `youtube.rs` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome. |
 | `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show. |
-| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache, motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. |
+| `pictures.rs`, `motion.rs`, `icons.rs`, `timing.rs`, `tools.rs` | Shared: a bounded picture cache (only the last frame's pictures while away), motion curves, icons, `MOLCAJETE_TIMING`, running other programs with a time limit, and `serial` threads that take jobs one at a time. |
 
 ## Threads and news
 
@@ -80,7 +80,8 @@ coming down to the newest.
 Videos: mpv runs as its own full-screen window (app id `mpv`) under the
 controls window, a GPUI layer-shell overlay. A spare mpv waits minimized
 with its GPU ready; the home screen brings it forward on the video's first
-report. Every mpv dies with the home screen.
+report. After a minute behind a game or an app it closes, and opens again
+when the home screen is back in front. Every mpv dies with the home screen.
 
 ## How a merge reaches the TV
 

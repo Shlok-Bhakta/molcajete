@@ -20,6 +20,10 @@ pub(super) enum Spare {
 pub(super) static SPARE: (Mutex<Spare>, std::sync::Condvar) = (Mutex::new(Spare::None), std::sync::Condvar::new());
 /// Set once the home screen has a Jellyfin session: only then is a spare kept.
 pub(super) static SPARE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while a game or an app has had the screen for a while: no spare is
+/// kept then, so its memory (about 230 MB, and 260 MB on the graphics
+/// card) is the game's.
+pub(super) static SPARE_RESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Numbers the spares' sockets.
 pub(super) static SPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -32,11 +36,31 @@ pub fn keep_spare_player() {
     start_spare();
 }
 
+/// Closes the spare while something else has had the screen for a while
+/// (`true`), or keeps one again (`false`): the home screen is back, and a
+/// video may be chosen.
+pub fn rest_spare_player(resting: bool) {
+    if SPARE_RESTING.swap(resting, std::sync::atomic::Ordering::Relaxed) == resting {
+        return;
+    }
+    if !resting {
+        return start_spare();
+    }
+    let (spare, changed) = &SPARE;
+    let mut held = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Its hand dropped, its thread closes it. One on its way closes once it
+    // answers (`run_spare`).
+    if matches!(*held, Spare::Ready { .. }) {
+        *held = Spare::None;
+        changed.notify_all();
+    }
+}
+
 /// Starts a spare, unless one is open or on its way, or a video wants the
-/// player. Its thread then follows it until it exits, which a spare must
+/// player, or the spare is resting. Its thread then follows it until it exits, which a spare must
 /// (see `spawn_mpv`).
 pub(super) fn start_spare() {
-    if !SPARE_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+    if !SPARE_WANTED.load(std::sync::atomic::Ordering::Relaxed) || SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     {
@@ -95,7 +119,9 @@ pub(super) fn run_spare() {
         // has looked for it as the spare and found nothing to drop.
         let (spare, changed) = &SPARE;
         let mut held = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *held = if gone.load(std::sync::atomic::Ordering::Relaxed) { Spare::None } else { Spare::Ready { mpv: mpv.clone(), hand } };
+        // Nor while resting: its hand dropped, it closes at once.
+        let resting = SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed);
+        *held = if gone.load(std::sync::atomic::Ordering::Relaxed) || resting { Spare::None } else { Spare::Ready { mpv: mpv.clone(), hand } };
         changed.notify_all();
         drop(held);
         // Waits here until a video is handed over, or the spare is dropped
@@ -109,11 +135,12 @@ pub(super) fn run_spare() {
     run(&mpv, stream, first, &gone, on_exit);
     // A spare that was used, even if stopped before its video loaded, gets
     // a successor (the reaper only sees videos that loaded). One that died
-    // unused (mpv crashed or was killed) is tried again after a pause.
+    // unused (mpv crashed or was killed) is tried again after a pause. One
+    // closed to rest is started again when the rest ends.
     if used {
         SPARE_DEATHS.store(0, std::sync::atomic::Ordering::Relaxed);
         start_spare();
-    } else {
+    } else if !SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed) {
         retry_spare(born.elapsed());
     }
 }
