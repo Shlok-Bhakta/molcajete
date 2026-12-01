@@ -12,6 +12,11 @@ const END_SLACK: f64 = 30.;
 const END_SHARE: f64 = 0.05;
 const END_FLOOR: f64 = 2.;
 
+/// How far before a resume's saved position its keyframe start may land and
+/// still be reported as the saved position (`Now::reported_position`): more
+/// than the gap between keyframes in any usual encode.
+const RESUME_SLACK: f64 = 20.;
+
 /// The video mpv is playing, as the reader follows it.
 pub(super) struct Now {
     video: Video,
@@ -26,6 +31,12 @@ pub(super) struct Now {
     tracks: Vec<Track>,
     /// The saved tracks have been picked (choices.rs), or there are none.
     picked: bool,
+    /// The saved position of a resume, until playing reaches it. A resume
+    /// starts at the keyframe before it (`file_options`), and stopping in
+    /// those few seconds must not move the bookmark back, or clear it.
+    resume: Option<f64>,
+    /// The first frame is in (mpv's first `playback-restart`).
+    restarted: bool,
 }
 
 impl Now {
@@ -34,6 +45,7 @@ impl Now {
         let picked = video.choice.is_none();
         Now {
             position: video.start,
+            resume: Some(video.start).filter(|start| *start > 0.),
             video,
             paused: false,
             duration: 0.,
@@ -42,13 +54,24 @@ impl Now {
             reported: Instant::now(),
             tracks: Vec::new(),
             picked,
+            restarted: false,
+        }
+    }
+
+    /// Where Jellyfin is told the video is: the saved position while the
+    /// video is just short of it, in the seconds a keyframe start goes
+    /// back. Anywhere farther back (the viewer went back) is where it is.
+    fn reported_position(&self) -> f64 {
+        match self.resume {
+            Some(saved) if (saved - RESUME_SLACK..saved).contains(&self.position) => saved,
+            _ => self.position,
         }
     }
 
     /// The video is over: Jellyfin hears where it stopped, and the controls
     /// that it has, and how.
     pub(super) fn finish(self, ended: Ended) {
-        let _ = self.video.reports.send((STOPPED, self.position, self.paused));
+        let _ = self.video.reports.send((STOPPED, self.reported_position(), self.paused));
         (self.video.on_event)(self.video.playback, PlayerEvent::Exited { ended });
     }
 
@@ -125,6 +148,12 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                     mpv.close_when_idle(&queue);
                 }
             }
+            // The first frame is in: positions from now on are where it is.
+            Some("playback-restart") => {
+                if let Some(now) = now.as_mut() {
+                    now.restarted = true;
+                }
+            }
             Some("property-change") => {
                 let Some(now) = now.as_mut() else { continue };
                 // mpv answers each observation at once, before the file has
@@ -134,6 +163,11 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                     Some(1) => {
                         if let Some(at) = event["data"].as_f64() {
                             now.position = at;
+                            // Before the first frame mpv gives the place it
+                            // was asked for, not where it landed.
+                            if now.restarted && now.resume.is_some_and(|saved| at >= saved) {
+                                now.resume = None;
+                            }
                             if !now.playing {
                                 now.playing = true;
                                 crate::timing::note(|| format!("play {}: playing", now.video.playback));
@@ -183,7 +217,7 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
         if let Some(now) = now.as_mut()
             && now.reported.elapsed() >= Duration::from_secs(10)
         {
-            let _ = now.video.reports.send((PROGRESS, now.position, now.paused));
+            let _ = now.video.reports.send((PROGRESS, now.reported_position(), now.paused));
             now.reported = Instant::now();
         }
     }
