@@ -647,8 +647,10 @@ pub fn write_atomic(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 }
 
 /// Writes a cache file so that it appears whole or not at all: other threads
-/// take a file that exists as finished. Not forced to the disk: a cache lost
-/// to a power cut is fetched or made again, and pictures come by the dozen.
+/// take a file that exists as finished. Not forced to the disk, as pictures
+/// come by the dozen: a power cut just after can leave a new one empty
+/// under its name, which a tile shows as its name (ribbon.rs) until the
+/// cache is pruned.
 pub fn write_cache(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     replace(path, write, None)
 }
