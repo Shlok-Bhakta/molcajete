@@ -1,0 +1,185 @@
+//! The page's background reading: requests, counts and downloads every few
+//! seconds while it is open, and the check of each service's address and key.
+
+use super::*;
+
+/// Reads requests and downloads now and every few seconds until the page
+/// closes.
+pub(super) fn poll_loop(
+    send: Arc<dyn Fn(Update) + Send + Sync>,
+    alive: Arc<AtomicBool>,
+    poll_now: Arc<AtomicBool>,
+    servers: Arc<Mutex<Servers>>,
+    filter: Arc<AtomicUsize>,
+    titles: Arc<Mutex<HashMap<(MediaType, u64), String>>>,
+) {
+    let mut speeds = downloads::Speeds::default();
+    let mut adult: HashSet<(MediaType, u64)> = HashSet::new();
+    // Lookups that failed, tried again a minute later so they do not keep
+    // the others waiting.
+    let mut failed: HashMap<(MediaType, u64), Instant> = HashMap::new();
+    // Download ids held back, kept through a failed read of the requests.
+    let mut excluded: HashSet<String> = HashSet::new();
+    while alive.load(Ordering::Relaxed) {
+        poll_now.store(false, Ordering::Relaxed);
+        let servers = servers.lock().map(|servers| servers.clone()).unwrap_or_default();
+        let seerr = servers.resolve(Service::Jellyseerr);
+        let filter_at = filter.load(Ordering::Relaxed);
+        let (_, filter_name) = api::FILTERS[filter_at.min(api::FILTERS.len() - 1)];
+
+        // Requests first, so they show at once, then the titles the list
+        // leaves out. What TMDB marks adult is never listed.
+        let all = api::requests(&seerr, "all");
+        let shown = if filter_name == "all" { all.clone() } else { api::requests(&seerr, filter_name) };
+        let tracked = api::counts(&seerr).and_then(|counts| Ok((counts, shown?)));
+        let processing = match (&tracked, filter_name) {
+            (Ok((_, list)), "processing") => Ok(list.clone()),
+            _ => api::requests(&seerr, "processing"),
+        };
+        let publish = |adult: &HashSet<(MediaType, u64)>| {
+            send(Update::Tracked(filter_at, tracked.clone().map(|(counts, list)| (counts, without(list, adult)))));
+            if let Ok(all) = &all {
+                send(Update::Snapshot(without(all.clone(), adult)));
+            }
+        };
+        publish(&adult);
+        let mut wanted: Vec<(MediaType, u64)> = Vec::new();
+        for request in all.iter().flatten().chain(tracked.iter().flat_map(|(_, list)| list)).chain(processing.iter().flatten()) {
+            let key = (request.kind, request.tmdb_id);
+            let resting = failed.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+            if !wanted.contains(&key) && !adult.contains(&key) && !resting && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
+                wanted.push(key);
+            }
+        }
+        let mut found = Vec::new();
+        let mut hidden = false;
+        // A few a round, so a slow server cannot hold up the downloads.
+        wanted.truncate(10);
+        for (kind, id) in wanted {
+            match api::details(&seerr, kind, id) {
+                Ok(details) if details.adult => hidden |= adult.insert((kind, id)),
+                Ok(details) => found.push(((kind, id), details.title)),
+                Err(_) => {
+                    failed.insert((kind, id), Instant::now());
+                }
+            }
+        }
+        if !found.is_empty() {
+            if let Ok(mut titles) = titles.lock() {
+                titles.extend(found.iter().cloned());
+            }
+            send(Update::Titles);
+        }
+        if hidden {
+            publish(&adult);
+        }
+        // A request's downloads show only once its details were read and it
+        // is not adult; until then they stay out, whichever service lists them.
+        let known = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
+        let held_ids = |list: &[Tracked]| -> Vec<String> {
+            list.iter()
+                .filter(|request| !known.contains_key(&(request.kind, request.tmdb_id)))
+                .flat_map(|request| request.downloads.iter().filter_map(|entry| entry["downloadId"].as_str().map(String::from)))
+                .collect()
+        };
+        let processing = match processing {
+            Ok(list) => {
+                excluded = held_ids(&list).into_iter().collect();
+                Ok(list.into_iter().filter(|request| known.contains_key(&(request.kind, request.tmdb_id))).collect::<Vec<_>>())
+            }
+            // Without the processing list, the full one still says what to hold.
+            Err(error) => {
+                if let Ok(all) = &all {
+                    excluded.extend(held_ids(all));
+                }
+                Err(error)
+            }
+        };
+
+        // Downloads: Jellyseerr first, then each queue that has a key.
+        let mut errors = Vec::new();
+        let mut lists = Vec::new();
+        match processing {
+            Ok(list) => {
+                let titles = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
+                lists.push(
+                    list.iter()
+                        .flat_map(|request| downloads::from_jellyseerr(titles.get(&(request.kind, request.tmdb_id)).map_or("", String::as_str), &request.downloads))
+                        .collect(),
+                );
+            }
+            Err(error) => errors.push(format!("Jellyseerr: {error}")),
+        }
+        for service in [Service::Sonarr, Service::Radarr, Service::Sabnzbd] {
+            let server = servers.resolve(service);
+            if server.key.is_empty() {
+                continue;
+            }
+            match queue(service, &server) {
+                Ok(list) => lists.push(list),
+                Err(error) => errors.push(format!("{}: {error}", service.name())),
+            }
+        }
+        let mut items = downloads::merge(lists);
+        items.retain(|item| !excluded.contains(&item.id));
+        speeds.fill(&mut items, Instant::now());
+        send(Update::Downloads(items, errors));
+
+        let waited = Instant::now();
+        while alive.load(Ordering::Relaxed) && waited.elapsed() < POLL_EVERY && !poll_now.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// The requests, less those for what TMDB marks adult.
+pub(super) fn without(list: Vec<Tracked>, adult: &HashSet<(MediaType, u64)>) -> Vec<Tracked> {
+    list.into_iter().filter(|request| !adult.contains(&(request.kind, request.tmdb_id))).collect()
+}
+
+/// A service's own download queue.
+pub(super) fn queue(service: Service, server: &servers::Server) -> Result<Vec<Download>, String> {
+    match service {
+        Service::Sonarr => api::call(server, "GET", "/api/v3/queue?page=1&pageSize=50&includeSeries=true&includeEpisode=true", None)
+            .map(|body| downloads::from_arr("Sonarr", &body)),
+        Service::Radarr => {
+            api::call(server, "GET", "/api/v3/queue?page=1&pageSize=50&includeMovie=true", None).map(|body| downloads::from_arr("Radarr", &body))
+        }
+        Service::Sabnzbd => sabnzbd(server, "queue").map(|body| downloads::from_sabnzbd(&body)),
+        Service::Jellyseerr => Ok(Vec::new()),
+    }
+}
+
+/// SABnzbd only takes its key in the address, so no error repeats it.
+pub(super) fn sabnzbd(server: &servers::Server, mode: &str) -> Result<serde_json::Value, String> {
+    let url = format!("{}/api?mode={mode}&output=json&limit=50&apikey={}", server.url, api::encode(&server.key));
+    let response = api::agent().get(&url).call();
+    // A fixed message: the error could quote the address, key and all.
+    let mut response = response.map_err(|_| format!("Could not reach {}", server.url))?;
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.body_mut().read_json().unwrap_or_default();
+    // Fixed messages: SABnzbd's own could quote the address.
+    if let Some(error) = body["error"].as_str() {
+        return Err(if error.to_lowercase().contains("key") { "The API key was not accepted".into() } else { "SABnzbd answered with an error".into() });
+    }
+    if !(200..300).contains(&status) {
+        return Err(if status == 401 || status == 403 { "The API key was not accepted".into() } else { format!("The server answered {status}") });
+    }
+    Ok(body)
+}
+
+/// Whether a service answers with its key: a few words either way.
+pub(super) fn check(service: Service, server: &servers::Server) -> Result<String, String> {
+    if server.key.is_empty() {
+        return Err("No API key".into());
+    }
+    match service {
+        Service::Jellyseerr => api::counts(server).map(|counts| format!("Connected  ·  {} requests", counts.total)),
+        Service::Sonarr | Service::Radarr => api::call(server, "GET", "/api/v3/system/status", None)
+            .map(|body| format!("Connected  ·  version {}", body["version"].as_str().unwrap_or("?"))),
+        Service::Sabnzbd => sabnzbd(server, "queue").map(|body| {
+            let slots = body["queue"]["slots"].as_array().map_or(0, Vec::len);
+            format!("Connected  ·  {slots} in the queue")
+        }),
+    }
+}
