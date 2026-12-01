@@ -500,6 +500,10 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // molcajete draws its own controls over the picture.
         "--osd-level=0",
         "--osd-on-seek=no",
+        // No status line ("AV: 00:06:12 / 00:11:48") on its output, which is
+        // the TV session's log: it was over half of it. Warnings and errors
+        // still go there.
+        "--quiet",
     ]
     .into_iter()
     .map(String::from)
@@ -846,6 +850,7 @@ mod tests {
         assert!(!fresh.contains(&"--window-minimized=yes".into()));
         for args in [&spare, &fresh] {
             assert!(args.contains(&"--force-window=immediate".into()));
+            assert!(args.contains(&"--quiet".into()));
             // Idle between videos, so the next episode goes into the same window.
             assert!(args.contains(&"--idle=yes".into()));
             assert!(args.contains(&"--gpu-api=opengl".into()));
