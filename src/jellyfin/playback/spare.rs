@@ -1,5 +1,6 @@
 //! The spare mpv, waiting out of sight while the home screen is up, so a
-//! video starts without first starting a player.
+//! video starts without first starting a player. It closes while a game or
+//! an app has had the screen for a minute, and opens again on coming home.
 
 use super::*;
 
@@ -7,7 +8,8 @@ use super::*;
 /// there skips starting a process (100 to 700 ms, more under load) and
 /// opening the GPU (300 ms or more). It is idle with its window minimized
 /// and no sound until a video is handed to it. At most one, and only while
-/// no video wants the player (it holds the player slot like any mpv).
+/// no video wants the player (it holds the player slot like any mpv) and
+/// it is not resting (`rest_spare_player`).
 pub(super) enum Spare {
     None,
     /// On its way: a video chosen now waits for it rather than start a
@@ -27,8 +29,8 @@ pub(super) static SPARE_RESTING: std::sync::atomic::AtomicBool = std::sync::atom
 /// Numbers the spares' sockets.
 pub(super) static SPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Keeps a spare mpv open from now on, for the videos chosen on the home
-/// screen. Not in a test copy, which plays nothing.
+/// Keeps a spare mpv open from now on (except while it rests), for the
+/// videos chosen on the home screen. Not in a test copy, which plays nothing.
 pub fn keep_spare_player() {
     if crate::dry_launch() || SPARE_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
