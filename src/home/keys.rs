@@ -100,6 +100,12 @@ impl Home {
         if !listen::goes_on_after_snooze(snoozed, seen) {
             return;
         }
+        // Select + Start comes home from anywhere, the keyboard up or not
+        // (it would otherwise type Enter into whatever is in front).
+        if key == Key::Home {
+            self.close_keyboard(cx);
+            return self.on_pad(Nav::Home, false, cx);
+        }
         let Some(handle) = self.keyboard else {
             // The pads must never stay grabbed with no keyboard to show for it.
             self.close_keyboard(cx);

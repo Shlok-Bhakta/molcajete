@@ -59,6 +59,9 @@ pub enum Key {
     Enter,
     /// Select + Y, or the home button: put the keyboard away.
     Close,
+    /// Select + Start, in either order: back to the home screen, as it is
+    /// everywhere else.
+    Home,
     /// Right stick click: move the keyboard to the other end of the screen.
     Flip,
 }
@@ -157,6 +160,7 @@ pub struct Pad {
     /// LB held: backspace repeating.
     erase: Option<Repeat>,
     select: bool,
+    start: bool,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -170,6 +174,7 @@ impl Pad {
             Input::Button(code, false) => {
                 match code {
                     KeyCode::BTN_SELECT => self.select = false,
+                    KeyCode::BTN_START => self.start = false,
                     KeyCode::BTN_TL => self.erase = None,
                     KeyCode::BTN_TL2 => self.triggers[0].0 = false,
                     KeyCode::BTN_TR2 => self.triggers[1].0 = false,
@@ -248,12 +253,16 @@ impl Pad {
             KeyCode::BTN_NORTH => Key::NextField,
             KeyCode::BTN_WEST if self.select => Key::Close,
             KeyCode::BTN_WEST => Key::PreviousField,
-            KeyCode::BTN_START => Key::Enter,
+            KeyCode::BTN_START => {
+                self.start = true;
+                if self.select { Key::Home } else { Key::Enter }
+            }
             KeyCode::BTN_MODE => Key::Close,
             KeyCode::BTN_THUMBR => Key::Flip,
+            // Start first: its Enter has gone, but home still comes.
             KeyCode::BTN_SELECT => {
                 self.select = true;
-                return None;
+                return self.start.then_some(Key::Home);
             }
             _ => return None,
         })
@@ -296,6 +305,7 @@ pub fn preview_key(name: &str) -> Option<Key> {
         "space" => Key::Space,
         "backspace" => Key::Backspace,
         "flip" => Key::Flip,
+        "home" => Key::Home,
         _ => return None,
     })
 }
@@ -505,6 +515,25 @@ mod tests {
         }
         // Releases never press anything.
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_SOUTH, false), now), None);
+    }
+
+    #[test]
+    fn select_and_start_come_home_in_either_order() {
+        let now = Instant::now();
+        let release = |pad: &mut Pad, code| pad.input(Input::Button(code, false), now);
+        let mut pad = Pad::default();
+        assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Home));
+        release(&mut pad, KeyCode::BTN_START);
+        release(&mut pad, KeyCode::BTN_SELECT);
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Enter));
+        assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), Some(Key::Home));
+        release(&mut pad, KeyCode::BTN_SELECT);
+        release(&mut pad, KeyCode::BTN_START);
+        // Each alone is what it always was.
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), Some(Key::Enter));
+        release(&mut pad, KeyCode::BTN_START);
+        assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
     }
 
     #[test]

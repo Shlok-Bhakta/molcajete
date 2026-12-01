@@ -278,7 +278,7 @@ impl Board {
                 }
             }
             Key::Press => self.press(SLOTS[self.focused()].cap),
-            Key::Back | Key::Close => Action::Close,
+            Key::Back | Key::Close | Key::Home => Action::Close,
             Key::Backspace => Action::Backspace,
             Key::Space => Action::Type(" "),
             Key::Shift => self.toggle_shift(),
