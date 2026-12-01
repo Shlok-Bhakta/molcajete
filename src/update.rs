@@ -66,7 +66,9 @@ pub fn read_status() -> Option<Status> {
 /// Sends the updater's status each time the file changes.
 pub fn watch() -> UnboundedReceiver<Status> {
     let (send, receive) = unbounded();
-    std::thread::Builder::new()
+    // Out of threads (or memory): carry on without it rather than take the
+    // home screen down; updates are not followed.
+    if let Err(error) = std::thread::Builder::new()
         .name("updates".into())
         .spawn(move || {
             let Some(path) = status_file() else { return };
@@ -88,7 +90,9 @@ pub fn watch() -> UnboundedReceiver<Status> {
                 std::thread::sleep(Duration::from_secs(1));
             }
         })
-        .expect("spawn update thread");
+    {
+        eprintln!("molcajete: could not start the update thread: {error}");
+    }
     receive
 }
 
