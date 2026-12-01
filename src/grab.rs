@@ -176,9 +176,10 @@ pub struct Pad {
     /// Start went down on its own: Enter when it comes back up, unless
     /// Select joins it first and makes it Select + Start.
     start_alone: bool,
-    /// Events were lost and the device's queue has not been emptied yet:
-    /// everything read is older than the state that will be read, and skipped.
-    recovering: bool,
+    /// After a catch-up read (see `feed`): events stamped at or before its
+    /// time are already part of it and skipped, until the first newer one,
+    /// or until the deadline (a clock set back must not freeze the pad).
+    older_than: Option<(Duration, Instant)>,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -478,37 +479,23 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     nonblocking(fd)?;
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
-    let now_held = |device: &mut RawDevice| -> Option<Held> {
-        // What is still queued happened before now, and is summed up by what
-        // is read next: dropped, so nothing older than that read is played
-        // after it (the kernel keeps axis events through it). A stick that
-        // never rests could keep the queue full: after a while this gives up
-        // for now (None), and the reader goes on skipping until it empties.
-        let mut emptied = false;
-        for _ in 0..64 {
-            match device.fetch_events().map(Iterator::count) {
-                Ok(0) => {}
-                Ok(_) => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {}
-            }
-            emptied = true;
-            break;
-        }
-        if !emptied {
-            return None;
-        }
+    let now_held = |device: &RawDevice| -> Held {
         let axes = device.get_abs_state().ok();
+        let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
+        // Events are stamped with this clock (evdev's default), so those
+        // stamped up to now are part of what was just read.
+        let taken = since_epoch(std::time::SystemTime::now());
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
         let stick = |x, y| at(x).zip(at(y));
-        Some(Held {
-            keys: device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default(),
+        Held {
+            keys,
             triggers: [at(AbsoluteAxisCode::ABS_Z), at(AbsoluteAxisCode::ABS_RZ)],
             hats: [raw(AbsoluteAxisCode::ABS_HAT0X).unwrap_or(0).signum(), raw(AbsoluteAxisCode::ABS_HAT0Y).unwrap_or(0).signum()],
             left: stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y),
             right: stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY),
-        })
+            taken,
+        }
     };
 
     while open.load(Ordering::Relaxed) {
@@ -517,34 +504,30 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
         let wait = pad.wait(Instant::now()).map_or(50, |wait| (wait.as_micros().div_ceil(1000) as i32).min(50));
         let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ready = unsafe { libc::poll(&mut poll, 1, wait) };
-        // Nothing came while the queue was still to be emptied: try again
-        // now, so the next press is new and counts.
-        if ready == 0 && pad.recovering {
-            feed(&mut pad, [], Instant::now(), || now_held(&mut device));
-        }
         if ready > 0 {
-            // The raw events, in order, SYN_DROPPED included. After a drop
-            // the queue is emptied and the state read again (`feed`).
+            // The raw events, in order and stamped, SYN_DROPPED included.
+            // After a drop the state is read again (`feed`).
             let events: Vec<_> = match device.fetch_events() {
                 Ok(events) => events.collect(),
                 Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => Vec::new(),
                 Err(error) => return Err(error),
             };
             let batch = events.into_iter().filter_map(|event| {
+                let stamp = since_epoch(event.timestamp());
                 Some(match event.destructure() {
                     EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => Raw::Dropped,
                     EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => Raw::Report,
-                    EventSummary::Key(_, code, 1) => Raw::Input(Input::Button(code, true)),
-                    EventSummary::Key(_, code, 0) => Raw::Input(Input::Button(code, false)),
+                    EventSummary::Key(_, code, 1) => Raw::Input(Input::Button(code, true), stamp),
+                    EventSummary::Key(_, code, 0) => Raw::Input(Input::Button(code, false), stamp),
                     EventSummary::AbsoluteAxis(_, hat @ (AbsoluteAxisCode::ABS_HAT0X | AbsoluteAxisCode::ABS_HAT0Y), value) => {
-                        Raw::Input(Input::Hat(hat, value))
+                        Raw::Input(Input::Hat(hat, value), stamp)
                     }
-                    EventSummary::AbsoluteAxis(_, axis, value) => Raw::Input(Input::Axis(axis, scale(axis, value))),
+                    EventSummary::AbsoluteAxis(_, axis, value) => Raw::Input(Input::Axis(axis, scale(axis, value)), stamp),
                     _ => return None,
                 })
             });
             let batch: Vec<Raw> = batch.collect();
-            for key in feed(&mut pad, batch, Instant::now(), || now_held(&mut device)) {
+            for key in feed(&mut pad, batch, Instant::now(), || now_held(&device)) {
                 if send.unbounded_send(key).is_err() {
                     return Ok(());
                 }
@@ -565,8 +548,18 @@ enum Raw {
     Dropped,
     /// SYN_REPORT: the end of a packet.
     Report,
-    Input(Input),
+    /// An input, with the time the kernel stamped on it.
+    Input(Input, Duration),
 }
+
+/// A stamp as the time since 1970.
+fn since_epoch(time: std::time::SystemTime) -> Duration {
+    time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+}
+
+/// How long after a catch-up read events stamped before it are still
+/// looked for: they are already queued by then.
+const OLDER_FOR: Duration = Duration::from_secs(1);
 
 /// What is held at a moment, read from the device: the buttons down, each
 /// analog trigger's position and the sticks' (-1..1), and the hats (-1, 0
@@ -578,40 +571,36 @@ pub struct Held {
     pub hats: [i32; 2],
     pub left: Option<(f32, f32)>,
     pub right: Option<(f32, f32)>,
+    /// When it was read, on the clock events are stamped with.
+    pub taken: Duration,
 }
 
 /// Passes one batch of events read together to `pad`, and returns the
 /// presses. After a drop (SYN_DROPPED) the pad catches up with `now_held`,
-/// which empties the device's queue and then reads its state. Every event
-/// read or queued before that read is part of it, so the rest of the batch
-/// is skipped and the queue thrown away rather than counted twice:
-/// everything read after it is new. If the queue would not empty (`None`),
-/// nothing repeats, and whole batches are skipped until it does.
-fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Option<Held>) -> Vec<Key> {
-    let mut catch_up = |pad: &mut Pad| match now_held() {
-        Some(held) => {
-            pad.resync(&held);
-            pad.recovering = false;
-        }
-        None => {
-            pad.resync(&Held::default());
-            pad.recovering = true;
-        }
-    };
-    // Still emptying the queue: this batch is part of the backlog.
-    if pad.recovering {
-        catch_up(pad);
-        return Vec::new();
-    }
+/// the device's state read then. Events stamped at or before that read are
+/// already part of it, wherever they turn up (the rest of this batch, the
+/// lost packet's tail, axis events the kernel kept queued through the read),
+/// and are skipped rather than counted twice. Everything stamped after it is
+/// new.
+fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
     let mut keys = Vec::new();
     for raw in batch {
         match raw {
             Raw::Dropped => {
-                catch_up(pad);
-                break;
+                let held = now_held();
+                pad.resync(&held);
+                pad.older_than = Some((held.taken, now + OLDER_FOR));
             }
             Raw::Report => {}
-            Raw::Input(input) => keys.extend(pad.input(input, now)),
+            Raw::Input(input, stamp) => {
+                if let Some((taken, until)) = pad.older_than {
+                    if stamp <= taken && now < until {
+                        continue;
+                    }
+                    pad.older_than = None;
+                }
+                keys.extend(pad.input(input, now));
+            }
         }
     }
     keys
@@ -696,64 +685,77 @@ mod tests {
         Held { keys: keys.to_vec(), ..Held::default() }
     }
 
+    /// An input stamped `stamp` milliseconds after 1970.
+    fn at(input: Input, stamp: u64) -> Raw {
+        Raw::Input(input, ms(stamp))
+    }
+
     #[test]
-    fn after_a_drop_the_pad_catches_up_once_and_the_next_packet_counts() {
+    fn after_a_drop_events_stamped_before_the_read_are_skipped_and_newer_ones_count() {
         let now = Instant::now();
-        let button = |code, down| Raw::Input(Input::Button(code, down));
+        let button = |code, down| Input::Button(code, down);
         let mut pad = Pad::default();
         press(&mut pad, KeyCode::BTN_START, now);
         press(&mut pad, KeyCode::BTN_TL, now);
-        // A drop, its report, a whole Start tap and Select going down, all
-        // read together: the read at the drop has Select down, and the rest
-        // of the batch is the past it describes. Nothing comes of it, and
-        // nothing goes on repeating, even in silence.
-        let batch = [Raw::Dropped, Raw::Report, button(KeyCode::BTN_START, true), button(KeyCode::BTN_START, false), button(KeyCode::BTN_SELECT, true)];
-        assert!(feed(&mut pad, batch, now, || Some(holding(&[KeyCode::BTN_SELECT, KeyCode::BTN_TL]))).is_empty());
+        // A drop, then a whole Start tap and Select going down, all from
+        // before the read at 10 ms, which has Select down. Nothing comes of
+        // them, and nothing goes on repeating, even in silence.
+        let batch = [
+            Raw::Dropped,
+            Raw::Report,
+            at(button(KeyCode::BTN_START, true), 5),
+            at(button(KeyCode::BTN_START, false), 6),
+            at(button(KeyCode::BTN_SELECT, true), 7),
+        ];
+        let held = || Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT, KeyCode::BTN_TL]) };
+        assert!(feed(&mut pad, batch, now, held).is_empty());
         assert!(pad.tick(now + ms(5_000)).is_empty());
-        // The very next packet counts, against Select really held.
-        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_START, true), Raw::Report], now, || unreachable!()), vec![Key::Home]);
-        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || unreachable!()), vec![Key::Press]);
+        // The very next newer packet counts, against Select really held.
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 12), Raw::Report], now, || unreachable!()), vec![Key::Home]);
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_SOUTH, true), 13), Raw::Report], now, || unreachable!()), vec![Key::Press]);
     }
 
     #[test]
-    fn after_a_catch_up_a_report_of_the_same_position_changes_nothing() {
+    fn what_the_kernel_kept_queued_through_the_read_changes_nothing() {
         let now = Instant::now();
-        // The kernel keeps axis events queued through the read. The hat is
-        // held right when the state is read; the rest of the lost packet,
-        // "hat right", read after, changes nothing, and nothing repeats.
-        let mut pad = Pad::default();
-        feed(&mut pad, [Raw::Dropped], now, || Some(Held { hats: [1, 0], ..Held::default() }));
-        assert!(feed(&mut pad, [Raw::Input(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1)), Raw::Report], now, || unreachable!()).is_empty());
-        assert!(pad.tick(now + ms(5_000)).is_empty());
-        // A stick already pushed when the state is read does not move again
-        // for an older report of the same push.
+        let axis = |code, value| Input::Axis(code, value);
+        // The lost packet's tail turns up in the next read: the hat right,
+        // then back, both from before the read. No move, no repeat.
+        let mut hat = Pad::default();
+        feed(&mut hat, [Raw::Dropped], now, || Held { taken: ms(10), ..Held::default() });
+        let tail = [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 8), Raw::Report, at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 0), 9)];
+        assert!(feed(&mut hat, tail, now, || unreachable!()).is_empty());
+        assert!(hat.tick(now + ms(5_000)).is_empty());
+        // A stick read pointing down; older reports of it on the way there
+        // (right, a little up, centre) are skipped, so no Up it never meant.
         let mut stick = Pad::default();
-        feed(&mut stick, [Raw::Dropped], now, || Some(Held { left: Some((1., 0.)), ..Held::default() }));
-        assert!(feed(&mut stick, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.))], now, || unreachable!()).is_empty());
-        // A trigger pulled when the state is read is latched without toggling
-        // (anything queued before the read went with it). A release and a new
-        // pull after it are a real pull, and toggle once.
+        feed(&mut stick, [Raw::Dropped], now, || Held { taken: ms(10), left: Some((0., 1.)), ..Held::default() });
+        let older = [
+            at(axis(AbsoluteAxisCode::ABS_Y, -0.8), 6),
+            at(axis(AbsoluteAxisCode::ABS_Y, 0.), 7),
+            at(axis(AbsoluteAxisCode::ABS_X, 0.), 8),
+            at(axis(AbsoluteAxisCode::ABS_Y, 1.), 9),
+        ];
+        assert!(feed(&mut stick, older, now, || unreachable!()).is_empty());
+        // A trigger read pulled is latched without a toggle; a release and
+        // pull from before the read do nothing; ones after it toggle once.
         let mut trigger = Pad::default();
-        feed(&mut trigger, [Raw::Dropped], now, || Some(Held { triggers: [Some(1.), None], ..Held::default() }));
-        assert!(feed(&mut trigger, [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.))], now, || unreachable!()).is_empty());
-        let replay = [Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, -1.)), Raw::Input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.))];
-        assert_eq!(feed(&mut trigger, replay, now, || unreachable!()), vec![Key::Shift]);
+        feed(&mut trigger, [Raw::Dropped], now, || Held { taken: ms(10), triggers: [Some(1.), None], ..Held::default() });
+        let before = [at(axis(AbsoluteAxisCode::ABS_Z, -1.), 8), at(axis(AbsoluteAxisCode::ABS_Z, 1.), 9)];
+        assert!(feed(&mut trigger, before, now, || unreachable!()).is_empty());
+        let after = [at(axis(AbsoluteAxisCode::ABS_Z, -1.), 11), at(axis(AbsoluteAxisCode::ABS_Z, 1.), 12)];
+        assert_eq!(feed(&mut trigger, after, now, || unreachable!()), vec![Key::Shift]);
     }
 
     #[test]
-    fn a_queue_that_will_not_empty_keeps_everything_skipped_until_it_does() {
+    fn a_clock_set_back_holds_events_up_for_a_second_at_most() {
         let now = Instant::now();
-        let button = |code, down| Raw::Input(Input::Button(code, down));
         let mut pad = Pad::default();
-        press(&mut pad, KeyCode::BTN_TL, now);
-        // The drain gives up: nothing repeats, and the backlog read after it
-        // (an A press among it) is skipped, batch after batch.
-        assert!(feed(&mut pad, [Raw::Dropped], now, || None).is_empty());
-        assert!(pad.tick(now + ms(5_000)).is_empty());
-        assert!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || None).is_empty());
-        // Emptied at last: this batch was still backlog, the next one is new.
-        assert!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || Some(Held::default())).is_empty());
-        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || unreachable!()), vec![Key::Press]);
+        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(100_000), ..Held::default() });
+        // Stamped "before" the read because the clock went back: skipped at
+        // first, but not for long.
+        assert!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 5)], now, || unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 6)], now + ms(2_000), || unreachable!()), vec![Key::Press]);
     }
 
     #[test]
