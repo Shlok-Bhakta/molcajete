@@ -62,10 +62,8 @@ impl Home {
             },
             crate::dial::Cast::Stop => None,
         };
-        self.casts += 1;
-        let number = self.casts;
         // Waits for YouTube's window: until it shows, an end is a failure.
-        self.cast_waiting = command.is_some().then_some(number);
+        let number = self.cast_watch.start(command.is_some(), self.screen.youtube_open());
         if command.is_some() {
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
             // Coming home a moment ago must not pull the home screen back
@@ -96,12 +94,12 @@ impl Home {
                         let events = events.clone();
                         std::thread::spawn(move || {
                             let code = child.wait().ok().and_then(|status| status.code());
-                            let _ = events.unbounded_send(Event::CastEnded(number, code));
+                            let _ = events.unbounded_send(Event::CastEnded(number, super::cast_watch::Ended::Exit(code)));
                         });
                     }
                     Err(error) => {
                         eprintln!("molcajete: could not start `{command}`: {error}");
-                        let _ = events.unbounded_send(Event::CastEnded(number, Some(127)));
+                        let _ = events.unbounded_send(Event::CastEnded(number, super::cast_watch::Ended::NoShell));
                     }
                 }
             }))
