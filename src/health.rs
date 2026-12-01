@@ -127,9 +127,16 @@ fn note_text(state: &str, level: u8) -> String {
     format!("state={state}\nlevel={level}\n")
 }
 
+/// Writes the note and syncs it, so it is there for the next start
+/// whatever ends this one (XDG_RUNTIME_DIR is normally memory, where the
+/// sync costs nothing; on a disk it would matter).
 fn write_note(state: &str) {
+    use std::io::Write;
     if let Some(note) = NOTE.get() {
-        let _ = std::fs::write(&note.path, note_text(state, note.level));
+        let _ = std::fs::File::create(&note.path).and_then(|mut file| {
+            file.write_all(note_text(state, note.level).as_bytes())?;
+            file.sync_all()
+        });
     }
 }
 
@@ -164,7 +171,13 @@ pub fn start(lock: &Path) -> u8 {
         // a Wayland connection already half gone: seen to hang for seconds
         // (a frozen TV the console never restarts, as the process is still
         // there) or die of SIGSEGV. Nothing in the unwinding is needed.
+        // The panic was printed to stderr, which keeps nothing back;
+        // stdout may (a pipe is block-buffered), so it is flushed first.
+        // mpv dies with this process (PR_SET_PDEATHSIG), and grabbed
+        // controllers and the virtual keyboard go with its open files.
         if main {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
             unsafe { libc::_exit(101) };
         }
     }));
