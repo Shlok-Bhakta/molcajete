@@ -156,6 +156,9 @@ impl Home {
             // Not with Settings open: a picture being tried
             // would lose its way back.
             && self.settings.is_none()
+            // Nor with the Requests page open: a search or a server's key
+            // being typed would be lost.
+            && self.requests.is_none()
             && self.quick.is_none()
             // Nor over a page someone is reading or typing into, nor while a
             // Jellyfin code is up to be typed on a phone: the new copy would

@@ -466,9 +466,10 @@ published it, and the home screen restarts into it the next time it is in
 front and idle: once four seconds have passed since it was last used (a
 held direction counts) or came back to the front, not while something it
 launched is still coming up (for up to a minute), and not while Settings,
-quick settings, a details page, a search, the on-screen keyboard or a
-Jellyfin sign-in code is up, nor while the sleep timer runs or waits for a
-video to stop. A notice in the top right says what is happening; the
+the Requests page, quick settings, a details page, a search, the on-screen
+keyboard or a Jellyfin sign-in code is up, nor while a video is open or its
+last position is still being reported, nor while the sleep timer runs or
+waits for a video to stop. A notice in the top right says what is happening; the
 restart lets any notice stay up three seconds first. The NixOS
 side is in
 [`system/features/molcajete-update`](https://github.com/Shlok-Bhakta/nixos-config/tree/main/system/features/molcajete-update).
