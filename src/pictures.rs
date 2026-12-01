@@ -34,6 +34,8 @@ const ON_SCREEN: Duration = Duration::from_secs(2);
 pub struct Pictures {
     kept: HashMap<u64, Kept>,
     budget: usize,
+    /// When the last frame started: every picture it drew was used since.
+    frame: Instant,
 }
 
 struct Kept {
@@ -45,7 +47,7 @@ struct Kept {
 impl Pictures {
     /// A cache keeping about `budget` bytes of decoded pictures.
     pub fn new(cx: &mut App, budget: usize) -> Entity<Pictures> {
-        let pictures = cx.new(|_| Pictures { kept: HashMap::new(), budget });
+        let pictures = cx.new(|_| Pictures { kept: HashMap::new(), budget, frame: Instant::now() });
         // Gone with its window's view: its pictures leave the atlas too.
         cx.observe_release(&pictures, |pictures, cx| {
             for kept in std::mem::take(&mut pictures.kept).into_values() {
@@ -64,6 +66,7 @@ impl Pictures {
     /// `ON_SCREEN` and stays, and pictures still being read are left alone.
     pub fn trim(&mut self, window: &mut Window, cx: &mut App) {
         let now = Instant::now();
+        self.frame = now;
         let drawn_since = now.checked_sub(ON_SCREEN).unwrap_or(now);
         let size = |kept: &Kept| match kept.item.get() {
             Some(Ok(image)) => bytes(&image),
@@ -94,6 +97,34 @@ impl Pictures {
         if evicted {
             give_back_memory();
         }
+    }
+}
+
+impl Pictures {
+    /// Lets go of every picture the last frame did not draw, for while the
+    /// window is out of sight: what it shows on coming back is still there.
+    /// Pictures still being read are left alone. Returns the bytes let go.
+    pub fn keep_only_last_frame(&mut self, cx: &mut App) -> usize {
+        let frame = self.frame;
+        let unseen: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, kept)| kept.used < frame && matches!(kept.item.get(), Some(Ok(_))))
+            .map(|(key, _)| *key)
+            .collect();
+        let mut gone = 0;
+        for key in unseen {
+            if let Some(kept) = self.kept.remove(&key)
+                && let Some(Ok(image)) = kept.item.get()
+            {
+                gone += bytes(&image);
+                cx.drop_image(image, None);
+            }
+        }
+        if gone > 0 {
+            give_back_memory();
+        }
+        gone
     }
 }
 

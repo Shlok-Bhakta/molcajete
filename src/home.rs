@@ -106,6 +106,11 @@ const HAND_OVER: Duration = Duration::from_secs(2);
 /// Start (of Select + Start) opens a menu in Big Picture, which raises it.
 /// For this long after going home, that is undone.
 const STAY_HOME: Duration = Duration::from_secs(2);
+
+/// How long something else (a game, a video, an app) must be in front
+/// before the home screen lets go of the pictures it is not showing.
+const LET_GO_AWAY: Duration = Duration::from_secs(60);
+
 /// Steam brings Big Picture up when a game ends. For this long after a game
 /// started (or returned to) from here ends, or is closed from here, Big
 /// Picture is sent back behind the home screen.
@@ -283,6 +288,9 @@ pub struct Home {
     launches: u64,
     /// How many times that has been asked.
     sleep_asks: Arc<AtomicU64>,
+    /// Since when something else has been in front of the home screen, and
+    /// whether its unseen pictures have been let go of since (listen.rs).
+    away: Option<(Instant, bool)>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -502,6 +510,7 @@ impl Home {
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
+            away: None,
             sleep_asks: Arc::new(AtomicU64::new(0)),
         };
         home.start_jellyfin();
