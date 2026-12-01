@@ -452,7 +452,9 @@ impl Home {
                 _ if scope.local() => {}
                 Some(results) => {
                     search.results = results;
-                    if jellyfin::searchable(&search.query) {
+                    // Anything typed was a search, even one not sent
+                    // (punctuation alone): only an empty field asks for a name.
+                    if !search.query.trim().is_empty() {
                         search.looking = Looking::Found;
                     }
                 }
