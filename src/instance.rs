@@ -5,15 +5,19 @@
 //!
 //! So before anything else (controllers, the on-screen keyboard's virtual
 //! device, sound, the window), the home screen takes an exclusive `flock`
-//! on a file named for its display, under XDG_RUNTIME_DIR. The kernel lets
+//! on a file beside its display's Wayland socket (in XDG_RUNTIME_DIR), found
+//! as libwayland finds it and with links resolved, so every way of naming
+//! the same compositor comes to the same lock. The kernel lets
 //! go of it when the process ends however it ends (a crash, SIGKILL), so it
 //! is never left stale. A copy that finds it held waits briefly, for the
 //! copy before it to finish quitting (an update's restart), then says so
 //! and exits without touching any input.
 //!
-//! A copy with no display at all (WAYLAND_DISPLAY and DISPLAY both unset,
-//! as over ssh) could never show anything, yet would still take the
-//! controllers: it does not start either.
+//! A copy with no compositor to show on (no Wayland socket where
+//! WAYLAND_DISPLAY says, or at `wayland-0` when it is unset, as over ssh)
+//! could never show anything, yet would still take the controllers: it does
+//! not start either. (This build of GPUI speaks only Wayland, so DISPLAY
+//! counts for nothing.)
 //!
 //! The YouTube helper (`--youtube`) is not a home screen and takes no lock;
 //! a nested compositor for testing has a display of its own, and its own
@@ -38,10 +42,11 @@ const RETRY: Duration = Duration::from_millis(100);
 /// Why this copy is not to be the home screen.
 #[derive(Debug)]
 pub enum Refused {
-    /// No display to show on.
-    NoDisplay,
-    /// Another copy holds the lock for this display (`String`).
-    Running(String),
+    /// No compositor to show on: nothing at this socket path, if one could
+    /// be worked out.
+    NoDisplay(Option<PathBuf>),
+    /// Another copy holds the lock for this display (its socket).
+    Running(PathBuf),
     /// The lock file could not be opened or locked.
     Failed(PathBuf, io::Error),
 }
@@ -49,39 +54,49 @@ pub enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refused::NoDisplay => write!(f, "no display (neither WAYLAND_DISPLAY nor DISPLAY is set), so not starting"),
-            Refused::Running(display) => write!(f, "another molcajete is already the home screen on {display}, so not starting"),
+            Refused::NoDisplay(Some(socket)) => write!(f, "no Wayland display at {}, so not starting", socket.display()),
+            Refused::NoDisplay(None) => write!(f, "no Wayland display (WAYLAND_DISPLAY names no socket and XDG_RUNTIME_DIR is unset), so not starting"),
+            Refused::Running(socket) => {
+                write!(f, "another molcajete is already the home screen on {}, so not starting", socket.display())
+            }
             Refused::Failed(path, error) => write!(f, "could not take {}: {error}", path.display()),
         }
     }
 }
 
-/// The display this copy would show on, as a name for its lock: the
-/// Wayland socket (`wayland-1`), else the X display (`x:0`). Slashes (an
-/// absolute socket path) become underscores.
-pub fn display_name(wayland: Option<&str>, x11: Option<&str>) -> Option<String> {
-    let name = match (wayland.filter(|name| !name.is_empty()), x11.filter(|name| !name.is_empty())) {
-        (Some(wayland), _) => wayland.to_string(),
-        (None, Some(x11)) => format!("x{x11}"),
-        (None, None) => return None,
-    };
-    Some(name.replace('/', "_"))
-}
-
-/// The lock file for `display`: in `runtime` (XDG_RUNTIME_DIR), else the
-/// temporary directory under this user's id.
-pub fn lock_path(runtime: Option<&Path>, display: &str) -> PathBuf {
-    match runtime {
-        Some(dir) => dir.join(format!("molcajete-{display}.lock")),
-        None => std::env::temp_dir().join(format!("molcajete-{}-{display}.lock", unsafe { libc::getuid() })),
+/// Where the compositor's socket is, as libwayland looks for it:
+/// WAYLAND_DISPLAY (`wayland-0` when unset), in XDG_RUNTIME_DIR unless it
+/// is a path already.
+pub fn socket_path(wayland: Option<&str>, runtime: Option<&Path>) -> Option<PathBuf> {
+    let name = wayland.filter(|name| !name.is_empty()).unwrap_or("wayland-0");
+    if name.starts_with('/') {
+        Some(PathBuf::from(name))
+    } else {
+        runtime.map(|dir| dir.join(name))
     }
 }
 
-/// Takes the lock at `path`, trying again for up to `wait` while another
-/// process holds it. The lock lasts as long as the returned file is open;
-/// it is closed on exec, so the programs the home screen starts (mpv,
-/// YouTube's helper, games) never hold it after the home screen is gone.
-pub fn lock(path: &Path, display: &str, wait: Duration) -> Result<File, Refused> {
+/// The socket a compositor is really listening on at `socket`, links
+/// resolved, so every name for it is the same; none if nothing is there.
+pub fn real_socket(socket: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let real = std::fs::canonicalize(socket).ok()?;
+    std::fs::metadata(&real).ok()?.file_type().is_socket().then_some(real)
+}
+
+/// The lock file for the compositor at `socket` (a real one): beside it.
+pub fn lock_path(socket: &Path) -> PathBuf {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".molcajete.lock");
+    PathBuf::from(name)
+}
+
+/// Takes the lock at `path` for the display at `socket`, trying again for
+/// up to `wait` while another process holds it. The lock lasts as long as
+/// the returned file is open; it is closed on exec, so the programs the
+/// home screen starts (mpv, YouTube's helper, games) never hold it after
+/// the home screen is gone.
+pub fn lock(path: &Path, socket: &Path, wait: Duration) -> Result<File, Refused> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -98,7 +113,7 @@ pub fn lock(path: &Path, display: &str, wait: Duration) -> Result<File, Refused>
             return Err(Refused::Failed(path.to_path_buf(), error));
         }
         if Instant::now() >= until {
-            return Err(Refused::Running(display.to_string()));
+            return Err(Refused::Running(socket.to_path_buf()));
         }
         std::thread::sleep(RETRY);
     }
@@ -106,10 +121,10 @@ pub fn lock(path: &Path, display: &str, wait: Duration) -> Result<File, Refused>
 
 /// The lock for this copy's display, from its environment.
 pub fn take() -> Result<File, Refused> {
-    let display = display_name(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("DISPLAY").ok().as_deref())
-        .ok_or(Refused::NoDisplay)?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    lock(&lock_path(runtime.as_deref(), &display), &display, WAIT)
+    let socket = socket_path(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), runtime.as_deref()).ok_or(Refused::NoDisplay(None))?;
+    let real = real_socket(&socket).ok_or(Refused::NoDisplay(Some(socket)))?;
+    lock(&lock_path(&real), &real, WAIT)
 }
 
 #[cfg(test)]
@@ -123,34 +138,53 @@ mod tests {
         dir
     }
 
+    /// A listening socket at `path`, as a compositor makes.
+    fn listen(path: &Path) -> std::os::unix::net::UnixListener {
+        std::os::unix::net::UnixListener::bind(path).unwrap()
+    }
+
     #[test]
-    fn each_display_has_its_own_name() {
-        assert_eq!(display_name(Some("wayland-1"), None).as_deref(), Some("wayland-1"));
-        assert_eq!(display_name(Some("wayland-1"), Some(":0")).as_deref(), Some("wayland-1"));
-        assert_eq!(display_name(None, Some(":0")).as_deref(), Some("x:0"));
-        assert_eq!(display_name(Some(""), Some(":1")).as_deref(), Some("x:1"));
-        assert_eq!(display_name(Some("/run/test/wayland-9"), None).as_deref(), Some("_run_test_wayland-9"));
-        // Over ssh: nothing to show on, so no home screen.
-        assert_eq!(display_name(None, None), None);
-        assert_eq!(display_name(Some(""), Some("")), None);
-        let runtime = PathBuf::from("/run/user/1000");
-        assert_eq!(lock_path(Some(&runtime), "wayland-1"), PathBuf::from("/run/user/1000/molcajete-wayland-1.lock"));
-        assert!(lock_path(None, "wayland-1").starts_with(std::env::temp_dir()));
+    fn every_name_for_a_display_comes_to_one_lock() {
+        let dir = dir("names");
+        let _compositor = listen(&dir.join("wayland-1"));
+        assert_eq!(socket_path(Some("wayland-1"), Some(&dir)), Some(dir.join("wayland-1")));
+        // Unset: libwayland's default.
+        assert_eq!(socket_path(None, Some(&dir)), Some(dir.join("wayland-0")));
+        assert_eq!(socket_path(Some(""), Some(&dir)), Some(dir.join("wayland-0")));
+        // A path is taken as it is; a name needs the runtime directory.
+        assert_eq!(socket_path(Some("/run/test/wayland-9"), None), Some(PathBuf::from("/run/test/wayland-9")));
+        assert_eq!(socket_path(Some("wayland-1"), None), None);
+        // The same socket by its name, its path, and a link to it.
+        std::os::unix::fs::symlink(dir.join("wayland-1"), dir.join("tv")).unwrap();
+        let by_name = real_socket(&socket_path(Some("wayland-1"), Some(&dir)).unwrap()).unwrap();
+        let by_path = real_socket(&socket_path(Some(dir.join("wayland-1").to_str().unwrap()), None).unwrap()).unwrap();
+        let by_link = real_socket(&dir.join("tv")).unwrap();
+        assert_eq!(lock_path(&by_name), lock_path(&by_path));
+        assert_eq!(lock_path(&by_name), lock_path(&by_link));
+        assert!(lock_path(&by_name).to_str().unwrap().ends_with("/wayland-1.molcajete.lock"));
+        // Over ssh: no WAYLAND_DISPLAY and nothing at wayland-0, or a name
+        // with nothing behind it, or a file that is not a socket.
+        assert_eq!(real_socket(&dir.join("wayland-0")), None);
+        std::fs::write(dir.join("wayland-5"), "").unwrap();
+        assert_eq!(real_socket(&dir.join("wayland-5")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_second_copy_on_the_same_display_is_refused() {
         let dir = dir("second");
-        let path = lock_path(Some(&dir), "wayland-1");
-        let first = lock(&path, "wayland-1", Duration::ZERO).expect("the first copy");
+        let tv = dir.join("wayland-1");
+        let path = lock_path(&tv);
+        let first = lock(&path, &tv, Duration::ZERO).expect("the first copy");
         let started = Instant::now();
-        match lock(&path, "wayland-1", Duration::from_millis(300)) {
-            Err(Refused::Running(display)) => assert_eq!(display, "wayland-1"),
+        match lock(&path, &tv, Duration::from_millis(300)) {
+            Err(Refused::Running(socket)) => assert_eq!(socket, tv),
             other => panic!("{other:?}"),
         }
         assert!(started.elapsed() >= Duration::from_millis(300), "it waited for the first to go");
         // Another display (a nested compositor) is its own.
-        let nested = lock(&lock_path(Some(&dir), "wayland-2"), "wayland-2", Duration::ZERO).expect("a nested copy");
+        let nested_socket = dir.join("wayland-2");
+        let nested = lock(&lock_path(&nested_socket), &nested_socket, Duration::ZERO).expect("a nested copy");
         drop((first, nested));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -160,14 +194,15 @@ mod tests {
         // An update's restart: the new copy starts while the old is still
         // on its way out, and gets the lock when it goes.
         let dir = dir("restart");
-        let path = lock_path(Some(&dir), "wayland-1");
-        let old = lock(&path, "wayland-1", Duration::ZERO).unwrap();
+        let tv = dir.join("wayland-1");
+        let path = lock_path(&tv);
+        let old = lock(&path, &tv, Duration::ZERO).unwrap();
         let quitting = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
             drop(old);
         });
         let started = Instant::now();
-        lock(&path, "wayland-1", WAIT).expect("the new copy");
+        lock(&path, &tv, WAIT).expect("the new copy");
         assert!(started.elapsed() >= Duration::from_millis(300) && started.elapsed() < WAIT);
         quitting.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -176,11 +211,12 @@ mod tests {
     #[test]
     fn a_process_that_dies_lets_go_and_children_never_hold_it() {
         let dir = dir("die");
-        let path = lock_path(Some(&dir), "wayland-1");
+        let tv = dir.join("wayland-1");
+        let path = lock_path(&tv);
         // A copy that holds the lock and is then killed: a forked child
         // shares this lock, which stays held once this process lets go of
         // its own handle, until the child dies.
-        let held = lock(&path, "wayland-1", Duration::ZERO).unwrap();
+        let held = lock(&path, &tv, Duration::ZERO).unwrap();
         let child = unsafe { libc::fork() };
         assert!(child >= 0, "fork");
         if child == 0 {
@@ -190,17 +226,17 @@ mod tests {
             }
         }
         drop(held);
-        assert!(matches!(lock(&path, "wayland-1", Duration::ZERO), Err(Refused::Running(_))), "the child holds it");
+        assert!(matches!(lock(&path, &tv, Duration::ZERO), Err(Refused::Running(_))), "the child holds it");
         unsafe {
             libc::kill(child, libc::SIGKILL);
             libc::waitpid(child, std::ptr::null_mut(), 0);
         }
-        let lock_now = lock(&path, "wayland-1", Duration::ZERO).expect("let go when killed");
+        let lock_now = lock(&path, &tv, Duration::ZERO).expect("let go when killed");
         // What this copy starts while holding it (mpv, YouTube's helper)
         // does not keep it after: it is closed on exec.
         let mut started = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         drop(lock_now);
-        lock(&path, "wayland-1", Duration::ZERO).expect("not held by what it started");
+        lock(&path, &tv, Duration::ZERO).expect("not held by what it started");
         started.kill().unwrap();
         started.wait().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
