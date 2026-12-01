@@ -59,7 +59,16 @@ pub(super) fn link_view(link: &Link, k: f32, with_name: bool) -> Div {
     let words = |text: String, tone: u32| div().text_size(u(28.)).text_color(rgb(tone)).child(text);
     match link {
         Link::Wifi { ssid, bars } => {
-            div().flex().items_center().gap(u(10.)).child(wifi_glyph(*bars, k)).children(with_name.then(|| words(ssid.clone(), SUBTEXT)))
+            // A long name (up to 32 wide letters) stops at the edge of what
+            // holds it, with an ellipsis.
+            div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .max_w_full()
+                .min_w_0()
+                .child(div().flex_none().child(wifi_glyph(*bars, k)))
+                .children(with_name.then(|| words(ssid.clone(), SUBTEXT).min_w_0().truncate()))
         }
         Link::Wired => div().child(words("Wired".into(), SUBTEXT)),
         Link::Offline => div().child(words("Offline".into(), OVERLAY)),
