@@ -13,7 +13,7 @@
 set -euo pipefail
 cycles=${1:-20}
 bin=${MOLCAJETE_BIN:-target/release/molcajete}
-[ -x "$bin" ] || { echo "no $bin: build it first (cargo build --release), or set MOLCAJETE_BIN" >&2; exit 1; }
+[ -f "$bin" ] && [ -x "$bin" ] || { echo "no $bin: build it first (cargo build --release), or set MOLCAJETE_BIN" >&2; exit 1; }
 bin=$(realpath "$bin")
 # The copied sign-in goes with the run; the logs stay.
 dir=$(mktemp -d /tmp/molcajete-soak.XXXXXX); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$dir/home"' EXIT
