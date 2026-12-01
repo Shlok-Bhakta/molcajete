@@ -107,7 +107,7 @@ pub fn run_helper(url: &str) -> i32 {
         chrome.env("LIBVA_DRIVER_NAME", "iHD");
     }
     match devtools::run(chrome, url) {
-        Ok(status) => status.code().unwrap_or(0),
+        Ok(status) => exit_code(status),
         Err(error) => {
             eprintln!("molcajete: youtube: could not start Chrome: {error}");
             match error.kind() {
@@ -117,6 +117,15 @@ pub fn run_helper(url: &str) -> i32 {
             }
         }
     }
+}
+
+/// The helper's exit code for how Chrome ended: its own code, or 128 plus
+/// the signal that ended it, as a shell says it. A Chrome that crashed (or
+/// was killed) as it started then reads as a failure to the tile
+/// (home/apps.rs `launch_app`), not as a clean exit.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1)
 }
 
 /// Chrome's arguments. It opens about:blank, and devtools.rs sends it on to
@@ -256,6 +265,18 @@ mod tests {
         assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv", "--user-data-dir=x"])), Some("https://www.youtube.com/tv"));
         assert_eq!(helper(&args(&["molcajete"])), None);
         assert_eq!(helper(&args(&["molcajete", "--windowed"])), None);
+    }
+
+    #[test]
+    fn a_chrome_that_crashed_is_not_a_clean_exit() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw;
+        assert_eq!(exit_code(status(0)), 0);
+        assert_eq!(exit_code(status(21 << 8)), 21);
+        // Ended by SIGSEGV, SIGTRAP (a failed CHECK) or SIGKILL.
+        assert_eq!(exit_code(status(11)), 139);
+        assert_eq!(exit_code(status(5)), 133);
+        assert_eq!(exit_code(status(9)), 137);
     }
 
     #[test]
