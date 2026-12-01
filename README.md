@@ -360,6 +360,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `SOUND_OUT` | In `cargo test` only: a folder the sound test also writes every interface sound to, as WAV files |
 | `TEST_HEALTH` | Lets a dry copy set aside its cache after a crash (ARCHITECTURE's Starting up) |
 | `PIPE_TEST` | In `cargo test` only, internal: the DevTools pipe test runs itself again alone with it |
+| `BIN` | For `scripts/headless-shot.sh` and `scripts/soak.sh`: the binary to run (`target/debug/molcajete` and `target/release/molcajete` by default) |
 | **Screenshots and tests** (`PREVIEW_`) | |
 | `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
