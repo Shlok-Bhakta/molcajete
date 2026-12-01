@@ -8,29 +8,12 @@ impl PlayerView {
     }
 
     pub(super) fn column(&self, column: usize) -> Vec<Option<&Track>> {
-        if column == 0 {
-            self.tracks.iter().filter(|track| track.audio).map(Some).collect()
-        } else {
-            // Subtitles start with "Off".
-            std::iter::once(None).chain(self.tracks.iter().filter(|track| !track.audio).map(Some)).collect()
-        }
-    }
-
-    fn chosen_row(&self, column: usize) -> usize {
-        let rows = self.column(column);
-        rows.iter().position(|track| track.is_some_and(|track| track.selected)).unwrap_or(0)
+        column_of(&self.tracks, column)
     }
 
     /// Opens the audio and subtitle panel at the current subtitle track.
     pub fn open_tracks(&mut self) {
-        let column = if self.tracks.iter().any(|track| !track.audio) || !self.tracks.iter().any(|track| track.audio) { 1 } else { 0 };
-        let row = [self.chosen_row(0), self.chosen_row(1)];
-        self.panel = Some(Panel {
-            column,
-            row,
-            touched: Instant::now(),
-            ring: Highlight::at((column, row[column]), motion::QUICK),
-        });
+        self.panel = Some(opened(&self.tracks, Instant::now()));
         self.closed_panel = None;
         self.panel_shown.show_at(Instant::now());
         self.scrub = None;
@@ -47,31 +30,143 @@ impl PlayerView {
     /// A press while the panel is open. Returns the track picked (or
     /// subtitles off), when one was.
     pub fn tracks_nav(&mut self, nav: Nav) -> Option<Pick> {
-        let lengths = [self.column(0).len(), self.column(1).len()];
         let panel = self.panel.as_mut()?;
-        panel.touched = Instant::now();
-        match nav {
-            Nav::Up => panel.row[panel.column] = panel.row[panel.column].saturating_sub(1),
-            Nav::Down => panel.row[panel.column] = (panel.row[panel.column] + 1).min(lengths[panel.column].saturating_sub(1)),
-            Nav::Left if lengths[0] > 0 => panel.column = 0,
-            Nav::Right if lengths[1] > 0 => panel.column = 1,
-            Nav::Back | Nav::Secondary => {
+        match panel_press(panel, &mut self.tracks, nav, Instant::now()) {
+            PanelPress::Moved => None,
+            PanelPress::Close => {
                 self.close_tracks();
-                return None;
+                None
             }
-            Nav::Select => {
-                let (column, row) = (panel.column, panel.row[panel.column]);
-                let chosen = self.column(column).get(row).copied()?.cloned();
-                let audio = column == 0;
-                // Tick it now; mpv's own track list follows a moment later.
-                for track in self.tracks.iter_mut().filter(|track| track.audio == audio) {
-                    track.selected = chosen.as_ref().map(|chosen| chosen.id) == Some(track.id);
-                }
-                return Some(Pick { audio, track: chosen });
-            }
-            _ => {}
+            PanelPress::Picked(pick) => Some(pick),
         }
-        panel.ring.focus_at((panel.column, panel.row[panel.column]), Instant::now());
-        None
+    }
+}
+
+/// One column of the panel: 0 the audio tracks, 1 the subtitle tracks after
+/// "Off" (`None`).
+fn column_of(tracks: &[Track], column: usize) -> Vec<Option<&Track>> {
+    if column == 0 {
+        tracks.iter().filter(|track| track.audio).map(Some).collect()
+    } else {
+        std::iter::once(None).chain(tracks.iter().filter(|track| !track.audio).map(Some)).collect()
+    }
+}
+
+/// The row of the track in use in a column ("Off" for subtitles when none).
+fn chosen_row(tracks: &[Track], column: usize) -> usize {
+    column_of(tracks, column).iter().position(|track| track.is_some_and(|track| track.selected)).unwrap_or(0)
+}
+
+/// The panel as it opens: on the subtitles, unless there are only audio
+/// tracks, each column at the track in use.
+fn opened(tracks: &[Track], now: Instant) -> Panel {
+    let column = if tracks.iter().any(|track| !track.audio) || !tracks.iter().any(|track| track.audio) { 1 } else { 0 };
+    let row = [chosen_row(tracks, 0), chosen_row(tracks, 1)];
+    Panel { column, row, touched: now, ring: Highlight::at((column, row[column]), motion::QUICK) }
+}
+
+/// What a press on the open panel did.
+#[derive(Debug, PartialEq)]
+enum PanelPress {
+    Moved,
+    Close,
+    Picked(Pick),
+}
+
+fn panel_press(panel: &mut Panel, tracks: &mut [Track], nav: Nav, now: Instant) -> PanelPress {
+    let lengths = [column_of(tracks, 0).len(), column_of(tracks, 1).len()];
+    panel.touched = now;
+    match nav {
+        Nav::Up => panel.row[panel.column] = panel.row[panel.column].saturating_sub(1),
+        Nav::Down => panel.row[panel.column] = (panel.row[panel.column] + 1).min(lengths[panel.column].saturating_sub(1)),
+        Nav::Left if lengths[0] > 0 => panel.column = 0,
+        Nav::Right if lengths[1] > 0 => panel.column = 1,
+        Nav::Back | Nav::Secondary => return PanelPress::Close,
+        Nav::Select => {
+            let (column, row) = (panel.column, panel.row[panel.column]);
+            let Some(chosen) = column_of(tracks, column).get(row).copied() else { return PanelPress::Moved };
+            let chosen = chosen.cloned();
+            let audio = column == 0;
+            // Tick it now; mpv's own track list follows a moment later.
+            for track in tracks.iter_mut().filter(|track| track.audio == audio) {
+                track.selected = chosen.as_ref().map(|chosen| chosen.id) == Some(track.id);
+            }
+            return PanelPress::Picked(Pick { audio, track: chosen });
+        }
+        _ => {}
+    }
+    panel.ring.focus_at((panel.column, panel.row[panel.column]), now);
+    PanelPress::Moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64, audio: bool, selected: bool) -> Track {
+        Track { id, audio, title: None, lang: None, channels: None, forced: false, selected }
+    }
+
+    #[test]
+    fn the_panel_opens_on_the_subtitles_at_the_tracks_in_use() {
+        let tracks = vec![track(1, true, false), track(2, true, true), track(3, false, false), track(4, false, true)];
+        let panel = opened(&tracks, Instant::now());
+        // Subtitles: Off, 3, 4.
+        assert_eq!((panel.column, panel.row), (1, [1, 2]));
+        // No subtitle in use: on Off.
+        let tracks = vec![track(1, true, true), track(3, false, false)];
+        assert_eq!(opened(&tracks, Instant::now()).row, [0, 0]);
+        // Only audio: on the audio.
+        assert_eq!(opened(&[track(1, true, true), track(2, true, false)], Instant::now()).column, 0);
+        // Nothing at all: on the subtitles, with only Off.
+        assert_eq!(column_of(&[], 1), [None]);
+        assert_eq!(opened(&[], Instant::now()).column, 1);
+    }
+
+    #[test]
+    fn moves_stay_in_their_column_and_left_needs_audio_tracks() {
+        let mut tracks = vec![track(1, true, true), track(3, false, false), track(4, false, false)];
+        let now = Instant::now();
+        let mut panel = opened(&tracks, now);
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Up, now), PanelPress::Moved);
+        assert_eq!(panel.row[1], 0, "Off is the top");
+        for _ in 0..5 {
+            panel_press(&mut panel, &mut tracks, Nav::Down, now);
+        }
+        assert_eq!(panel.row[1], 2, "stops at the last subtitle");
+        panel_press(&mut panel, &mut tracks, Nav::Left, now);
+        assert_eq!(panel.column, 0);
+        // With no audio tracks, Left stays on the subtitles.
+        let mut subtitles_only = vec![track(3, false, false)];
+        let mut panel = opened(&subtitles_only, now);
+        panel_press(&mut panel, &mut subtitles_only, Nav::Left, now);
+        assert_eq!(panel.column, 1);
+        assert_eq!(panel_press(&mut panel, &mut subtitles_only, Nav::Back, now), PanelPress::Close);
+        assert_eq!(panel_press(&mut panel, &mut subtitles_only, Nav::Secondary, now), PanelPress::Close);
+    }
+
+    #[test]
+    fn a_pick_ticks_the_track_at_once_and_off_unticks_them_all() {
+        let mut tracks = vec![track(1, true, true), track(2, true, false), track(3, false, true), track(4, false, false)];
+        let now = Instant::now();
+        let mut panel = opened(&tracks, now);
+        // Subtitle 4.
+        panel_press(&mut panel, &mut tracks, Nav::Down, now);
+        let picked = panel_press(&mut panel, &mut tracks, Nav::Select, now);
+        assert_eq!(picked, PanelPress::Picked(Pick { audio: false, track: Some(track(4, false, false)) }));
+        assert!(tracks[3].selected && !tracks[2].selected);
+        assert!(tracks[0].selected, "the audio is left as it was");
+        // Off.
+        panel.row[1] = 0;
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Select, now), PanelPress::Picked(Pick { audio: false, track: None }));
+        assert!(!tracks[2].selected && !tracks[3].selected);
+        // Audio 2.
+        panel.column = 0;
+        panel.row[0] = 1;
+        panel_press(&mut panel, &mut tracks, Nav::Select, now);
+        assert!(tracks[1].selected && !tracks[0].selected);
+        // A row that no longer exists (the list shrank): nothing picked.
+        panel.row[0] = 9;
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Select, now), PanelPress::Moved);
     }
 }
