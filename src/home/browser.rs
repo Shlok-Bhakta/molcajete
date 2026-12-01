@@ -62,7 +62,8 @@ impl Home {
             },
             crate::dial::Cast::Stop => None,
         };
-        // Waits for YouTube's window: until it shows, an end is a failure.
+        // Numbered: a YouTube that ends within seconds of this cast did not
+        // start (cast_watch.rs).
         let number = self.cast_watch.start(command.is_some());
         if command.is_some() {
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
@@ -78,8 +79,8 @@ impl Home {
         // thread, and one cast at a time. Casts that come together (a phone
         // that sent twice, two phones) come down to the newest, rather than
         // each closing the YouTube the other just opened.
-        // The helper is watched, so a YouTube that ends before its window
-        // shows (Chrome missing, or closing at once) is said, not left at
+        // The helper is watched and timed, so a YouTube that ends at once
+        // (Chrome missing, or closing straight away) is said, not left at
         // "opening".
         // A cast's number and command, or None to stop.
         type Casts = std::sync::mpsc::Sender<Option<(u64, String)>>;
