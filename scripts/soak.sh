@@ -3,6 +3,8 @@
 # for CYCLES rounds of browsing, details pages, quick settings and search,
 # and sample its memory, threads and open files after each.
 #   usage: scripts/soak.sh [cycles, default 20]
+# It measures a release build (`cargo build --release` first), or the one
+# MOLCAJETE_BIN names.
 # Needs labwc, grim and wtype on PATH (`nix develop` has grim and wtype). The copy runs with a scratch HOME (a
 # copy of your Jellyfin sign-in and picture cache, so its shelves are real),
 # ignores the real controllers (a made-up pad drives it, MOLCAJETE_PREVIEW_PAD)
@@ -10,7 +12,9 @@
 # watch history changes. Its log is left in the printed folder.
 set -euo pipefail
 cycles=${1:-20}
-bin=$(realpath "${MOLCAJETE_BIN:-target/release/molcajete}")
+bin=${MOLCAJETE_BIN:-target/release/molcajete}
+[ -x "$bin" ] || { echo "no $bin: build it first (cargo build --release), or set MOLCAJETE_BIN" >&2; exit 1; }
+bin=$(realpath "$bin")
 # The copied sign-in goes with the run; the logs stay.
 dir=$(mktemp -d /tmp/molcajete-soak.XXXXXX); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$dir/home"' EXIT
 mkdir -m 700 "$dir/run"; mkdir -p "$dir/home/.local/state/molcajete" "$dir/home/.cache"
