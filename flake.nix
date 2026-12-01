@@ -102,16 +102,10 @@
         buildInputs = libraries;
       };
 
-      # Every dependency, compiled for both the build and the tests (which run
-      # in the package's check phase). Its inputs
+      # Every dependency, compiled for the build, the tests (which run in the
+      # package's check phase) and clippy (`cargo check` output). Its inputs
       # are only Cargo.toml and Cargo.lock, so it stays cached between commits.
-      cargoArtifacts = craneLib.buildDepsOnly (
-        commonArgs
-        // {
-          # The package build never reads `cargo check` output.
-          cargoCheckCommand = "true";
-        }
-      );
+      cargoArtifacts = craneLib.buildDepsOnly commonArgs;
     in
     {
       packages.${system} = {
@@ -135,6 +129,15 @@
         );
         deps = cargoArtifacts;
       };
+
+      # Clippy on every target; any warning fails it (CI builds this).
+      checks.${system}.clippy = craneLib.cargoClippy (
+        commonArgs
+        // {
+          inherit cargoArtifacts;
+          cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+        }
+      );
 
       devShells.${system}.default = pkgs.mkShell {
         # What the scripts in scripts/ drive their hidden session with (they
