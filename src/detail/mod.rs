@@ -92,6 +92,8 @@ pub enum Update {
 pub enum Action {
     None,
     Play(Box<Media>),
+    /// Nothing to go to: say why (no episodes, or not read yet).
+    Say(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -250,6 +252,11 @@ impl Detail {
     /// cannot reach the shelf underneath.
     pub fn is_gone(&self) -> bool {
         self.closing && self.under.gone_at(Instant::now())
+    }
+
+    /// Closes the page as B on its buttons would.
+    pub fn close_now(&mut self) {
+        self.close(Instant::now());
     }
 
     /// Starts closing: the page goes back into the black from wherever it
@@ -595,12 +602,20 @@ impl Detail {
                         self.row = Row::Episodes;
                         sound::play(Sound::Select);
                     }
-                    Some(Button::Episodes) | None => {}
+                    // No episodes to go to: says why rather than nothing.
+                    Some(Button::Episodes) => {
+                        sound::play(Sound::Bump);
+                        return Action::Say(self.empty_row_note());
+                    }
+                    None => {}
                 },
                 Row::Seasons => {
                     if rows.contains(&Row::Episodes) {
                         self.row = Row::Episodes;
                         sound::play(Sound::Select);
+                    } else {
+                        sound::play(Sound::Bump);
+                        return Action::Say(self.empty_row_note());
                     }
                 }
                 Row::Episodes => {

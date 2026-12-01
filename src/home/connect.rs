@@ -61,6 +61,22 @@ impl Home {
         }
     }
 
+    /// Play on a details page after the sign-in was refused while it was
+    /// open: says so, and leaves the page (and the search it came from) for
+    /// the Connect Jellyfin tile, so the next A signs in again.
+    pub(super) fn play_signed_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.detail.as_mut() {
+            page.close_now();
+        }
+        // Quietly: the notice below makes the sound.
+        self.put_search_away(cx);
+        if let Some(at) = self.shelves[0].items.iter().position(|item| item.connects_jellyfin) {
+            self.shelf = 0;
+            self.item[0] = at;
+        }
+        self.notify(jellyfin::SIGNED_OUT, "A on Connect Jellyfin signs in again", YELLOW);
+    }
+
     /// A Jellyfin tile (one remembered from last time) pressed before the
     /// server has answered: says so, and asks it again at once.
     pub(super) fn jellyfin_not_yet(&mut self) {

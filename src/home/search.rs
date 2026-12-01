@@ -494,10 +494,18 @@ impl Home {
     }
 
     fn close_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            sound::play(Sound::Back);
+        }
+        self.put_search_away(cx);
+    }
+
+    /// Closes the search page without a sound of its own, for when something
+    /// else (a notice) says why.
+    pub(super) fn put_search_away(&mut self, cx: &mut Context<Self>) {
         if let Some(mut search) = self.search.take() {
             // Downloads for its results stop.
             search.asked.fetch_add(1, Ordering::Relaxed);
-            sound::play(Sound::Back);
             let results = matches!(search.looking, Looking::Found | Looking::Idle).then(|| search.results.clone());
             if let Ok(mut last) = LAST.lock() {
                 last.insert(search.scope.key(), (search.query.clone(), results));

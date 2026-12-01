@@ -72,11 +72,14 @@ impl Home {
         }
         self.last_input = Instant::now();
         if let Some(action) = self.detail.as_mut().filter(|page| page.is_open()).map(|page| page.nav(nav)) {
-            if let detail::Action::Play(media) = action
-                && let Some(session) = self.jellyfin.clone()
-            {
-                sound::play(Sound::Select);
-                self.play(session, *media, cx);
+            match (action, self.jellyfin.clone()) {
+                (detail::Action::Play(media), Some(session)) => {
+                    sound::play(Sound::Select);
+                    self.play(session, *media, cx);
+                }
+                (detail::Action::Play(_), None) => self.play_signed_out(cx),
+                (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
+                (detail::Action::None, _) => {}
             }
             cx.notify();
             return;
