@@ -178,8 +178,9 @@ pub struct Pad {
     start_alone: bool,
     /// After a catch-up read (see `feed`): events stamped at or before its
     /// time are already part of it and skipped, until the first newer one,
-    /// or until the deadline (a clock set back must not freeze the pad).
-    older_than: Option<(Duration, Instant)>,
+    /// or until the deadline if the stamps' clock can be set back (one set
+    /// back must not freeze the pad).
+    older_than: Option<(Duration, Option<Instant>)>,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -477,14 +478,18 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     // Not blocking, so a read never waits for the next press: the keyboard
     // closing must be noticed.
     nonblocking(fd)?;
+    // Stamped on the monotonic clock if the device takes it, which is never
+    // set back; else on the wall clock (evdev's default).
+    let steady = monotonic_stamps(fd);
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
     let now_held = |device: &RawDevice| -> Held {
+        // The time before the state is read, on the clock events are stamped
+        // with: those stamped up to it came before the read and are part of
+        // it. Any after it are new (a key among them is flushed by the read).
+        let taken = stamp_now(steady);
         let axes = device.get_abs_state().ok();
         let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
-        // Events are stamped with this clock (evdev's default), so those
-        // stamped up to now are part of what was just read.
-        let taken = since_epoch(std::time::SystemTime::now());
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
         let stick = |x, y| at(x).zip(at(y));
@@ -495,6 +500,7 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
             left: stick(AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y),
             right: stick(AbsoluteAxisCode::ABS_RX, AbsoluteAxisCode::ABS_RY),
             taken,
+            steady,
         }
     };
 
@@ -558,8 +564,27 @@ fn since_epoch(time: std::time::SystemTime) -> Duration {
 }
 
 /// How long after a catch-up read events stamped before it are still
-/// looked for: they are already queued by then.
+/// looked for, when the stamps' clock can be set back.
 const OLDER_FOR: Duration = Duration::from_secs(1);
+
+/// Asks the device to stamp events on the monotonic clock (EVIOCSCLOCKID).
+fn monotonic_stamps(fd: std::os::fd::RawFd) -> bool {
+    const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
+    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
+    // Safe: the ioctl reads one int from the address given.
+    unsafe { libc::ioctl(fd, EVIOCSCLOCKID as _, &clock) == 0 }
+}
+
+/// Now, on the clock events are stamped with.
+fn stamp_now(steady: bool) -> Duration {
+    if !steady {
+        return since_epoch(std::time::SystemTime::now());
+    }
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // Safe: clock_gettime writes the timespec given.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
 
 /// What is held at a moment, read from the device: the buttons down, each
 /// analog trigger's position and the sticks' (-1..1), and the hats (-1, 0
@@ -571,8 +596,10 @@ pub struct Held {
     pub hats: [i32; 2],
     pub left: Option<(f32, f32)>,
     pub right: Option<(f32, f32)>,
-    /// When it was read, on the clock events are stamped with.
+    /// When it was read, on the clock events are stamped with...
     pub taken: Duration,
+    /// ...and whether that clock is one that is never set back.
+    pub steady: bool,
 }
 
 /// Passes one batch of events read together to `pad`, and returns the
@@ -589,12 +616,12 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
             Raw::Dropped => {
                 let held = now_held();
                 pad.resync(&held);
-                pad.older_than = Some((held.taken, now + OLDER_FOR));
+                pad.older_than = Some((held.taken, (!held.steady).then(|| now + OLDER_FOR)));
             }
             Raw::Report => {}
             Raw::Input(input, stamp) => {
                 if let Some((taken, until)) = pad.older_than {
-                    if stamp <= taken && now < until {
+                    if stamp <= taken && until.is_none_or(|until| now < until) {
                         continue;
                     }
                     pad.older_than = None;
@@ -745,6 +772,16 @@ mod tests {
         assert!(feed(&mut trigger, before, now, || unreachable!()).is_empty());
         let after = [at(axis(AbsoluteAxisCode::ABS_Z, -1.), 11), at(axis(AbsoluteAxisCode::ABS_Z, 1.), 12)];
         assert_eq!(feed(&mut trigger, after, now, || unreachable!()), vec![Key::Shift]);
+    }
+
+    #[test]
+    fn on_the_monotonic_clock_older_events_are_skipped_however_late_they_are_read() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), steady: true, ..Held::default() });
+        // Read two seconds later (the reader was held up): still older.
+        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 9)], now + ms(2_000), || unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 11)], now + ms(2_000), || unreachable!()), vec![Key::Press]);
     }
 
     #[test]
