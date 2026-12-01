@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use evdev::{AbsoluteAxisCode, Device, EventSummary, KeyCode};
+use evdev::{AbsoluteAxisCode, EventSummary, KeyCode, SynchronizationCode, raw_stream::RawDevice};
 use futures::channel::mpsc::UnboundedSender;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +164,9 @@ pub struct Pad {
     /// Start went down on its own: Enter when it comes back up, unless
     /// Select joins it first and makes it Select + Start.
     start_alone: bool,
+    /// The kernel lost events (SYN_DROPPED) and the next report has not come:
+    /// what arrives meanwhile is incomplete and skipped.
+    dropping: bool,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -193,8 +196,26 @@ impl Pad {
         self.right = Stick::default();
     }
 
+    /// The kernel lost events (SYN_DROPPED): what comes before the next
+    /// report is skipped, and the pad starts again from what is held now, so
+    /// nothing repeats meanwhile (a release may be among what was lost).
+    pub fn dropped(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
+        self.dropping = true;
+        self.resync(held, pulled);
+    }
+
+    /// The report (SYN_REPORT) that ends a drop: the pad catches up with what
+    /// is held then, and events count again.
+    pub fn caught_up(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
+        self.dropping = false;
+        self.resync(held, pulled);
+    }
+
     /// One event at `now`: the press it makes, if any.
     pub fn input(&mut self, input: Input, now: Instant) -> Option<Key> {
+        if self.dropping {
+            return None;
+        }
         match input {
             Input::Button(code, true) => self.button(code, now),
             Input::Button(code, false) => {
@@ -382,7 +403,7 @@ pub fn grab(open: Arc<AtomicBool>, send: UnboundedSender<Key>) {
             for (path, node) in newcomers(&mut seen, listing) {
                 // Not readable yet (just made, its permissions still being
                 // set): looked at again next time.
-                let Ok(device) = Device::open(&path) else { continue };
+                let Ok(device) = RawDevice::open(&path) else { continue };
                 seen.insert((path.clone(), node));
                 if !device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH)) {
                     continue;
@@ -427,7 +448,7 @@ fn newcomers(seen: &mut HashSet<Node>, listing: Vec<Node>) -> Vec<Node> {
     listing.into_iter().filter(|node| !seen.contains(node)).collect()
 }
 
-fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
+fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
     // The home screen holds the pads while it is in front (input.rs) and
     // lets go within a moment of the keyboard opening.
     let mut tries = 0;
@@ -453,10 +474,17 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
     let down = |code| held.as_ref().is_some_and(|keys| keys.contains(code));
     let mut pad = Pad { select: down(KeyCode::BTN_SELECT), start: down(KeyCode::BTN_START), ..Pad::default() };
     let fd = device.as_raw_fd();
-    // Not blocking: after the kernel drops events (SYN_DROPPED), evdev reads
-    // the state again, which empties the queue, then reads; that read would
-    // wait for the next press, and closing the keyboard would not be seen.
-    device.set_nonblocking(true)?;
+    // Not blocking, so a read never waits for the next press: the keyboard
+    // closing must be noticed.
+    nonblocking(fd)?;
+    // What is held now, for catching up after lost events. One that cannot
+    // be read counts as nothing held, so no repeat goes on.
+    let now_held = |device: &RawDevice| {
+        let keys = device.get_key_state().ok();
+        let axes = device.get_abs_state().ok();
+        let pulled = [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ].map(|axis| axes.as_ref().map(|state| scale(axis, state[axis.0 as usize].value)));
+        (keys, pulled)
+    };
 
     while open.load(Ordering::Relaxed) {
         // Wait up to 50 ms for input, so closing the keyboard is noticed
@@ -465,39 +493,39 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let ready = unsafe { libc::poll(&mut poll, 1, wait) };
         if ready > 0 {
-            let mut lost = false;
-            match device.fetch_events() {
-                // Ready, then nothing: evdev caught up after a drop and the
-                // queue went with its repairs (below).
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => lost = true,
+            // The raw events, in order, SYN_DROPPED included, handled as the
+            // kernel's documentation says: skip to the next SYN_REPORT, then
+            // read the state again (Pad::dropped, Pad::caught_up).
+            let events: Vec<_> = match device.fetch_events() {
+                Ok(events) => events.collect(),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
                 Err(error) => return Err(error),
-                Ok(events) => {
-                    for event in events {
-                        let input = match event.destructure() {
-                            EventSummary::Key(_, code, 1) => Input::Button(code, true),
-                            EventSummary::Key(_, code, 0) => Input::Button(code, false),
-                            EventSummary::AbsoluteAxis(_, hat @ (AbsoluteAxisCode::ABS_HAT0X | AbsoluteAxisCode::ABS_HAT0Y), value) => {
-                                Input::Hat(hat, value)
-                            }
-                            EventSummary::AbsoluteAxis(_, axis, value) => Input::Axis(axis, scale(axis, value)),
-                            _ => continue,
-                        };
-                        if let Some(key) = pad.input(input, Instant::now())
-                            && send.unbounded_send(key).is_err()
-                        {
-                            return Ok(());
-                        }
+            };
+            for event in events {
+                let input = match event.destructure() {
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
+                        let (keys, pulled) = now_held(&device);
+                        pad.dropped(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
+                        continue;
                     }
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) if pad.dropping => {
+                        let (keys, pulled) = now_held(&device);
+                        pad.caught_up(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
+                        continue;
+                    }
+                    EventSummary::Key(_, code, 1) => Input::Button(code, true),
+                    EventSummary::Key(_, code, 0) => Input::Button(code, false),
+                    EventSummary::AbsoluteAxis(_, hat @ (AbsoluteAxisCode::ABS_HAT0X | AbsoluteAxisCode::ABS_HAT0Y), value) => {
+                        Input::Hat(hat, value)
+                    }
+                    EventSummary::AbsoluteAxis(_, axis, value) => Input::Axis(axis, scale(axis, value)),
+                    _ => continue,
+                };
+                if let Some(key) = pad.input(input, Instant::now())
+                    && send.unbounded_send(key).is_err()
+                {
+                    return Ok(());
                 }
-            }
-            // Start again from what is held now.
-            // (If what is held cannot be read, nothing is: no repeat goes on.)
-            if lost {
-                let keys = device.get_key_state().ok();
-                let axes = device.get_abs_state().ok();
-                let pulled = [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ]
-                    .map(|axis| axes.as_ref().map(|state| scale(axis, state[axis.0 as usize].value)));
-                pad.resync(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
             }
         }
         for key in pad.tick(Instant::now()) {
@@ -507,6 +535,16 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         }
     }
     device.ungrab()
+}
+
+/// Sets O_NONBLOCK on `fd`.
+fn nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    // Safe: fcntl on a descriptor this thread owns, flags only.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -572,6 +610,27 @@ mod tests {
         }
         // Releases press nothing (but Start's, which is its Enter).
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_SOUTH, false), now), None);
+    }
+
+    #[test]
+    fn lost_events_are_skipped_to_the_next_report_and_the_pad_catches_up() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        press(&mut pad, KeyCode::BTN_START, now);
+        press(&mut pad, KeyCode::BTN_TL, now);
+        // Events lost; nothing is held any more. Repeats stop at once, even
+        // if nothing else arrives for a while.
+        pad.dropped(|_| false, [None, None]);
+        assert!(pad.tick(now + ms(5_000)).is_empty() && pad.wait(now).is_none());
+        // What comes before the next report is incomplete: skipped, the
+        // Start release included (no Enter from a Start that was half lost).
+        assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), None);
+        assert_eq!(press(&mut pad, KeyCode::BTN_SOUTH, now), None);
+        pad.caught_up(|_| false, [None, None]);
+        // Then presses count again.
+        assert_eq!(press(&mut pad, KeyCode::BTN_SOUTH, now), Some(Key::Press));
+        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
+        assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), Some(Key::Enter));
     }
 
     #[test]
