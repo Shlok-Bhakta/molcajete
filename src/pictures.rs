@@ -6,7 +6,9 @@
 //! a night of the idle screen turning to other shows' pictures) grew the
 //! home screen by hundreds of megabytes. This cache keeps the pictures shown
 //! most recently and lets go of the rest once they pass a budget; a picture
-//! needed again is read from disk again.
+//! needed again is read from disk again. While the window has been out of
+//! sight for a while, only the pictures its last frame drew are kept
+//! (`keep_only_last_frame`), so coming back shows the same screen at once.
 
 use std::{
     collections::HashMap,
