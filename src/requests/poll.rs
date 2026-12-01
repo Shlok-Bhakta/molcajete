@@ -183,3 +183,60 @@ pub(super) fn check(service: Service, server: &servers::Server) -> Result<String
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server on a port of its own that answers one request with `status`
+    /// and `body`; its address.
+    fn answering(status: u16, body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    fn sabnzbd_at(url: String) -> Result<serde_json::Value, String> {
+        sabnzbd(&servers::Server { url, key: KEY.into() }, "queue")
+    }
+
+    #[test]
+    fn sabnzbd_says_what_went_wrong_in_its_own_words_never_with_the_key() {
+        // SABnzbd takes its key in the address, and its errors (and a
+        // failed request's) can quote the address: every message is fixed.
+        let cases = [
+            (answering(200, r#"{"queue": {"slots": []}}"#), Ok(())),
+            (answering(200, r#"{"error": "API Key Incorrect"}"#), Err("The API key was not accepted".to_string())),
+            (
+                answering(200, r#"{"error": "Not available for 0123456789abcdef0123456789abcdef"}"#),
+                Err("SABnzbd answered with an error".to_string()),
+            ),
+            (answering(401, "{}"), Err("The API key was not accepted".to_string())),
+            (answering(500, "{}"), Err("The server answered 500".to_string())),
+        ];
+        for (url, want) in cases {
+            let got = sabnzbd_at(url).map(|_| ());
+            assert_eq!(got, want);
+            if let Err(error) = got {
+                assert!(!error.contains(KEY), "{error}");
+            }
+        }
+        // Nothing listening: the address alone, never the key.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let error = sabnzbd_at(url.clone()).unwrap_err();
+        assert_eq!(error, format!("Could not reach {url}"));
+        assert!(!error.contains(KEY));
+    }
+}
