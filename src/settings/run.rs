@@ -33,6 +33,21 @@ pub fn change(program: &str, args: &[&str], input: Option<&str>) -> Result<Strin
     output(program, args, input, None)
 }
 
+/// A change that is given up on, and stopped, after `limit`: the error then
+/// is `did_not_answer(program)`.
+pub fn change_within(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+    if dry() {
+        eprintln!("molcajete: settings would run: {program} {}", shown(args));
+        return Ok(String::new());
+    }
+    output(program, args, None, Some(limit))
+}
+
+/// What a command given up on after its time limit says.
+pub fn did_not_answer(program: &str) -> String {
+    format!("{program} did not answer")
+}
+
 /// Runs a change and returns everything it printed, whether or not it says
 /// it worked: bluetoothctl prints its errors on standard output and its exit
 /// code does not always tell (it exits 0 when its timeout runs out). A test
@@ -107,7 +122,7 @@ fn output(program: &str, args: &[&str], input: Option<&str>, limit: Option<Durat
                 None => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{program} did not answer"));
+                    return Err(did_not_answer(program));
                 }
             }
         }

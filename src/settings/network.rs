@@ -9,7 +9,7 @@
 //! could read it: a new network's profile is made first with no password,
 //! then brought up with the password handed over on standard input.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use super::run;
 
@@ -328,10 +328,21 @@ pub fn set_wifi(on: bool) -> Result<String, String> {
     run::change("nmcli", &["radio", "wifi", if on { "on" } else { "off" }], None)
 }
 
+/// How long a Wi-Fi scan may take before it is given up on. One takes a
+/// few seconds; an nmcli that never answers would leave "Looking…" for ever.
+const RESCAN_TIME: Duration = Duration::from_secs(15);
+
 pub fn rescan() -> Result<String, String> {
-    // Refused when a scan has just run; that is fine, the list is fresh.
-    let _ = run::change("nmcli", &["dev", "wifi", "rescan"], None);
-    Ok(String::new())
+    rescan_result(run::change_within("nmcli", &["dev", "wifi", "rescan"], RESCAN_TIME))
+}
+
+/// What a scan's answer means: only one given up on is an error. Refused
+/// when a scan has just run is fine; the list is fresh.
+fn rescan_result(answer: Result<String, String>) -> Result<String, String> {
+    match answer {
+        Err(error) if error == run::did_not_answer("nmcli") => Err("The Wi-Fi did not finish looking".into()),
+        _ => Ok(String::new()),
+    }
 }
 
 /// Brings a saved profile up.
@@ -440,6 +451,15 @@ pub fn join_error(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_that_never_finishes_says_so() {
+        let given_up = Err(run::did_not_answer("nmcli"));
+        assert_eq!(rescan_result(given_up), Err("The Wi-Fi did not finish looking".into()));
+        // Refused because one just ran: the list is fresh, nothing to say.
+        assert_eq!(rescan_result(Err("Error: Scanning not allowed immediately following previous scan.".into())), Ok(String::new()));
+        assert_eq!(rescan_result(Ok(String::new())), Ok(String::new()));
+    }
 
     const WIFI_LIST: &str = " :Verizon_7PD7ZT:59:WPA2\n\
 *:Tomato:50:WPA2\n\
