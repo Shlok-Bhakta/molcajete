@@ -320,15 +320,24 @@ nix develop
 cargo run -- --windowed
 ```
 
+`nix develop` brings the Rust toolchain and everything it builds against.
+Without Nix, cargo also needs pkg-config, cmake, perl, protobuf and libclang
+(for bindgen), with the development files of alsa-lib, fontconfig, freetype,
+libxkbcommon, OpenSSL, udev, Wayland and zlib; running it needs a Vulkan
+loader (`flake.nix` lists them). `cargo test` and clippy need the same, but
+no display.
+
 A test copy started with `MOLCAJETE_NO_CONTROLLERS=1` leaves the real
 controllers alone and plays real videos; `MOLCAJETE_PREVIEW_PAD` (see the
 browser, below) then drives it, also while mpv is in front.
 
 Two scripts test without the TV, in a hidden Wayland session:
-`scripts/headless-shot.sh` takes a screenshot after some key presses, and
+`scripts/headless-shot.sh` takes a screenshot after some key presses (of
+`target/debug/molcajete`, as `cargo build` leaves it), and
 `scripts/soak.sh [cycles]` browses, opens details pages, quick settings and
 searches over and over, printing the memory, threads and open files after
-each round (a dry run: nothing plays, no watch history changes). It fails if
+each round (a dry run: nothing plays, no watch history changes). It measures
+a release build, so `cargo build --release` first. It fails if
 threads or open files keep growing. `nix develop` brings grim, wtype and
 wlr-randr for them; labwc comes from the system, since packaging it would
 pull a desktop's worth into the shell.
