@@ -27,6 +27,16 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
             });
         }
+        // For tests: the tile with this title shown as opening, as if just
+        // started, without starting anything (so no A on an app tile). Only
+        // in a test copy.
+        if let Ok(title) = std::env::var("MOLCAJETE_PREVIEW_OPENING")
+            && crate::dry_launch()
+            && let Some(item) = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.title == title)
+            && let Some(find) = item.window.clone()
+        {
+            self.opening.push((find, item.command.clone(), Instant::now()));
+        }
         // For tests: a phone casting this query (dial.rs), as the home
         // screen starts. A test copy only says what it would open.
         if let Ok(query) = std::env::var("MOLCAJETE_PREVIEW_CAST") {

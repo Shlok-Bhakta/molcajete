@@ -191,6 +191,16 @@ impl Home {
     }
 }
 
+/// The title of the app still opening (started a moment ago, its window not
+/// up yet) that was started last, from the shelves' `items`.
+pub(super) fn opening_title<'a>(
+    opening: &[(windows::Match, String, Instant)],
+    mut items: impl Iterator<Item = &'a Item>,
+) -> Option<String> {
+    let (find, command, _) = opening.iter().filter(|(_, _, at)| at.elapsed() < OPENING_WAIT).max_by_key(|(_, _, at)| *at)?;
+    items.find(|item| item.window.as_ref() == Some(find) && item.command == *command).map(|item| item.title.clone())
+}
+
 /// Starts an app or game from its shell command, for as long as it likes. A
 /// test copy only says what it would start. (Windows are acted on through
 /// `windows`, not from here.)
@@ -205,5 +215,35 @@ pub(super) fn launch(command: &str) {
             });
         }
         Err(error) => eprintln!("molcajete: could not start `{command}`: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(title: &str, command: &str, app_id: &str) -> Item {
+        Item { title: title.into(), command: command.into(), window: Some(windows::Match::app(app_id)), ..library::search_tile("x") }
+    }
+
+    #[test]
+    fn the_app_on_its_way_is_named() {
+        let items = [app("YouTube", "exec yt", "molcajete-youtube"), app("Browser", "exec browser", "browser"), app("Steam", "steam", "steamwebhelper")];
+        let now = Instant::now();
+        let opening = |list: &[(&str, &str, Duration)]| -> Vec<(windows::Match, String, Instant)> {
+            list.iter().map(|(app_id, command, ago)| (windows::Match::app(app_id), command.to_string(), now - *ago)).collect()
+        };
+        assert_eq!(opening_title(&[], items.iter()), None);
+        let one = opening(&[("molcajete-youtube", "exec yt", Duration::from_secs(1))]);
+        assert_eq!(opening_title(&one, items.iter()).as_deref(), Some("YouTube"));
+        // The one started last, of two.
+        let two = opening(&[("browser", "exec browser", Duration::from_secs(1)), ("steamwebhelper", "steam", Duration::from_secs(3))]);
+        assert_eq!(opening_title(&two, items.iter()).as_deref(), Some("Browser"));
+        // Given up on by now: nothing on its way.
+        let old = opening(&[("molcajete-youtube", "exec yt", OPENING_WAIT + Duration::from_secs(1))]);
+        assert_eq!(opening_title(&old, items.iter()), None);
+        // A cast's YouTube (another command) is not the tile's.
+        let cast = opening(&[("molcajete-youtube", "exec yt 'https://www.youtube.com/tv?v=x'", Duration::from_secs(1))]);
+        assert_eq!(opening_title(&cast, items.iter()), None);
     }
 }
