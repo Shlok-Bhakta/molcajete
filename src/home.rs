@@ -640,7 +640,15 @@ impl Home {
             self.sleep_after_stop = None;
             self.suspend();
         }
-        self.sleep.woke(Instant::now(), sleep::since_boot());
+        // Waking the machine is someone at the TV: the screen comes back
+        // from dim (idle.rs), and what was said as it went to sleep ("Going
+        // to sleep") is not said again. `Instant` stopped while it slept,
+        // so both would have carried on where they were.
+        if self.sleep.woke(Instant::now(), sleep::since_boot()) {
+            self.last_input = Instant::now();
+            self.notice = None;
+            cx.notify();
+        }
         // Set before logind said this machine may not sleep: at its end it
         // would only stop the video. It is called off as soon as that is known.
         let refused = self.sleep_answer.load(Ordering::Relaxed) == quick::SLEEP_OFF;

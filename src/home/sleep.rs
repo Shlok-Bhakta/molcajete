@@ -95,15 +95,19 @@ impl SleepTimer {
     /// sleep included (`since_boot`). `Instant` stops while the machine
     /// sleeps, so after "Sleep now" or the Power page put it to sleep, the
     /// time the timer had left would carry on after waking and send it
-    /// back to sleep later. A machine that slept has its timer off.
-    pub fn woke(&mut self, now: Instant, since_boot: Duration) {
-        if let Some((then, boot_then)) = self.looked.replace((now, since_boot))
-            && since_boot.saturating_sub(boot_then) > now.saturating_duration_since(then) + SLEPT
-        {
+    /// back to sleep later. A machine that slept has its timer off. True
+    /// when it slept since the last look, timer or not.
+    pub fn woke(&mut self, now: Instant, since_boot: Duration) -> bool {
+        let slept = self
+            .looked
+            .replace((now, since_boot))
+            .is_some_and(|(then, boot_then)| since_boot.saturating_sub(boot_then) > now.saturating_duration_since(then) + SLEPT);
+        if slept {
             self.ends = None;
             self.warned = false;
             self.warned_at = None;
         }
+        slept
     }
 
     /// Called a few times a second.
@@ -238,14 +242,14 @@ mod tests {
         let boot = secs(1000);
         let mut timer = SleepTimer::default();
         timer.choose(4, start); // an hour
-        timer.woke(start, boot);
+        assert!(!timer.woke(start, boot));
         // Half a second later on both clocks: still on.
-        timer.woke(start + Duration::from_millis(500), boot + Duration::from_millis(500));
+        assert!(!timer.woke(start + Duration::from_millis(500), boot + Duration::from_millis(500)));
         assert_eq!(timer.left(start + secs(1)), Some(secs(3599)));
         // Ten minutes in, Sleep now: the machine sleeps the night. The
         // clock that counts sleep moved on eight hours more.
         let woke = start + secs(600);
-        timer.woke(woke, boot + secs(600 + 8 * 3600));
+        assert!(timer.woke(woke, boot + secs(600 + 8 * 3600)));
         assert_eq!(timer.left(woke), None);
         assert_eq!(timer.tick(woke + secs(3000)), Step::Nothing);
         assert_eq!(timer.choice(), 0);
@@ -260,6 +264,21 @@ mod tests {
         timer.woke(start + secs(600), boot + secs(600 + 8 * 3600));
         assert_eq!(timer.left(start + secs(600)), Some(secs(900)));
         assert!(since_boot() > Duration::ZERO);
+    }
+
+    #[test]
+    fn a_sleep_is_seen_with_no_timer_too() {
+        // The home screen counts waking as someone being there (home.rs).
+        let start = Instant::now();
+        let boot = secs(1000);
+        let mut timer = SleepTimer::default();
+        assert!(!timer.woke(start, boot), "nothing to compare with yet");
+        assert!(!timer.woke(start + secs(1), boot + secs(1)));
+        // A slow tick (a busy second or two) is not a sleep.
+        assert!(!timer.woke(start + secs(4), boot + secs(4) + SLEPT));
+        assert!(timer.woke(start + secs(5), boot + secs(4 * 3600)));
+        // Once, not on every look after.
+        assert!(!timer.woke(start + secs(6), boot + secs(4 * 3600 + 1)));
     }
 
     #[test]
