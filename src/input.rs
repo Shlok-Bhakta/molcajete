@@ -140,8 +140,7 @@ impl Ev {
 /// plays real videos (`MOLCAJETE_NO_CONTROLLERS` without the dry switch)
 /// can have one too: presses reach it while mpv is in front.
 fn preview_pad() -> Option<std::sync::mpsc::Receiver<Ev>> {
-    let test_copy = crate::dry_launch() || std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some();
-    let path = std::env::var_os("MOLCAJETE_PREVIEW_PAD").filter(|_| test_copy)?;
+    let path = std::env::var_os("MOLCAJETE_PREVIEW_PAD").filter(|_| crate::test_copy())?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("preview pad".into())

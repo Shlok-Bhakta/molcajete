@@ -51,6 +51,15 @@ pub fn dry_launch() -> bool {
     *DRY.get_or_init(|| std::env::var_os("MOLCAJETE_DRY_LAUNCH").is_some_and(|value| !value.is_empty() && value != "0"))
 }
 
+/// A copy run for tests or screenshots: dry (`dry_launch`), or one that
+/// plays real videos but leaves the controllers alone
+/// (`MOLCAJETE_NO_CONTROLLERS`). The TV's copy is neither, so the
+/// `MOLCAJETE_PREVIEW_*` switches, which all ask for this, can never act
+/// there whatever is in its environment.
+pub fn test_copy() -> bool {
+    dry_launch() || std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some()
+}
+
 fn main() {
     // The packaging points LD_LIBRARY_PATH at the libraries this app opens at
     // run time (Vulkan, Wayland). The loader has already read it by now, so

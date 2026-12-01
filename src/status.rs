@@ -168,7 +168,7 @@ fn supplies() -> Vec<Supply> {
 /// "Name:percent" pairs split by commas; a `+` after the percent means
 /// charging ("Xbox Wireless Controller:12,DualSense:80+").
 fn preview_pads() -> Option<Vec<PadBattery>> {
-    let text = std::env::var("MOLCAJETE_PREVIEW_PADS").ok()?;
+    let text = std::env::var("MOLCAJETE_PREVIEW_PADS").ok().filter(|_| crate::test_copy())?;
     Some(
         text.split(',')
             .filter_map(|pair| {

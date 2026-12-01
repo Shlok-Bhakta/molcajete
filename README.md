@@ -333,13 +333,47 @@ threads or open files keep growing. `nix develop` brings grim, wtype and
 wlr-randr for them; labwc comes from the system, since packaging it would
 pull a desktop's worth into the shell.
 
-Some switches exist only for tests and screenshots, alongside the ones each
-section mentions: `MOLCAJETE_PREVIEW_PLAYER` shows the video controls over a
-made-up episode with no mpv (`opening`, `next`, `tracks` or `starting` picks
-the scene), `MOLCAJETE_PREVIEW_KEYBOARD=1` opens the on-screen keyboard at
-start and `MOLCAJETE_PREVIEW_KEYS=right,down,press` presses its keys (in a
-test copy), `MOLCAJETE_PREVIEW_CAST=<query>` acts as a phone casting it, and
-`MOLCAJETE_MEDIA_SERVERS=<file>` gives the Requests page another servers file.
+### Environment switches
+
+Every `MOLCAJETE_*` variable, in one place. The `PREVIEW_` ones only act in
+a test copy (dry, or with `NO_CONTROLLERS`), and those marked *dry* only in
+a dry one, so none of them can act on the TV's own copy.
+
+| Variable | What it does |
+|---|---|
+| **Set by the TV's session** | |
+| `VERSION` | The commit this copy was built from (console-app), for Settings > About and updates |
+| `DEBUG` | Logs every controller move and pointer event (console-app sets it while a version is new) |
+| **Configuration** | |
+| `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
+| `JELLYSEERR_URL`, `_KEY` (and `SONARR`, `RADARR`, `SABNZBD`) | Media servers for the Requests page, when none are typed in |
+| `MEDIA_SERVERS` | Another servers file for the Requests page |
+| `TMDB_IMAGES` | A stand-in for TMDB's poster server |
+| `STEAM_ROOT` | Another Steam folder (a made-up one, for tests) |
+| `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a test copy runs it only with one); another name |
+| **Tests and measuring** | |
+| `DRY_LAUNCH` | A test copy: starts no apps or videos, changes no settings, only says what it would do |
+| `NO_CONTROLLERS` | Leaves the real controllers alone (and plays real videos when not dry) |
+| `MUTE` | No interface sounds |
+| `IDLE_FAST` | `1`: the idle pan after 10 s, dimming after 20 |
+| `TIMING` | `1`: how long start-up, requests and pages take; `frames`: every frame too |
+| `SOUND_OUT` | In `cargo test` only: a folder the sound test also writes every interface sound to, as WAV files |
+| `TEST_HEALTH` | Lets a dry copy set aside its cache after a crash (ARCHITECTURE's Starting up) |
+| `PIPE_TEST` | In `cargo test` only, internal: the DevTools pipe test runs itself again alone with it |
+| **Screenshots and tests** (`PREVIEW_`) | |
+| `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
+| `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
+| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `sleepnow` |
+| `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `network:password` |
+| `PREVIEW_REQUESTS` | The Requests page at a tab: `downloads`, `search:fog` |
+| `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |
+| `PREVIEW_PLAYER` | The video controls over a made-up episode, no mpv: `opening`, `next`, `tracks`, `starting` |
+| `PREVIEW_KEYBOARD` | The on-screen keyboard open at start |
+| `PREVIEW_KEYS` | *dry*: presses for that keyboard: `right,down,press` |
+| `PREVIEW_OPENING` | *dry*: the tile with this title shown as opening, nothing started |
+| `PREVIEW_CAST` | *dry*: a phone casting this query |
+| `PREVIEW_SLEEP` | *dry*: the sleep timer running with this many seconds left |
+| `PREVIEW_PANIC` | *dry*: a crash this many seconds in, `0` at once |
 
 | Input | Action |
 |---|---|

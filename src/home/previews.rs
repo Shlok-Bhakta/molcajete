@@ -1,10 +1,16 @@
 //! For screenshots and tests: `MOLCAJETE_PREVIEW_*` open a page, a panel or
-//! the keyboard as the home screen starts.
+//! the keyboard as the home screen starts. Only in a test copy
+//! (`crate::test_copy`); those that act (a cast, a sleep timer, presses, a
+//! crash) only in a dry one. README's Environment switches lists them all.
 
 use super::*;
 
 impl Home {
     pub(super) fn open_previews(&mut self, cx: &mut Context<Self>) {
+        // Never on the TV, whatever its environment holds.
+        if !crate::test_copy() {
+            return;
+        }
         // For screenshots: the quick settings panel open at a row ("sleep").
         if let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_QUICK") {
             let handle = cx.entity().downgrade();
@@ -53,8 +59,11 @@ impl Home {
             .detach();
         }
         // For tests: a phone casting this query (dial.rs), as the home
-        // screen starts. A test copy only says what it would open.
-        if let Ok(query) = std::env::var("MOLCAJETE_PREVIEW_CAST") {
+        // screen starts. Only in a dry copy, which only says what it would
+        // open.
+        if let Ok(query) = std::env::var("MOLCAJETE_PREVIEW_CAST")
+            && crate::dry_launch()
+        {
             let _ = self.events.unbounded_send(Event::Cast(crate::dial::Cast::Launch(query)));
         }
         // For screenshots: the player's controls over a made-up episode, with
