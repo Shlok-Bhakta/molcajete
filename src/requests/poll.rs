@@ -183,3 +183,71 @@ pub(super) fn check(service: Service, server: &servers::Server) -> Result<String
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server on a port of its own that answers one request with `status`
+    /// and `body` (or, with none, hangs up without answering); its address.
+    /// It waits at most a few seconds for the request, then goes.
+    fn answering(answer: Option<(u16, &'static str)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            if let Some((status, body)) = answer {
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    fn sabnzbd_at(url: String) -> Result<serde_json::Value, String> {
+        sabnzbd(&servers::Server { url, key: KEY.into() }, "queue")
+    }
+
+    #[test]
+    fn sabnzbd_says_what_went_wrong_in_its_own_words_never_with_the_key() {
+        // SABnzbd takes its key in the address, and its errors (and a
+        // failed request's) can quote the address: every message is fixed.
+        let cases = [
+            (answering(Some((200, r#"{"queue": {"slots": []}}"#))), Ok(())),
+            (answering(Some((200, r#"{"error": "API Key Incorrect"}"#))), Err("The API key was not accepted".to_string())),
+            (
+                answering(Some((200, r#"{"error": "Not available for 0123456789abcdef0123456789abcdef"}"#))),
+                Err("SABnzbd answered with an error".to_string()),
+            ),
+            (answering(Some((401, "{}"))), Err("The API key was not accepted".to_string())),
+            (answering(Some((500, "{}"))), Err("The server answered 500".to_string())),
+        ];
+        for (url, want) in cases {
+            let got = sabnzbd_at(url).map(|_| ());
+            assert_eq!(got, want);
+            if let Err(error) = got {
+                assert!(!error.contains(KEY), "{error}");
+            }
+        }
+        // No answer at all (a server that hangs up): the address alone,
+        // never the key.
+        let url = answering(None);
+        let error = sabnzbd_at(url.clone()).unwrap_err();
+        assert_eq!(error, format!("Could not reach {url}"));
+        assert!(!error.contains(KEY));
+    }
+}
