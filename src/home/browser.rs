@@ -63,7 +63,7 @@ impl Home {
             crate::dial::Cast::Stop => None,
         };
         // Waits for YouTube's window: until it shows, an end is a failure.
-        let number = self.cast_watch.start(command.is_some(), self.screen.youtube_open());
+        let number = self.cast_watch.start(command.is_some());
         if command.is_some() {
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
             // Coming home a moment ago must not pull the home screen back
@@ -91,10 +91,11 @@ impl Home {
                 let Some((number, command)) = cast else { return };
                 match std::process::Command::new("sh").arg("-c").arg(&command).spawn() {
                     Ok(mut child) => {
-                        let events = events.clone();
+                        let (events, started) = (events.clone(), std::time::Instant::now());
                         std::thread::spawn(move || {
                             let code = child.wait().ok().and_then(|status| status.code());
-                            let _ = events.unbounded_send(Event::CastEnded(number, super::cast_watch::Ended::Exit(code)));
+                            let ended = super::cast_watch::Ended::Exit(started.elapsed(), code);
+                            let _ = events.unbounded_send(Event::CastEnded(number, ended));
                         });
                     }
                     Err(error) => {

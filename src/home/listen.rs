@@ -27,7 +27,6 @@ impl Home {
         }
         self.settle_opening();
         crate::dial::RUNNING.store(self.screen.youtube_open(), Ordering::Relaxed);
-        self.cast_watch.screen(self.screen.youtube_open());
         let player_in_front = self.screen.player_in_front();
         // Only a change in what the watcher sees moves the
         // controls: mpv's first report may already have put
@@ -142,9 +141,6 @@ impl Home {
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
-        if let Some(why) = self.cast_watch.did_not_start(Instant::now()) {
-            self.notify("YouTube did not start", why, RED);
-        }
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is
