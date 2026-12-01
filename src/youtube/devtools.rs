@@ -162,22 +162,28 @@ pub fn run(mut chrome: Command, url: &str) -> io::Result<ExitStatus> {
     drop((fd3, fd4));
     let mut child = child?;
 
-    let mut driver = Driver::new(url);
-    let mut to = File::from(we_write);
-    let mut from = BufReader::new(File::from(we_read));
+    converse(&mut Driver::new(url), BufReader::new(File::from(we_read)), File::from(we_write));
+    child.wait()
+}
+
+/// The most one message from Chrome may take. Its messages here are a few
+/// kilobytes; a longer one is skipped to its end rather than kept growing.
+const MAX_MESSAGE: usize = 16 << 20;
+
+/// Talks to Chrome: the first command, then an answer to each message read
+/// from `from`, until Chrome closes its end, which it does as it exits.
+/// Events keep coming for as long as the page is followed, so they are read
+/// (and mostly dropped) all along, never left to fill the pipe. Nothing
+/// Chrome sends can stop the reading early: garbage is skipped, and once the
+/// pipe to Chrome breaks it is only read.
+fn converse(driver: &mut Driver, mut from: impl BufRead, mut to: impl Write) {
     let mut writable = send(&mut to, driver.start());
     let mut message = Vec::new();
-    // Read until Chrome closes its end, which it does as it exits. Events
-    // keep coming for as long as the page is followed, so they are read
-    // (and mostly dropped) all along, never left to fill the pipe.
     loop {
-        message.clear();
-        match from.read_until(0, &mut message) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if message.last() == Some(&0) {
-            message.pop();
+        match read_message(&mut from, &mut message) {
+            Read::End => break,
+            Read::TooLong => continue,
+            Read::Message => {}
         }
         let Ok(message) = serde_json::from_slice::<Value>(&message) else {
             continue;
@@ -187,12 +193,58 @@ pub fn run(mut chrome: Command, url: &str) -> io::Result<ExitStatus> {
             writable = send(&mut to, answer);
         }
     }
-    drop(to);
-    child.wait()
+}
+
+/// What one read of a message found.
+#[derive(Debug, PartialEq)]
+enum Read {
+    /// A message, in `message`: up to a NUL, or what was left at the end.
+    Message,
+    /// One over `MAX_MESSAGE`, skipped to its NUL.
+    TooLong,
+    /// Chrome closed the pipe (or it failed).
+    End,
+}
+
+/// Reads the next NUL-ended message into `message`.
+fn read_message(from: &mut impl BufRead, message: &mut Vec<u8>) -> Read {
+    message.clear();
+    let mut too_long = false;
+    loop {
+        let available = match from.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Read::End,
+        };
+        if available.is_empty() {
+            return match (too_long, message.is_empty()) {
+                (true, _) => Read::TooLong,
+                (false, true) => Read::End,
+                // The last message, cut short of its NUL.
+                (false, false) => Read::Message,
+            };
+        }
+        let (taken, ended) = match available.iter().position(|byte| *byte == 0) {
+            Some(nul) => (nul, true),
+            None => (available.len(), false),
+        };
+        if !too_long {
+            message.extend_from_slice(&available[..taken]);
+            if message.len() > MAX_MESSAGE {
+                too_long = true;
+                message.clear();
+                message.shrink_to_fit();
+            }
+        }
+        from.consume(taken + usize::from(ended));
+        if ended {
+            return if too_long { Read::TooLong } else { Read::Message };
+        }
+    }
 }
 
 /// Writes `messages`; false once the pipe is broken.
-fn send(to: &mut File, messages: Vec<Value>) -> bool {
+fn send(to: &mut impl Write, messages: Vec<Value>) -> bool {
     for message in messages {
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
@@ -343,5 +395,98 @@ mod tests {
         );
         let status = run(chrome, "https://www.youtube.com/tv").unwrap();
         assert_eq!(status.code(), Some(0));
+    }
+
+    /// What `converse` sent Chrome while reading `stream`, by method.
+    fn conversed(stream: &[u8]) -> Vec<String> {
+        let mut sent = Vec::new();
+        converse(&mut Driver::new("https://www.youtube.com/tv"), std::io::Cursor::new(stream), &mut sent);
+        sent.split(|byte| *byte == 0)
+            .filter(|message| !message.is_empty())
+            .map(|message| serde_json::from_slice::<Value>(message).unwrap()["method"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn nul_joined(messages: &[Value]) -> Vec<u8> {
+        messages.iter().flat_map(|message| message.to_string().into_bytes().into_iter().chain([0])).collect()
+    }
+
+    #[test]
+    fn garbage_from_chrome_is_skipped_and_the_reading_goes_on() {
+        let mut stream = b"\0\0{not json\0\xff\xfe\0[1,2\0".to_vec();
+        // A reply nobody asked for, ids of the wrong kind, an event with no
+        // method and one with no session.
+        stream.extend(nul_joined(&[
+            json!({ "id": 999, "result": {} }),
+            json!({ "id": -1, "result": {} }),
+            json!({ "id": "1", "result": {} }),
+            json!({ "params": {} }),
+            json!({ "method": "Target.attachedToTarget", "params": {} }),
+            attached("A", "page", true),
+        ]));
+        // The last message, cut off before its NUL.
+        stream.extend_from_slice(br#"{"method":"Page.loadEventFired","sessionId":"A""#);
+        assert_eq!(
+            conversed(&stream),
+            ["Target.setAutoAttach", "Page.enable", "Page.addScriptToEvaluateOnNewDocument"],
+            "the first command, then the page attached once garbage was passed"
+        );
+    }
+
+    #[test]
+    fn a_huge_message_is_skipped_without_being_kept() {
+        let mut stream = vec![b'a'; MAX_MESSAGE + 1_000_000];
+        stream.push(0);
+        stream.extend(nul_joined(&[attached("A", "page", true)]));
+        let mut from = std::io::Cursor::new(&stream);
+        let mut message = Vec::new();
+        assert_eq!(read_message(&mut from, &mut message), Read::TooLong);
+        assert!(message.capacity() < MAX_MESSAGE, "not kept: {}", message.capacity());
+        assert_eq!(read_message(&mut from, &mut message), Read::Message);
+        assert_eq!(read_message(&mut from, &mut message), Read::End);
+        assert_eq!(conversed(&stream).len(), 3, "and the next message is answered");
+        // Huge and never ended: the reading still finishes.
+        assert_eq!(conversed(&vec![b'{'; MAX_MESSAGE * 2]), ["Target.setAutoAttach"]);
+    }
+
+    #[test]
+    fn a_broken_pipe_to_chrome_leaves_it_read_to_the_end() {
+        struct Broken(usize);
+        impl Write for Broken {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 > 1 { Err(io::ErrorKind::BrokenPipe.into()) } else { Ok(bytes.len()) }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let stream = nul_joined(&[attached("A", "page", true), attached("B", "page", true), navigated("A", "https://www.youtube.com/tv")]);
+        let mut from = std::io::Cursor::new(&stream);
+        converse(&mut Driver::new("https://www.youtube.com/tv"), &mut from, Broken(0));
+        assert_eq!(from.position() as usize, stream.len(), "everything read");
+    }
+
+    #[test]
+    fn no_message_from_chrome_makes_the_driver_panic() {
+        let conversation = json!([
+            { "id": 1, "result": {} },
+            attached("A", "page", true),
+            { "id": 2, "result": {}, "sessionId": "A" },
+            { "id": 3, "result": { "identifier": "1" }, "sessionId": "A" },
+            navigated("A", "https://www.youtube.com/tv"),
+            { "method": "Page.loadEventFired", "sessionId": "A", "params": { "timestamp": 1.5 } },
+            { "id": 5, "error": { "code": -32000, "message": "refused" } },
+        ]);
+        for value in crate::fuzz::values(&conversation) {
+            let mut driver = Driver::new("https://www.youtube.com/tv");
+            driver.start();
+            for message in value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]) {
+                driver.on_message(&message);
+            }
+        }
+        for text in crate::fuzz::texts(&String::from_utf8_lossy(&nul_joined(conversation.as_array().unwrap()))) {
+            conversed(text.as_bytes());
+        }
     }
 }
