@@ -4,7 +4,7 @@
 //! and games' pictures now and then, with long crossfades. Any input puts
 //! everything back at once.
 //!
-//! `MOLCAJETE_IDLE_FAST=1` shortens the waits (pan after 10 s, dim after
+//! `MOLCAJETE_IDLE_FAST=1` (in a test copy) shortens the waits (pan after 10 s, dim after
 //! 20 s, a new picture every 12 s) for trying it out and for screenshots.
 
 use std::{
@@ -33,7 +33,7 @@ pub(super) struct Waits {
 pub(super) fn waits() -> &'static Waits {
     static WAITS: OnceLock<Waits> = OnceLock::new();
     WAITS.get_or_init(|| {
-        if std::env::var_os("MOLCAJETE_IDLE_FAST").is_some_and(|value| value == "1") {
+        if crate::test_copy() && std::env::var_os("MOLCAJETE_IDLE_FAST").is_some_and(|value| value == "1") {
             Waits { pan: Duration::from_secs(10), dim: Duration::from_secs(20), turn: Duration::from_secs(12) }
         } else {
             Waits { pan: Duration::from_secs(120), dim: Duration::from_secs(300), turn: Duration::from_secs(90) }

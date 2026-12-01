@@ -346,16 +346,16 @@ a dry one, so none of them can act on the TV's own copy.
 | `DEBUG` | Logs every controller move and pointer event (console-app sets it while a version is new) |
 | **Configuration** | |
 | `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
-| `JELLYSEERR_URL`, `_KEY` (and `SONARR`, `RADARR`, `SABNZBD`) | Media servers for the Requests page, when none are typed in |
+| `JELLYSEERR_URL`, `JELLYSEERR_KEY`, `SONARR_URL`, `SONARR_KEY`, `RADARR_URL`, `RADARR_KEY`, `SABNZBD_URL`, `SABNZBD_KEY` | Media servers for the Requests page: each field one was not typed in for (a typed address can go with a key from here) |
 | `MEDIA_SERVERS` | Another servers file for the Requests page |
 | `TMDB_IMAGES` | A stand-in for TMDB's poster server |
-| `STEAM_ROOT` | Another Steam folder (a made-up one, for tests) |
-| `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a test copy runs it only with one); another name |
+| `STEAM_ROOT` | Another Steam folder than `~/.local/share/Steam` (a made-up one, for tests) |
+| `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a dry copy runs it only with one); another name |
 | **Tests and measuring** | |
 | `DRY_LAUNCH` | A test copy: starts no apps or videos, changes no settings, only says what it would do |
 | `NO_CONTROLLERS` | Leaves the real controllers alone (and plays real videos when not dry) |
 | `MUTE` | No interface sounds |
-| `IDLE_FAST` | `1`: the idle pan after 10 s, dimming after 20 |
+| `IDLE_FAST` | `1`, in a test copy: the idle pan after 10 s, dimming after 20 |
 | `TIMING` | `1`: how long start-up, requests and pages take; `frames`: every frame too |
 | `SOUND_OUT` | In `cargo test` only: a folder the sound test also writes every interface sound to, as WAV files |
 | `TEST_HEALTH` | Lets a dry copy set aside its cache after a crash (ARCHITECTURE's Starting up) |
