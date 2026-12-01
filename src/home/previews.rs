@@ -37,6 +37,21 @@ impl Home {
         {
             self.opening.push((find, item.command.clone(), Instant::now()));
         }
+        // For tests: a crash on the interface thread this many seconds in
+        // (health.rs); 0 crashes the start itself, as a bad cache read as it
+        // starts would. Only in a test copy.
+        if let Some(after) = std::env::var("MOLCAJETE_PREVIEW_PANIC").ok().and_then(|secs| secs.parse::<f64>().ok())
+            && crate::dry_launch()
+        {
+            if after <= 0. {
+                panic!("MOLCAJETE_PREVIEW_PANIC");
+            }
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_secs_f64(after)).await;
+                panic!("MOLCAJETE_PREVIEW_PANIC");
+            })
+            .detach();
+        }
         // For tests: a phone casting this query (dial.rs), as the home
         // screen starts. A test copy only says what it would open.
         if let Ok(query) = std::env::var("MOLCAJETE_PREVIEW_CAST") {

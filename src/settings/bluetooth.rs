@@ -217,6 +217,18 @@ pub fn scanning() -> bool {
     any_running(&mut scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
+/// Stops any scan now, from a home screen that is going down at once
+/// (health.rs): never waits for the list, which the crashing thread may
+/// hold, and never waits for the scans to end. Otherwise one left behind
+/// keeps BlueZ looking for half a minute.
+pub fn stop_scan_now() {
+    if let Ok(mut scans) = scan_children().try_lock() {
+        for child in scans.iter_mut() {
+            let _ = child.kill();
+        }
+    }
+}
+
 /// Stops the scan (the Settings page closed).
 pub fn stop_scan() {
     let mut scans = scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner());

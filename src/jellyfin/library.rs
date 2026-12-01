@@ -73,6 +73,10 @@ pub struct MediaShelf {
 /// it, before the server has answered (`kept` names the set: the short
 /// lists or the libraries).
 pub fn kept_shelves(session: &Session, kept: &str) -> Option<Vec<MediaShelf>> {
+    // Not after a start that died soon (health.rs): they may be why.
+    if !crate::health::trust_kept() {
+        return None;
+    }
     let shelves: Vec<MediaShelf> = serde_json::from_slice(&std::fs::read(kept_shelves_file(session, kept)?).ok()?).ok()?;
     // Never written empty, but a file from another version, or damaged,
     // can say anything: an empty shelf would have nothing to focus.
