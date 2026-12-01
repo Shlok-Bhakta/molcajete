@@ -339,17 +339,28 @@ impl Home {
                 // rounds its own corners.
                 .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill))
                 .into_any_element(),
+            // No picture (yet): the name, kept inside the tile however long.
             (None, None) => div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .px(u(20.))
+                .overflow_hidden()
                 .rounded(u(14.))
                 .border_2()
                 .border_color(rgb(OVERLAY))
-                .text_size(u(40.))
-                .text_color(rgb(TEXT))
-                .child(item.title.clone())
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_center()
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .line_height(gpui::relative(1.05))
+                        .text_size(u(if super::view::text_width(&item.title) > 16 { 30. } else { 40. }))
+                        .text_color(rgb(TEXT))
+                        .child(item.title.clone()),
+                )
                 .into_any_element(),
         };
         // Darkened with black laid over it rather than made see-through,
