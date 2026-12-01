@@ -336,8 +336,7 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
         return None;
     }
     let index = ((at / trickplay.interval) as u32).min(trickplay.count.saturating_sub(1));
-    // Jellyfin's numbers, so never divide by a zero from it.
-    let per_sheet = trickplay.columns.checked_mul(trickplay.rows).filter(|count| *count > 0)?;
+    let per_sheet = per_sheet(trickplay)?;
     let sheet = index / per_sheet;
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(format!(".cache/molcajete/trickplay/{id}-{}", trickplay.width));
     let frame = dir.join(format!("{index}.jpg"));
@@ -360,15 +359,38 @@ pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> O
         .ok()?;
     let picture = image::load_from_memory(&bytes).ok()?;
     // Cut the whole sheet into frames at once; the next ones will be wanted soon.
-    for slot in 0..per_sheet {
-        let (x, y) = ((slot % trickplay.columns) * trickplay.tile_width, (slot / trickplay.columns) * trickplay.tile_height);
-        if x + trickplay.tile_width > picture.width() || y + trickplay.tile_height > picture.height() {
-            continue;
-        }
+    for (slot, x, y) in frames_on_sheet(trickplay, per_sheet, picture.width(), picture.height()) {
         let tile = picture.crop_imm(x, y, trickplay.tile_width, trickplay.tile_height).to_rgb8();
         let _ = crate::library::save_jpeg(&tile, &dir.join(format!("{}.jpg", sheet * per_sheet + slot)));
     }
     frame.exists().then_some(frame)
+}
+
+/// The most frames one preview sheet is taken to hold. Jellyfin makes them
+/// 10 by 10.
+const MOST_PER_SHEET: u32 = 1024;
+
+/// How many frames a preview sheet holds, by Jellyfin's numbers: none if
+/// they say zero, or so many that cutting them up would spin for minutes.
+fn per_sheet(trickplay: &Trickplay) -> Option<u32> {
+    trickplay.columns.checked_mul(trickplay.rows).filter(|count| (1..=MOST_PER_SHEET).contains(count))
+}
+
+/// Where each frame of a sheet `width` by `height` is, as (slot, x, y):
+/// only those wholly on the picture, by arithmetic that cannot overflow
+/// whatever Jellyfin says.
+fn frames_on_sheet(trickplay: &Trickplay, per_sheet: u32, width: u32, height: u32) -> Vec<(u32, u32, u32)> {
+    let (w, h) = (trickplay.tile_width, trickplay.tile_height);
+    if w == 0 || h == 0 || trickplay.columns == 0 {
+        return Vec::new();
+    }
+    (0..per_sheet)
+        .filter_map(|slot| {
+            let x = (slot % trickplay.columns).checked_mul(w)?;
+            let y = (slot / trickplay.columns).checked_mul(h)?;
+            (x.checked_add(w)? <= width && y.checked_add(h)? <= height).then_some((slot, x, y))
+        })
+        .collect()
 }
 
 /// Plays something in mpv, full screen, from where it was left, and reports
@@ -890,6 +912,25 @@ mod tests {
         let (reports, commands) = resumed(0., &[json!({"event": "seek"}), position(0.), restart, position(3.), stop]);
         assert_eq!(reports, [(PLAYING, 0., false), (STOPPED, 3., false)]);
         assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn preview_sheets_take_jellyfins_numbers_without_overflowing_or_spinning() {
+        let sheet = |columns, rows, tile_width, tile_height| Trickplay { width: 320, tile_width, tile_height, columns, rows, count: 100, interval: 10. };
+        let usual = sheet(10, 10, 320, 180);
+        assert_eq!(per_sheet(&usual), Some(100));
+        let frames = frames_on_sheet(&usual, 100, 3200, 1800);
+        assert_eq!(frames.len(), 100);
+        assert_eq!(frames[11], (11, 320, 180));
+        // A sheet that came back smaller: only the frames on it.
+        assert_eq!(frames_on_sheet(&usual, 100, 3200, 900).len(), 50);
+        // Zeros, and sizes that would overflow or take minutes.
+        assert_eq!(per_sheet(&sheet(0, 10, 320, 180)), None);
+        assert_eq!(per_sheet(&sheet(65535, 65535, 1, 1)), None);
+        assert_eq!(per_sheet(&sheet(u32::MAX, 2, 1, 1)), None);
+        assert!(frames_on_sheet(&sheet(10, 10, 0, 180), 100, 3200, 1800).is_empty());
+        let huge = sheet(10, 10, u32::MAX / 3, u32::MAX / 3);
+        assert!(frames_on_sheet(&huge, 100, u32::MAX, u32::MAX).iter().all(|(_, x, _)| *x <= u32::MAX - huge.tile_width));
     }
 
     #[test]
