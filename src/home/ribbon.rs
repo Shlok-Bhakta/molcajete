@@ -320,11 +320,13 @@ impl Home {
                         .min_w_0()
                         .overflow_hidden()
                         .line_height(gpui::relative(1.05))
-                        .text_size(u(match (super::view::text_width(&item.title) > 9, on) {
-                            (false, true) => 44.,
-                            (false, false) => 38.,
-                            (true, true) => 36.,
-                            (true, false) => 30.,
+                        .text_size(u(match (banner_size(&item.title), on) {
+                            (Banner::Short, true) => 44.,
+                            (Banner::Short, false) => 38.,
+                            (Banner::OneLongWord, true) => 40.,
+                            (Banner::OneLongWord, false) => 34.,
+                            (Banner::Long, true) => 36.,
+                            (Banner::Long, false) => 30.,
                         }))
                         .text_color(rgb(TEXT))
                         .child(item.title.clone()),
@@ -427,8 +429,41 @@ impl Home {
     }
 }
 
+/// How big a banner's name can be beside its icon.
+#[derive(Debug, PartialEq)]
+enum Banner {
+    Short,
+    /// One word of eight letters or more ("Requests"): it cannot wrap except
+    /// by breaking the word, so it is made a little smaller to fit on one line.
+    OneLongWord,
+    /// Long enough to wrap onto two smaller lines.
+    Long,
+}
+
+fn banner_size(title: &str) -> Banner {
+    let width = super::view::text_width(title);
+    if width > 9 {
+        Banner::Long
+    } else if width >= 8 && !title.contains(char::is_whitespace) {
+        Banner::OneLongWord
+    } else {
+        Banner::Short
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_banner_name_that_is_one_long_word_is_made_to_fit() {
+        use super::{Banner, banner_size};
+        assert_eq!(banner_size("Steam"), Banner::Short);
+        assert_eq!(banner_size("YouTube"), Banner::Short);
+        assert_eq!(banner_size("All apps"), Banner::Short);
+        assert_eq!(banner_size("Requests"), Banner::OneLongWord);
+        assert_eq!(banner_size("Jellyfin"), Banner::OneLongWord);
+        assert_eq!(banner_size("Connect Jellyfin"), Banner::Long);
+    }
+
     use super::*;
 
     fn ms(n: u64) -> Duration {
