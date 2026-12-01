@@ -62,7 +62,7 @@ pub fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     let field = |name: &str| -> Option<u64> {
         let line = meminfo.lines().find(|line| line.split(':').next() == Some(name))?;
         let kib: u64 = line.split(':').nth(1)?.split_whitespace().next()?.parse().ok()?;
-        Some(kib * 1024)
+        kib.checked_mul(1024)
     };
     let total = field("MemTotal")?;
     let available = field("MemAvailable").or_else(|| field("MemFree"))?;
@@ -429,6 +429,8 @@ mod tests {
         let old = "MemTotal: 1000 kB\nMemFree: 250 kB\n";
         assert_eq!(parse_meminfo(old), Some((750 * 1024, 1000 * 1024)));
         assert_eq!(parse_meminfo("Buffers: 1 kB\n"), None);
+        // A counter too big for bytes is no reading.
+        assert_eq!(parse_meminfo("MemTotal: 18014398509481984 kB\nMemAvailable: 1 kB\n"), None);
     }
 
     const NET_DEV: &str = "Inter-|   Receive                                                |  Transmit\n \

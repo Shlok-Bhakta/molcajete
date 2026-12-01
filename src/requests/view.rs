@@ -450,7 +450,10 @@ fn seasons_words(seasons: &[u64]) -> String {
     match seasons {
         [one] => format!("Season {one}"),
         [a, b] => format!("Seasons {a} and {b}"),
-        [first, .., last] if (*last - *first) as usize + 1 == seasons.len() => format!("Seasons {first} to {last}"),
+        // In order, one after another (a list that came backwards is not).
+        [first, .., last] if last.checked_sub(*first).is_some_and(|span| span as usize + 1 == seasons.len()) => {
+            format!("Seasons {first} to {last}")
+        }
         _ => format!("{} seasons", seasons.len()),
     }
 }
@@ -604,6 +607,8 @@ mod tests {
         assert_eq!(seasons_words(&[1, 2]), "Seasons 1 and 2");
         assert_eq!(seasons_words(&[1, 2, 3, 4]), "Seasons 1 to 4");
         assert_eq!(seasons_words(&[1, 3, 5]), "3 seasons");
+        // Backwards, as a server may send them: counted, not subtracted.
+        assert_eq!(seasons_words(&[3, 2, 1]), "3 seasons");
     }
 
     #[test]

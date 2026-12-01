@@ -71,13 +71,15 @@ pub fn parse_time_left(text: &str) -> Option<u64> {
         None => (0, text),
     };
     let parts: Vec<u64> = rest.split(':').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    // Checked: a nonsense time left (a huge count of days) is no time at all.
+    let total = |d: u64, h: u64, m: u64, s: u64| d.checked_mul(86_400)?.checked_add(h.checked_mul(3600)?)?.checked_add(m.checked_mul(60)?)?.checked_add(s);
     let seconds = match parts[..] {
-        [m, s] => m * 60 + s,
-        [h, m, s] => h * 3600 + m * 60 + s,
-        [d, h, m, s] => d * 86_400 + h * 3600 + m * 60 + s,
+        [m, s] => total(0, 0, m, s)?,
+        [h, m, s] => total(0, h, m, s)?,
+        [d, h, m, s] => total(d, h, m, s)?,
         _ => return None,
     };
-    Some(days * 86_400 + seconds)
+    days.checked_mul(86_400)?.checked_add(seconds)
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -276,6 +278,14 @@ pub fn eta_words(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_nonsense_time_left_is_none() {
+        assert_eq!(parse_time_left("1.02:03:04"), Some(86_400 + 7384));
+        assert_eq!(parse_time_left("18446744073709551615.00:00:00"), None);
+        assert_eq!(parse_time_left("18446744073709551615:00:00:00"), None);
+    }
+
     use super::*;
     use std::time::Duration;
 

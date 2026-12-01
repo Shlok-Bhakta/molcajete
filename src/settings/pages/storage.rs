@@ -21,7 +21,7 @@ impl Settings {
                     color
                 })
                 .collect();
-            let counted: u64 = parts.iter().map(|part| part.bytes).sum();
+            let counted: u64 = parts.iter().fold(0, |sum, part| sum.saturating_add(part.bytes));
             let other = drive.taken().saturating_sub(counted);
             let mut bar: Vec<(f32, u32)> = parts.iter().zip(&colors).map(|(part, color)| (share(part.bytes), *color)).collect();
             if !bar.is_empty() {
