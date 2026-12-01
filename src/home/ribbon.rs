@@ -325,9 +325,12 @@ impl Home {
                             (Banner::Short, false) => 38.,
                             (Banner::OneLongWord, true) => 40.,
                             (Banner::OneLongWord, false) => 34.,
-                            (Banner::Long, true) => 36.,
-                            (Banner::Long, false) => 30.,
+                            (Banner::Long | Banner::OneLongerWord, true) => 36.,
+                            (Banner::Long | Banner::OneLongerWord, false) => 30.,
                         }))
+                        // One word can only wrap by breaking it: it stays on
+                        // its line, cut short if it still does not fit.
+                        .when(!item.title.contains(char::is_whitespace), |name| name.whitespace_nowrap().text_ellipsis())
                         .text_color(rgb(TEXT))
                         .child(item.title.clone()),
                 )
@@ -433,21 +436,23 @@ impl Home {
 #[derive(Debug, PartialEq)]
 enum Banner {
     Short,
-    /// One word of eight letters or more ("Requests"): it cannot wrap except
-    /// by breaking the word, so it is made a little smaller to fit on one line.
+    /// One word of eight letters ("Requests"): it cannot wrap except by
+    /// breaking the word, so it is made a little smaller to fit on one line.
     OneLongWord,
+    /// One word of nine ("Wreckfest"): smaller again.
+    OneLongerWord,
     /// Long enough to wrap onto two smaller lines.
     Long,
 }
 
 fn banner_size(title: &str) -> Banner {
     let width = super::view::text_width(title);
-    if width > 9 {
-        Banner::Long
-    } else if width >= 8 && !title.contains(char::is_whitespace) {
-        Banner::OneLongWord
-    } else {
-        Banner::Short
+    let one_word = !title.contains(char::is_whitespace);
+    match width {
+        10.. => Banner::Long,
+        9 if one_word => Banner::OneLongerWord,
+        8 if one_word => Banner::OneLongWord,
+        _ => Banner::Short,
     }
 }
 
@@ -461,6 +466,10 @@ mod tests {
         assert_eq!(banner_size("All apps"), Banner::Short);
         assert_eq!(banner_size("Requests"), Banner::OneLongWord);
         assert_eq!(banner_size("Jellyfin"), Banner::OneLongWord);
+        assert_eq!(banner_size("Wreckfest"), Banner::OneLongerWord);
+        assert_eq!(banner_size("Calculate"), Banner::OneLongerWord);
+        // Two words of nine wrap between them instead.
+        assert_eq!(banner_size("Big Words"), Banner::Short);
         assert_eq!(banner_size("Connect Jellyfin"), Banner::Long);
     }
 
