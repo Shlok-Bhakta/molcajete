@@ -63,6 +63,11 @@ impl Home {
                     self.sleep_after_stop = None;
                     self.suspend();
                 }
+                // Reports go in order, so this one's stop means every earlier
+                // one has gone too.
+                if self.reports_pending.is_some_and(|(waiting, _)| waiting <= playback) {
+                    self.reports_pending = None;
+                }
                 self.reload_watch_data()
             }
             Event::Player(playback, _) if self.playback != Some(playback) => {}

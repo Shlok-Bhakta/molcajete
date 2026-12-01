@@ -81,7 +81,10 @@ impl Home {
 
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
-        self.playback = None;
+        // A test copy's playback never starts, so sends no reports.
+        if let Some(playback) = self.playback.take().filter(|_| !crate::dry_launch()) {
+            self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));
+        }
         if let Some(handle) = self.player.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             // The controls window's pictures and drawing were freed with it:
