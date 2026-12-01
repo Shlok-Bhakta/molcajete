@@ -103,10 +103,24 @@ impl Home {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .px(u(16.))
+                    .overflow_hidden()
                     .rounded(u(14.))
                     .bg(linear_gradient(120., linear_color_stop(rgb(brand.from), 0.), linear_color_stop(rgb(brand.to), 1.)))
                     .children(brand.icon.clone().map(|icon| img(icon).size(u(92.)).object_fit(ObjectFit::Contain)))
-                    .when(brand.icon.is_none(), |face| face.text_size(u(30.)).text_color(rgb(SUBTEXT)).child(item.title.clone())),
+                    // No icon: the name, kept inside the tile however long.
+                    .when(brand.icon.is_none(), |face| {
+                        face.child(
+                            div()
+                                .min_w_0()
+                                .text_center()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .text_size(u(30.))
+                                .text_color(rgb(SUBTEXT))
+                                .child(item.title.clone()),
+                        )
+                    }),
                 // No picture yet: the name on black, inside a dim outline.
                 (None, None) => div()
                     .size_full()
