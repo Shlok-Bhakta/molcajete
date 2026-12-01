@@ -134,8 +134,9 @@ struct Stick {
     /// been, the position may be partly out of date, and counts for nothing.
     stale: [bool; 2],
     /// After the stick's axes were read again (`Pad::refresh_stick`): its
-    /// events stamped up to then are part of that read.
-    cutoff: Option<Duration>,
+    /// events stamped up to then are part of that read, until a newer one
+    /// (or the deadline, on a clock that can be set back).
+    cutoff: Option<(Duration, Option<Instant>)>,
 }
 
 impl Stick {
@@ -238,21 +239,21 @@ impl Pad {
         stick.stale = [false, false];
         let (x, y) = (if right { held.right } else { held.left })?;
         stick.y = y;
-        stick.cutoff = Some(held.taken);
+        stick.cutoff = Some((held.taken, (!held.steady).then(|| now + OLDER_FOR)));
         // Counted through `input`, as a report of X would be.
         self.input(Input::Axis(if right { AbsoluteAxisCode::ABS_RX } else { AbsoluteAxisCode::ABS_X }, x), now)
     }
 
     /// Whether `input`, stamped `stamp`, is a stick event from before its
     /// stick's axes were read again (and so part of that read).
-    fn before_stick_read(&mut self, input: &Input, stamp: Duration) -> bool {
+    fn before_stick_read(&mut self, input: &Input, stamp: Duration, now: Instant) -> bool {
         let stick = match input {
             Input::Axis(AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y, _) => &mut self.left,
             Input::Axis(AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY, _) => &mut self.right,
             _ => return false,
         };
         match stick.cutoff {
-            Some(cutoff) if stamp <= cutoff => true,
+            Some((cutoff, until)) if stamp <= cutoff && until.is_none_or(|until| now < until) => true,
             _ => {
                 stick.cutoff = None;
                 false
@@ -539,8 +540,11 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
         // events stamped up to it are part of what was read (the kernel keeps
         // them queued through the read). Then the keys, which flushes every
         // key event still queued, so any read after this are new.
+        // A stick's refresh (no keys) takes its cutoff before the read
+        // instead: a release just after the read must not fall before it.
+        let before = stamp_now(steady);
         let axes = device.get_abs_state().ok();
-        let taken = stamp_now(steady);
+        let taken = if with_keys { stamp_now(steady) } else { before };
         let keys = if with_keys { device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default() } else { Vec::new() };
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
@@ -694,7 +698,7 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
                 if let Some(right) = pad.stale_stick(&input) {
                     keys.extend(pad.refresh_stick(right, &now_held(false), now));
                 }
-                if pad.before_stick_read(&input, stamp) {
+                if pad.before_stick_read(&input, stamp, now) {
                     continue;
                 }
                 keys.extend(pad.input(input, now));
@@ -903,6 +907,32 @@ mod tests {
         let queued = [axis(AbsoluteAxisCode::ABS_X, 0.9, 11), axis(AbsoluteAxisCode::ABS_X, 0., 12), axis(AbsoluteAxisCode::ABS_Y, 0.8, 13)];
         let read_again = |_| Held { left: Some((0., 0.8)), taken: ms(14), ..Held::default() };
         assert_eq!(feed(&mut pad, queued, now, read_again), vec![Key::Move(Dir::Down)]);
+    }
+
+    #[test]
+    fn a_release_after_a_sticks_read_again_stops_it() {
+        let now = Instant::now();
+        // Read again pointing right (Move, repeating); the stick is let go
+        // just after the read. That release counts: nothing goes on.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), steady: true, ..Held::default() });
+        let read_again = |_| Held { left: Some((1., 0.)), taken: ms(12), steady: true, ..Held::default() };
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), 11)], now, read_again), vec![Key::Move(Dir::Right)]);
+        assert!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 0.), 13)], now, |_| unreachable!()).is_empty());
+        assert!(pad.tick(now + ms(5_000)).is_empty());
+    }
+
+    #[test]
+    fn a_sticks_cutoff_on_the_wall_clock_holds_for_a_second_at_most() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), ..Held::default() });
+        let read_again = |_| Held { left: Some((1., 0.)), taken: ms(100_000), ..Held::default() };
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), 11)], now, read_again), vec![Key::Move(Dir::Right)]);
+        // The clock went back: a release stamped "before" the read still
+        // counts once the second is up.
+        assert!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 0.), 12)], now + ms(2_000), |_| unreachable!()).is_empty());
+        assert!(pad.tick(now + ms(7_000)).is_empty());
     }
 
     #[test]
