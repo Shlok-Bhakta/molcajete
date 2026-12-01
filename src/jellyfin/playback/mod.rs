@@ -953,4 +953,40 @@ mod tests {
             heard_text(&text);
         }
     }
+
+    /// Reads mpv's per-file option list back: `key=%n%value` pairs, `n`
+    /// bytes long, joined by commas.
+    fn read_options(text: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (key, after) = rest.split_once('=').expect("key=");
+            let after = after.strip_prefix('%').expect("quoted");
+            let (length, after) = after.split_once('%').expect("length");
+            let length: usize = length.parse().expect("a byte count");
+            out.push((key.to_string(), after[..length].to_string()));
+            rest = after[length..].strip_prefix(',').unwrap_or(&after[length..]);
+        }
+        out
+    }
+
+    #[test]
+    fn any_title_comes_through_mpvs_option_list_whole() {
+        for title in ["Frieren", "Love, Death & Robots", "a=b,c=d", "100% [Pilot] {x}", "ōkami: 狼 🎮", "%5%trick", ""] {
+            let options = file_options(1234, title, &[("alang", "jpn,ja".into()), ("sid", "no".into())]);
+            assert_eq!(
+                read_options(&options),
+                [
+                    ("start".to_string(), "1234".to_string()),
+                    ("force-media-title".into(), title.into()),
+                    ("alang".into(), "jpn,ja".into()),
+                    ("sid".into(), "no".into()),
+                ],
+                "{title:?}"
+            );
+        }
+        for title in crate::fuzz::texts("Frieren: Beyond Journey's End, S1:E6 \"The Hero\" (100%)") {
+            assert_eq!(read_options(&file_options(0, &title, &[]))[1].1, title);
+        }
+    }
 }
