@@ -164,9 +164,6 @@ pub struct Pad {
     /// Start went down on its own: Enter when it comes back up, unless
     /// Select joins it first and makes it Select + Start.
     start_alone: bool,
-    /// The kernel lost events (SYN_DROPPED) and the next report has not come:
-    /// what arrives meanwhile is incomplete and skipped.
-    dropping: bool,
     /// Each trigger, as (digital button, analog past halfway). Some pads
     /// send both for one pull; it counts once.
     triggers: [(bool, bool); 2],
@@ -195,26 +192,8 @@ impl Pad {
         self.right = Stick::default();
     }
 
-    /// The kernel lost events (SYN_DROPPED): what comes before the next
-    /// report is skipped, and the pad starts again from what is held now, so
-    /// nothing repeats meanwhile (a release may be among what was lost).
-    pub fn dropped(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
-        self.dropping = true;
-        self.resync(held, pulled);
-    }
-
-    /// The report (SYN_REPORT) that ends a drop: the pad catches up with what
-    /// is held then, and events count again.
-    pub fn caught_up(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
-        self.dropping = false;
-        self.resync(held, pulled);
-    }
-
     /// One event at `now`: the press it makes, if any.
     pub fn input(&mut self, input: Input, now: Instant) -> Option<Key> {
-        if self.dropping {
-            return None;
-        }
         match input {
             Input::Button(code, true) => self.button(code, now),
             Input::Button(code, false) => {
@@ -335,18 +314,11 @@ impl Pad {
 
     /// The repeats due at `now`.
     pub fn tick(&mut self, now: Instant) -> Vec<Key> {
-        // Nothing repeats while events are being skipped after a drop.
-        if self.dropping {
-            return Vec::new();
-        }
         self.repeats().filter_map(|held| held.tick(now)).collect()
     }
 
     /// How long until the next repeat is due, if anything is held.
     pub fn wait(&mut self, now: Instant) -> Option<Duration> {
-        if self.dropping {
-            return None;
-        }
         self.repeats().map(|held| held.wait(now)).min()
     }
 }
@@ -501,7 +473,7 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
         if ready > 0 {
             // The raw events, in order, SYN_DROPPED included, handled as the
             // kernel's documentation says: skip to the next SYN_REPORT, then
-            // read the state again (Pad::dropped, Pad::caught_up).
+            // read the state again (`feed`).
             let events: Vec<_> = match device.fetch_events() {
                 Ok(events) => events.collect(),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
@@ -549,22 +521,18 @@ enum Raw {
 type Held = (Vec<KeyCode>, [Option<f32>; 2]);
 
 /// Passes one batch of events read together to `pad`, and returns the
-/// presses. After a drop the pad catches up with `now_held`, read from the
-/// device then; every event of the batch happened before that read and is
-/// already part of it, so the rest of the batch is skipped rather than
-/// counted twice. The next batch starts from there.
+/// presses. After a drop (SYN_DROPPED) the pad catches up with `now_held`,
+/// read from the device then. Every event of the batch happened before that
+/// read and is already part of it, so the rest of the batch is skipped
+/// rather than counted twice; the kernel also drops the key events still
+/// queued when the state is read. Everything read after that is new.
 fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
     let mut keys = Vec::new();
     for raw in batch {
         match raw {
             Raw::Dropped => {
                 let (down, pulled) = now_held();
-                pad.dropped(|code| down.contains(&code), pulled);
-                break;
-            }
-            Raw::Report if pad.dropping => {
-                let (down, pulled) = now_held();
-                pad.caught_up(|code| down.contains(&code), pulled);
+                pad.resync(|code| down.contains(&code), pulled);
                 break;
             }
             Raw::Report => {}
@@ -650,47 +618,22 @@ mod tests {
     }
 
     #[test]
-    fn lost_events_are_skipped_to_the_next_report_and_the_pad_catches_up() {
-        let now = Instant::now();
-        let mut pad = Pad::default();
-        press(&mut pad, KeyCode::BTN_START, now);
-        press(&mut pad, KeyCode::BTN_TL, now);
-        // Events lost; nothing is held any more. Repeats stop at once, even
-        // if nothing else arrives for a while.
-        pad.dropped(|_| false, [None, None]);
-        assert!(pad.tick(now + ms(5_000)).is_empty() && pad.wait(now).is_none());
-        // What comes before the next report is incomplete: skipped, the
-        // Start release included (no Enter from a Start that was half lost).
-        assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), None);
-        assert_eq!(press(&mut pad, KeyCode::BTN_SOUTH, now), None);
-        pad.caught_up(|_| false, [None, None]);
-        // Then presses count again.
-        assert_eq!(press(&mut pad, KeyCode::BTN_SOUTH, now), Some(Key::Press));
-        assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
-        assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), Some(Key::Enter));
-    }
-
-    #[test]
-    fn what_a_catch_up_read_already_includes_is_not_counted_again() {
+    fn after_a_drop_the_pad_catches_up_once_and_the_next_packet_counts() {
         let now = Instant::now();
         let button = |code, down| Raw::Input(Input::Button(code, down));
         let mut pad = Pad::default();
-        // A drop and its report, then a whole Start tap and Select going
-        // down, all in one batch: the read at the drop already has Select
-        // down, and the tap is part of the past it describes.
+        press(&mut pad, KeyCode::BTN_START, now);
+        press(&mut pad, KeyCode::BTN_TL, now);
+        // A drop, its report, a whole Start tap and Select going down, all
+        // read together: the read at the drop has Select down, and the rest
+        // of the batch is the past it describes. Nothing comes of it, and
+        // nothing goes on repeating, even in silence.
         let batch = [Raw::Dropped, Raw::Report, button(KeyCode::BTN_START, true), button(KeyCode::BTN_START, false), button(KeyCode::BTN_SELECT, true)];
-        assert!(feed(&mut pad, batch, now, || (vec![KeyCode::BTN_SELECT], [None, None])).is_empty());
-        // The next batch's report ends the drop (that read: still Select).
-        assert!(feed(&mut pad, [Raw::Report], now, || (vec![KeyCode::BTN_SELECT], [None, None])).is_empty());
-        // From then on events count, against Select really held.
-        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_START, true)], now, || unreachable!()), vec![Key::Home]);
-        // An LB held through a drop does not go on erasing, even in silence.
-        let mut erasing = Pad::default();
-        press(&mut erasing, KeyCode::BTN_TL, now);
-        feed(&mut erasing, [Raw::Dropped], now, || (vec![KeyCode::BTN_TL], [None, None]));
-        assert!(erasing.tick(now + ms(5_000)).is_empty());
-        feed(&mut erasing, [Raw::Report], now, || (vec![KeyCode::BTN_TL], [None, None]));
-        assert!(erasing.tick(now + ms(5_000)).is_empty());
+        assert!(feed(&mut pad, batch, now, || (vec![KeyCode::BTN_SELECT, KeyCode::BTN_TL], [None, None])).is_empty());
+        assert!(pad.tick(now + ms(5_000)).is_empty());
+        // The very next packet counts, against Select really held.
+        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_START, true), Raw::Report], now, || unreachable!()), vec![Key::Home]);
+        assert_eq!(feed(&mut pad, [button(KeyCode::BTN_SOUTH, true), Raw::Report], now, || unreachable!()), vec![Key::Press]);
     }
 
     #[test]
