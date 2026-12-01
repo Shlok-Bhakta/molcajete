@@ -345,7 +345,11 @@ pub fn library_folders(vdf: &Vdf) -> Vec<PathBuf> {
 /// and games that are neither installed nor on their way.
 fn manifest_game(vdf: &Vdf) -> Option<Game> {
     let app = vdf.block("AppState")?;
-    let id = app.text("appid")?.to_string();
+    // Steam's app ids are numbers. Anything else is not a game Steam wrote,
+    // and the id goes into the shell command that starts the game, file
+    // paths and links: a manifest on a library drive saying `1; anything`
+    // must not get as far as a tile.
+    let id = app.text("appid").filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))?.to_string();
     let name = app.text("name").filter(|name| !name.is_empty())?.to_string();
     if NOT_GAMES.iter().any(|tool| name.starts_with(tool)) {
         return None;
@@ -665,5 +669,14 @@ mod tests {
         Download::from_flags(u64::MAX, Bytes { to_download: u64::MAX, downloaded: u64::MAX, to_stage: u64::MAX, staged: u64::MAX }).bar();
         bytes_text(u64::MAX);
         local_day(u64::MAX);
+    }
+
+    #[test]
+    fn only_a_numeric_app_id_makes_a_game() {
+        let with_id = |id: &str| manifest("Game", 4, [0; 4]).replace("\"appid\"\t\t\"1\"", &format!("\"appid\"\t\t\"{id}\""));
+        assert_eq!(manifest_game(&Vdf::parse(&with_id("1145360"))).map(|game| game.id), Some("1145360".into()));
+        for id in ["1; touch /tmp/owned", "$(reboot)", "1`id`", "../../etc", "", " 1", "12a"] {
+            assert!(manifest_game(&Vdf::parse(&with_id(id))).is_none(), "{id:?}");
+        }
     }
 }
