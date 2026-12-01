@@ -197,15 +197,13 @@ fn load(path: &Path) -> HashMap<String, Choice> {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-/// Written beside and moved into place, so a crash never leaves half a file.
+/// Whole or not at all, and on the disk once saved (`write_atomic`).
 fn save(path: &Path, choices: &HashMap<String, Choice>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(choices).map_err(std::io::Error::other)?;
-    let temporary = path.with_extension("json.new");
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path)
+    crate::library::write_atomic(path, |temp| std::fs::write(temp, text))
 }
 
 /// Every show's choices, read from the file the first time they are needed.

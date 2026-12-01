@@ -390,7 +390,7 @@ pub fn poster(path: &str) -> Option<std::path::PathBuf> {
     if !crate::jellyfin::whole_picture(&bytes) {
         return None;
     }
-    crate::library::write_atomic(&file, |temp| std::fs::write(temp, &bytes)).ok()?;
+    crate::library::write_cache(&file, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(file)
 }
 

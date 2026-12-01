@@ -136,7 +136,7 @@ fn make(id: &str, source: &Path, age: u64) -> Option<Logo> {
         });
         imageops::overlay(&mut out, &logo, reach as i64, reach as i64);
         std::fs::create_dir_all(&dir).ok()?;
-        library::write_atomic(&path, |temp| out.save_with_format(temp, image::ImageFormat::Png).map_err(std::io::Error::other)).ok()?;
+        library::write_cache(&path, |temp| out.save_with_format(temp, image::ImageFormat::Png).map_err(std::io::Error::other)).ok()?;
     }
     Some(Logo { path, w, h })
 }

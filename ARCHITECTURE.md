@@ -70,6 +70,11 @@ trying the best one. Nothing outside GPUI shortens that:
 The Jellyfin shelves remembered from last time are read in `Home::new`, so
 they are in that first frame; the server is asked after.
 
+Files that must survive are written with `library::write_atomic`: a
+temporary file beside, synced, renamed over the old one, and the folder
+synced, so a power cut leaves the old file or the new, never an empty one.
+Caches use `write_cache`, the same without the syncing.
+
 ## Memory
 
 Started, the home screen takes about 165 MB, of which only some 50 MB is its
