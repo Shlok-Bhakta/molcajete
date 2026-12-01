@@ -21,7 +21,7 @@ impl Home {
         let events = self.events.clone();
         let page = Requests::next_id();
         self.requests = Some(Requests::open(page, move |update| {
-            let _ = events.unbounded_send(Event::Requests(page, update));
+            let _ = events.unbounded_send(Event::Requests(page, Box::new(update)));
         }));
         // While it is open: notes running out and the animations.
         cx.spawn(async move |this, cx| {
@@ -87,7 +87,7 @@ impl Home {
                 let events = self.events.clone();
                 std::thread::spawn(move || {
                     let _ = events.unbounded_send(match jellyfin::item(&session, &id) {
-                        Ok(media) => Event::OpenMedia(media),
+                        Ok(media) => Event::OpenMedia(Box::new(media)),
                         Err(error) => Event::Failed(error),
                     });
                 });
