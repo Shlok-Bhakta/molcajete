@@ -24,8 +24,11 @@ pub enum Unanswered {
 /// Runs `command`, with `input` on its standard input, and waits at most
 /// `limit` for it to finish and close its output: one still going then is
 /// killed, with anything it started (it leads its own process group). What
-/// it prints on both outputs is read on threads, so the wait can always end,
-/// even when something it started in the background still holds them open.
+/// it prints on both outputs is read, and the input written, on threads, so
+/// the wait always ends at the limit, even when something it started in the
+/// background still holds the outputs open. (Something that left the group,
+/// a daemon in a session of its own, can then keep a reader thread waiting
+/// until it closes them: the caller is not kept waiting.)
 pub fn run_within(command: &mut Command, limit: Duration, input: Option<&[u8]>) -> Result<Output, Unanswered> {
     let mut child = command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -34,8 +37,13 @@ pub fn run_within(command: &mut Command, limit: Duration, input: Option<&[u8]>) 
         .process_group(0)
         .spawn()
         .map_err(Unanswered::NotStarted)?;
+    // Written on a thread of its own: a program that fills its output before
+    // reading its input would otherwise hold the wait up before it began.
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(input);
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
     }
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (send, receive) = std::sync::mpsc::channel();
@@ -178,11 +186,27 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("molcajete-tools-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let started = Instant::now();
-        let script = format!("(sleep 2; touch {}) & echo early", marker.display());
-        assert!(matches!(run_within(Command::new("sh").arg("-c").arg(&script), Duration::from_millis(300), None), Err(Unanswered::TimedOut)));
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        // The marker's path as an argument, never split by the shell.
+        let script = "(sleep 2; touch \"$0\") & echo early";
+        assert!(matches!(
+            run_within(Command::new("sh").arg("-c").arg(script).arg(&marker), Duration::from_millis(300), None),
+            Err(Unanswered::TimedOut)
+        ));
+        // Well short of the 2 s it would take had it waited for the child.
+        assert!(started.elapsed() < Duration::from_millis(1800), "{:?}", started.elapsed());
         std::thread::sleep(Duration::from_millis(2500));
         assert!(!marker.exists(), "what it started was killed with it");
+    }
+
+    #[test]
+    fn a_big_input_cannot_hold_the_wait_up() {
+        // It writes before it reads, more than a pipe holds; were the input
+        // written first, both would wait on each other past the limit.
+        let started = Instant::now();
+        let input = vec![b'x'; 4 << 20];
+        let out = run_within(Command::new("sh").arg("-c").arg("head -c 1048576 /dev/zero; cat >/dev/null; echo done >&2"), Duration::from_secs(10), Some(&input));
+        assert_eq!(out.unwrap().stderr, b"done\n");
+        assert!(started.elapsed() < Duration::from_secs(9));
     }
 
     #[test]
