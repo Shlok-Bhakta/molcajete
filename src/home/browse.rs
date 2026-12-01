@@ -324,7 +324,10 @@ fn swap_shelves(mut shelves: Vec<Shelf>, item: &[usize], shelf: usize, replaced:
     let places: Vec<((String, Kind), usize)> = shelves.iter().zip(item).map(|(shelf, &item)| (shelf_key(shelf), item)).collect();
 
     shelves.retain(|shelf| !replaced(shelf.kind));
-    shelves.extend(new);
+    // A shelf with nothing on it has nothing to focus (the home screen
+    // reads `items[item]` of the focused shelf): never shown, wherever it
+    // came from (a damaged or newer version's kept file, say).
+    shelves.extend(new.into_iter().filter(|shelf| !shelf.items.is_empty()));
     // Stable, so shelves of one kind keep the order they came in.
     shelves.sort_by_key(|shelf| shelf.kind);
 
@@ -409,6 +412,20 @@ mod tests {
         let (shelves, items, at) = swap_shelves(shelves, &[1, 0, 0], 1, |kind| kind == Kind::Games, Vec::new());
         assert_eq!(names(&shelves), ["Home", "Movies"]);
         assert_eq!((at, items[at]), (0, 1), "Home, still on its own tile");
+    }
+
+    #[test]
+    fn a_shelf_with_nothing_on_it_is_never_shown() {
+        // As a damaged or newer kept file could give: the focused shelf's
+        // item is read at once, and an empty one would have none.
+        let shelves = vec![shelf("Home", Kind::Home, &["a"]), shelf("Next up", Kind::Lists, &["n"])];
+        let fresh = vec![shelf("Continue watching", Kind::Lists, &[]), shelf("Next up", Kind::Lists, &["n", "o"])];
+        let (shelves, items, at) = swap_shelves(shelves, &[0, 1], 1, |kind| kind == Kind::Lists, fresh);
+        assert_eq!(names(&shelves), ["Home", "Next up"]);
+        assert_eq!((at, items[at]), (1, 1));
+        for (shelf, item) in shelves.iter().zip(&items) {
+            assert!(shelf.items.get(*item).is_some(), "{}", shelf.name);
+        }
     }
 
     #[test]
