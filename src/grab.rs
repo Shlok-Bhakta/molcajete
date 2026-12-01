@@ -422,22 +422,12 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
         let (min, max) = (info.minimum as f32, info.maximum as f32);
         if max <= min { 0. } else { (value as f32 - min) / (max - min) * 2. - 1. }
     };
-    let fd = device.as_raw_fd();
-    // Presses already waiting were made before the keyboard was up (the
-    // Select + Y that opened it): dropped, so that what is held below is
-    // where the events read from here on start from. Otherwise a Start
-    // pressed and let go before Select went down could pair with it.
-    loop {
-        let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut poll, 1, 0) } <= 0 || device.fetch_events().map(Iterator::count).is_err() {
-            break;
-        }
-    }
     // Select may still be held from the Select + Y that opened the keyboard;
     // Y again then closes it. Start held already makes Select + Start too.
     let held = device.get_key_state().ok();
     let down = |code| held.as_ref().is_some_and(|keys| keys.contains(code));
     let mut pad = Pad { select: down(KeyCode::BTN_SELECT), start: down(KeyCode::BTN_START), ..Pad::default() };
+    let fd = device.as_raw_fd();
 
     while open.load(Ordering::Relaxed) {
         // Wait up to 50 ms for input, so closing the keyboard is noticed
