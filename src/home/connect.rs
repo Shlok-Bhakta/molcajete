@@ -124,16 +124,17 @@ impl Home {
             // After a failed read, the next comes sooner than in two minutes,
             // but later each time while the server stays away.
             let mut retry = Duration::from_secs(10);
-            // The short lists last read, for one that cannot be read next time.
-            let mut lists = jellyfin::kept_shelves(&session, KEPT_LISTS).unwrap_or_default();
             while !events.is_closed() {
                 let asked = ask_number();
                 // Their tiles with no picture yet, fetched once they are up.
                 let mut first = Vec::new();
+                // The short lists as last shown (kept on each read the home
+                // screen took, this one's or a newer one's after a video),
+                // for one that cannot be read now.
+                let lists = jellyfin::kept_shelves(&session, KEPT_LISTS).unwrap_or_default();
                 let read = match jellyfin::shelves(&session, &lists) {
                     Ok(shelves) => {
                         first = browse::missing_tiles(&shelves);
-                        lists = shelves.clone();
                         events.unbounded_send(Event::Shelves(asked, shelves)).is_ok()
                     }
                     // Revoked while signed in: say so now, and stop reading.

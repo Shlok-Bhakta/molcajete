@@ -145,9 +145,13 @@ pub fn shelves(session: &Session, previous: &[MediaShelf]) -> Result<Vec<MediaSh
 /// The short lists from what each read gave. One that could not be read
 /// (Jellyfin's Next up failing on some show, say) keeps what it showed
 /// before, rather than holding back the others or vanishing; only when none
-/// could be read is it an error (the first), so a sign-in that stopped
-/// working is still seen. Empty lists are left out.
+/// could be read is it an error (the first). A sign-in that stopped working
+/// is an error whichever list said so, so it is always seen. Empty lists
+/// are left out.
 fn merge_lists(read: [(&'static str, Result<Vec<Media>>); 3], previous: &[MediaShelf]) -> Result<Vec<MediaShelf>> {
+    if let Some(error) = read.iter().find_map(|(_, items)| items.as_ref().err().filter(|error| super::signed_out(error))) {
+        return Err(error.clone());
+    }
     if read.iter().all(|(_, items)| items.is_err()) {
         let [(_, first), ..] = read;
         return Err(first.err().unwrap_or_default());
@@ -700,8 +704,12 @@ mod tests {
         let read = [("Continue watching", Ok(vec![movie("a2")])), ("Next up", Err("x".to_string())), ("Recently added", Ok(vec![]))];
         assert_eq!(names(&super::merge_lists(read, &[]).unwrap()), [("Continue watching".to_string(), vec!["a2".to_string()])]);
         // None could be read: the first error, as before.
-        let read = [("Continue watching", Err("401".to_string())), ("Next up", Err("x".to_string())), ("Recently added", Err("y".to_string()))];
-        assert_eq!(super::merge_lists(read, &previous).err().as_deref(), Some("401"));
+        let read = [("Continue watching", Err("timed out".to_string())), ("Next up", Err("x".to_string())), ("Recently added", Err("y".to_string()))];
+        assert_eq!(super::merge_lists(read, &previous).err().as_deref(), Some("timed out"));
+        // Signed out, said by any one of them, even with others read.
+        let revoked = super::super::SIGNED_OUT.to_string();
+        let read = [("Continue watching", Err("timed out".to_string())), ("Next up", Err(revoked.clone())), ("Recently added", Ok(vec![movie("c2")]))];
+        assert_eq!(super::merge_lists(read, &previous).err(), Some(revoked));
     }
 
     #[test]
