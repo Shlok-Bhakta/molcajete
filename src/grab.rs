@@ -217,6 +217,30 @@ impl Pad {
         self.right = Stick::at(x, y);
     }
 
+    /// Whether `input` moves a stick whose position is partly out of date
+    /// after a catch-up.
+    fn stick_stale(&self, input: &Input) -> bool {
+        match input {
+            Input::Axis(AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y, _) => self.left.stale.contains(&true),
+            Input::Axis(AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY, _) => self.right.stale.contains(&true),
+            _ => false,
+        }
+    }
+
+    /// The sticks' out-of-date axes from `held`, read just now.
+    fn refresh_sticks(&mut self, held: &Held) {
+        for (stick, now) in [(&mut self.left, held.left), (&mut self.right, held.right)] {
+            let Some((x, y)) = now else { continue };
+            if stick.stale[0] {
+                stick.x = x;
+            }
+            if stick.stale[1] {
+                stick.y = y;
+            }
+            stick.stale = [false, false];
+        }
+    }
+
     /// One event at `now`: the press it makes, if any.
     pub fn input(&mut self, input: Input, now: Instant) -> Option<Key> {
         match input {
@@ -489,14 +513,16 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
     let steady = monotonic_stamps(fd);
     // What is held now, for catching up after lost events. One that cannot
     // be read counts as nothing held, so no repeat goes on.
-    let now_held = |device: &RawDevice| -> Held {
+    // `with_keys`: the keys too, which flushes the key events still queued
+    // (so only at a catch-up, never while presses are coming in).
+    let now_held = |device: &RawDevice, with_keys: bool| -> Held {
         // The axes, then the time on the clock events are stamped with: axis
         // events stamped up to it are part of what was read (the kernel keeps
         // them queued through the read). Then the keys, which flushes every
         // key event still queued, so any read after this are new.
         let axes = device.get_abs_state().ok();
         let taken = stamp_now(steady);
-        let keys = device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default();
+        let keys = if with_keys { device.get_key_state().map(|keys| keys.iter().collect()).unwrap_or_default() } else { Vec::new() };
         let raw = |axis: AbsoluteAxisCode| axes.as_ref().map(|state| state[axis.0 as usize].value);
         let at = |axis: AbsoluteAxisCode| raw(axis).map(|value| scale(axis, value));
         let stick = |x, y| at(x).zip(at(y));
@@ -540,7 +566,7 @@ fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -
                 })
             });
             let batch: Vec<Raw> = batch.collect();
-            for key in feed(&mut pad, batch, Instant::now(), || now_held(&device)) {
+            for key in feed(&mut pad, batch, Instant::now(), |with_keys| now_held(&device, with_keys)) {
                 if send.unbounded_send(key).is_err() {
                     return Ok(());
                 }
@@ -615,7 +641,7 @@ pub struct Held {
 /// skipped rather than counted twice: the rest of this batch, and axis
 /// events stamped before it, wherever they turn up (the lost packet's tail,
 /// ones the kernel kept queued through the read). Everything else is new.
-fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut() -> Held) -> Vec<Key> {
+fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut now_held: impl FnMut(bool) -> Held) -> Vec<Key> {
     let mut keys = Vec::new();
     // The rest of the batch a drop came in was read before the catch-up, and
     // is part of it.
@@ -623,7 +649,7 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
     for raw in batch {
         match raw {
             Raw::Dropped => {
-                let held = now_held();
+                let held = now_held(true);
                 pad.resync(&held);
                 pad.older_than = Some((held.taken, (!held.steady).then(|| now + OLDER_FOR)));
                 caught_up_in_batch = true;
@@ -641,6 +667,12 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
                         continue;
                     }
                     pad.older_than = None;
+                }
+                // A stick axis reporting while the other has not since the
+                // catch-up (evdev sends only changes, so it may never): the
+                // axes are read again now, and the stick is where it is.
+                if pad.stick_stale(&input) {
+                    pad.refresh_sticks(&now_held(false));
                 }
                 keys.extend(pad.input(input, now));
             }
@@ -750,12 +782,12 @@ mod tests {
             at(button(KeyCode::BTN_START, false), 6),
             at(button(KeyCode::BTN_SELECT, true), 7),
         ];
-        let held = || Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT, KeyCode::BTN_TL]) };
+        let held = |_| Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT, KeyCode::BTN_TL]) };
         assert!(feed(&mut pad, batch, now, held).is_empty());
         assert!(pad.tick(now + ms(5_000)).is_empty());
         // The very next newer packet counts, against Select really held.
-        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 12), Raw::Report], now, || unreachable!()), vec![Key::Home]);
-        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_SOUTH, true), 13), Raw::Report], now, || unreachable!()), vec![Key::Press]);
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 12), Raw::Report], now, |_| unreachable!()), vec![Key::Home]);
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_SOUTH, true), 13), Raw::Report], now, |_| unreachable!()), vec![Key::Press]);
     }
 
     #[test]
@@ -767,10 +799,10 @@ mod tests {
         // everything queued before it). The release counts, so the next
         // Start alone is Enter, not Home.
         let mut pad = Pad::default();
-        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT]) });
-        assert!(feed(&mut pad, [at(button(KeyCode::BTN_SELECT, false), 9), Raw::Report], now, || unreachable!()).is_empty());
-        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 11), Raw::Report], now, || unreachable!()), Vec::<Key>::new());
-        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, false), 12), Raw::Report], now, || unreachable!()), vec![Key::Enter]);
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), ..holding(&[KeyCode::BTN_SELECT]) });
+        assert!(feed(&mut pad, [at(button(KeyCode::BTN_SELECT, false), 9), Raw::Report], now, |_| unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, true), 11), Raw::Report], now, |_| unreachable!()), Vec::<Key>::new());
+        assert_eq!(feed(&mut pad, [at(button(KeyCode::BTN_START, false), 12), Raw::Report], now, |_| unreachable!()), vec![Key::Enter]);
     }
 
     #[test]
@@ -780,64 +812,80 @@ mod tests {
         // The lost packet's tail turns up in the next read: the hat right,
         // then back, both from before the read. No move, no repeat.
         let mut hat = Pad::default();
-        feed(&mut hat, [Raw::Dropped], now, || Held { taken: ms(10), ..Held::default() });
+        feed(&mut hat, [Raw::Dropped], now, |_| Held { taken: ms(10), ..Held::default() });
         let tail = [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 8), Raw::Report, at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 0), 9)];
-        assert!(feed(&mut hat, tail, now, || unreachable!()).is_empty());
+        assert!(feed(&mut hat, tail, now, |_| unreachable!()).is_empty());
         assert!(hat.tick(now + ms(5_000)).is_empty());
         // A stick read pointing down; older reports of it on the way there
         // (right, a little up, centre) are skipped, so no Up it never meant.
         let mut stick = Pad::default();
-        feed(&mut stick, [Raw::Dropped], now, || Held { taken: ms(10), left: Some((0., 1.)), ..Held::default() });
+        feed(&mut stick, [Raw::Dropped], now, |_| Held { taken: ms(10), left: Some((0., 1.)), ..Held::default() });
         let older = [
             at(axis(AbsoluteAxisCode::ABS_Y, -0.8), 6),
             at(axis(AbsoluteAxisCode::ABS_Y, 0.), 7),
             at(axis(AbsoluteAxisCode::ABS_X, 0.), 8),
             at(axis(AbsoluteAxisCode::ABS_Y, 1.), 9),
         ];
-        assert!(feed(&mut stick, older, now, || unreachable!()).is_empty());
+        assert!(feed(&mut stick, older, now, |_| unreachable!()).is_empty());
         // A trigger read pulled is latched without a toggle; a release and
         // pull from before the read do nothing; ones after it toggle once.
         let mut trigger = Pad::default();
-        feed(&mut trigger, [Raw::Dropped], now, || Held { taken: ms(10), triggers: [Some(1.), None], ..Held::default() });
+        feed(&mut trigger, [Raw::Dropped], now, |_| Held { taken: ms(10), triggers: [Some(1.), None], ..Held::default() });
         let before = [at(axis(AbsoluteAxisCode::ABS_Z, -1.), 8), at(axis(AbsoluteAxisCode::ABS_Z, 1.), 9)];
-        assert!(feed(&mut trigger, before, now, || unreachable!()).is_empty());
+        assert!(feed(&mut trigger, before, now, |_| unreachable!()).is_empty());
         let after = [at(axis(AbsoluteAxisCode::ABS_Z, -1.), 11), at(axis(AbsoluteAxisCode::ABS_Z, 1.), 12)];
-        assert_eq!(feed(&mut trigger, after, now, || unreachable!()), vec![Key::Shift]);
+        assert_eq!(feed(&mut trigger, after, now, |_| unreachable!()), vec![Key::Shift]);
     }
 
     #[test]
-    fn a_stick_with_a_change_missed_at_the_catch_up_points_nowhere_it_did_not() {
+    fn a_stick_with_a_change_missed_at_the_catch_up_points_where_it_really_is() {
         let now = Instant::now();
         let axis = |code, value, stamp| at(Input::Axis(code, value), stamp);
-        // The read saw X at the centre; X then went to the right just before
-        // the cutoff (skipped). A Y report alone must not make that an Up.
+        // The catch-up saw X at the centre; X then went right just before
+        // the cutoff (skipped). When Y next reports, the axes are read again
+        // (X right, Y as reported): Right, not an Up it never meant.
         let mut pad = Pad::default();
-        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), left: Some((0., 0.)), ..Held::default() });
-        assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 9)], now, || unreachable!()).is_empty());
-        assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_Y, -0.8, 11)], now, || unreachable!()).is_empty());
-        // Once X reports again, the stick is where it really is.
-        assert_eq!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 12)], now, || unreachable!()), vec![Key::Move(Dir::Right)]);
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), left: Some((0., 0.)), ..Held::default() });
+        assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 9)], now, |_| unreachable!()).is_empty());
+        let read_again = |with_keys: bool| {
+            assert!(!with_keys, "reading the keys would flush presses");
+            Held { left: Some((1., -0.8)), ..Held::default() }
+        };
+        assert_eq!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_Y, -0.8, 11)], now, read_again), vec![Key::Move(Dir::Right)]);
+    }
+
+    #[test]
+    fn a_stick_moved_only_sideways_after_a_catch_up_still_moves() {
+        let now = Instant::now();
+        // Y stays centred, so evdev never reports it: X alone reads the axes
+        // again and the stick counts.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), left: Some((0., 0.)), ..Held::default() });
+        let read_again = |_| Held { left: Some((-1., 0.)), ..Held::default() };
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, -1.), 11)], now, read_again), vec![Key::Move(Dir::Left)]);
+        // From then on, no more reads.
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 0.), 12)], now, |_| unreachable!()), Vec::<Key>::new());
     }
 
     #[test]
     fn on_the_monotonic_clock_older_events_are_skipped_however_late_they_are_read() {
         let now = Instant::now();
         let mut pad = Pad::default();
-        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), steady: true, ..Held::default() });
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), steady: true, ..Held::default() });
         // Read two seconds later (the reader was held up): still older.
-        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 9)], now + ms(2_000), || unreachable!()).is_empty());
-        assert_eq!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 11)], now + ms(2_000), || unreachable!()), vec![Key::Press]);
+        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 9)], now + ms(2_000), |_| unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(Input::Button(KeyCode::BTN_SOUTH, true), 11)], now + ms(2_000), |_| unreachable!()), vec![Key::Press]);
     }
 
     #[test]
     fn a_clock_set_back_holds_events_up_for_a_second_at_most() {
         let now = Instant::now();
         let mut pad = Pad::default();
-        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(100_000), ..Held::default() });
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(100_000), ..Held::default() });
         // Stamped "before" the read because the clock went back: skipped at
         // first, but not for long.
-        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 5)], now, || unreachable!()).is_empty());
-        assert_eq!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, -1), 6)], now + ms(2_000), || unreachable!()), vec![Key::Move(Dir::Left)]);
+        assert!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, 1), 5)], now, |_| unreachable!()).is_empty());
+        assert_eq!(feed(&mut pad, [at(Input::Hat(AbsoluteAxisCode::ABS_HAT0X, -1), 6)], now + ms(2_000), |_| unreachable!()), vec![Key::Move(Dir::Left)]);
     }
 
     #[test]
