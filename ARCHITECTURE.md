@@ -106,8 +106,8 @@ A test copy only says what it would set aside, unless
 process at once (exit 101): unwound, it dropped the window through the
 NVIDIA driver over a half-closed Wayland connection, which was seen to
 hang for seconds (a frozen TV that nothing restarts) or die of SIGSEGV;
-an alarm ends it in 3 s should even printing the panic block. mpv and a
-Bluetooth scan die with it (`PR_SET_PDEATHSIG`).
+an alarm ends it in 3 s should even printing the panic block. mpv dies
+with it (`PR_SET_PDEATHSIG`) and a Bluetooth scan is stopped first.
 
 `MOLCAJETE_PREVIEW_PANIC=<seconds>` (test copies only)
 crashes a start on purpose: 0 at once, as a bad file read at start would.

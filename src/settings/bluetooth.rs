@@ -197,24 +197,12 @@ fn start_scan(seconds: u32, longer: bool) -> Result<(), String> {
     if any_running(&mut scans) && !longer {
         return Ok(());
     }
-    let mut command = Command::new("bluetoothctl");
-    command
+    let child = Command::new("bluetoothctl")
         .args(["--timeout", &seconds.to_string(), "scan", "on"])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Dies with the home screen, which normally stops it on leaving the
-    // page but not after a crash (health.rs ends the process at once): a
-    // scan left behind keeps BlueZ looking for half a minute.
-    // SAFETY: prctl is async-signal-safe and touches nothing shared.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    let child = command
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("bluetoothctl: {error}"))?;
     // A scan already running is left to run out by itself: BlueZ keeps
@@ -227,6 +215,18 @@ fn start_scan(seconds: u32, longer: bool) -> Result<(), String> {
 /// Whether our scan is still running.
 pub fn scanning() -> bool {
     any_running(&mut scan_children().lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+/// Stops any scan now, from a home screen that is going down at once
+/// (health.rs): never waits for the list, which the crashing thread may
+/// hold, and never waits for the scans to end. Otherwise one left behind
+/// keeps BlueZ looking for half a minute.
+pub fn stop_scan_now() {
+    if let Ok(mut scans) = scan_children().try_lock() {
+        for child in scans.iter_mut() {
+            let _ = child.kill();
+        }
+    }
 }
 
 /// Stops the scan (the Settings page closed).

@@ -209,11 +209,13 @@ pub fn start(lock: &Path) -> bool {
         // there) or die of SIGSEGV. Nothing in the unwinding is needed.
         // The panic was printed to stderr, which keeps nothing back;
         // stdout may (a pipe is block-buffered), so it is flushed first.
-        // mpv and a Bluetooth scan die with this process
-        // (PR_SET_PDEATHSIG), and grabbed controllers and the virtual
+        // mpv dies with this process (PR_SET_PDEATHSIG; not for a
+        // Bluetooth scan, which is started from a thread that ends at once,
+        // so it is stopped here), and grabbed controllers and the virtual
         // keyboard go with its open files.
         if main {
             use std::io::Write;
+            crate::settings::bluetooth::stop_scan_now();
             let _ = std::io::stdout().flush();
             unsafe { libc::_exit(101) };
         }
