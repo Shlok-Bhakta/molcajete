@@ -143,6 +143,9 @@ struct Notice {
     /// two notices light exactly the same pixels.
     nudge: (f32, f32),
     since: Instant,
+    /// `since` on the clock that counts sleep, so one put up before the
+    /// machine slept can be told from one put up after (`sleep_tick`).
+    since_boot: Duration,
     shown: Presence,
 }
 
@@ -582,7 +585,7 @@ impl Home {
                 (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Presence::entering_at(motion::ENTER, motion::LEAVE, now))
             }
         };
-        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, shown });
+        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, since_boot: sleep::since_boot(), shown });
     }
 
     /// The corner's news, and a notice for a controller running low.
@@ -640,7 +643,17 @@ impl Home {
             self.sleep_after_stop = None;
             self.suspend();
         }
-        self.sleep.woke(Instant::now(), sleep::since_boot());
+        // Waking the machine is someone at the TV: the screen comes back
+        // from dim (idle.rs), and what was said as it went to sleep ("Going
+        // to sleep") is not said again. `Instant` stopped while it slept,
+        // so both would have carried on where they were.
+        if let Some(asleep) = self.sleep.woke(Instant::now(), sleep::since_boot()) {
+            self.last_input = Instant::now();
+            if self.notice.as_ref().is_some_and(|notice| sleep::from_before(notice.since_boot, asleep)) {
+                self.notice = None;
+            }
+            cx.notify();
+        }
         // Set before logind said this machine may not sleep: at its end it
         // would only stop the video. It is called off as soon as that is known.
         let refused = self.sleep_answer.load(Ordering::Relaxed) == quick::SLEEP_OFF;
