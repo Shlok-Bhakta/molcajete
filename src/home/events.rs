@@ -11,7 +11,8 @@ impl Home {
         match event {
             Event::Cast(cast) => self.cast(cast),
             Event::Code(attempt, code, link) => {
-                if attempt == self.connect_attempt {
+                // Not after signing in meanwhile (an earlier code approved).
+                if attempt == self.connect_attempt && self.jellyfin.is_none() {
                     self.connect_code = Some(code);
                     self.connect_link = Some(link);
                 }
