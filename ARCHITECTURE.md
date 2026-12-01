@@ -112,6 +112,35 @@ privilege. To measure a held scroll, start each one from the beginning of a
 shelf: one that reaches the end stops there, and the frames left look like
 a stall.
 
+## Opening things
+
+Measured on the TV from the press, with mpv's own events read on a second
+IPC client and 4K screenshots every 65 ms:
+
+- **A Jellyfin episode** goes to the spare mpv at once: no Jellyfin request
+  first (the source is the file on disk, or its stream URL), no mpv to start
+  or connect to. The file is open about 45 ms after the press, and the first
+  frame shows at about 130 ms. A resume starts at the keyframe before the
+  saved position (`hr-seek=no` for that file, `file_options`): a precise
+  start decoded every frame from that keyframe up to the saved second
+  first, and took 305 ms. Jellyfin still hears the saved position while
+  the video is just short of it (`Now::reported_position`), so a quick
+  stop never moves the bookmark back; the player's own seeks say `exact`.
+  The next episode follows the end of one in 100 to 135 ms.
+- **YouTube** spends nothing on our side: the helper and Chrome are started
+  23 ms after the press. Chrome takes 250 ms (700 ms cold) to reach its first
+  page, the shim is in 50 ms later, and YouTube's own page then needs 1 to 2
+  s more before its grid can be used. Each page gets a black background
+  before it runs, or about:blank flashes white across the TV for 300 ms.
+- **Waking from the dim or the screensaver**: the first press is handled
+  as a press (focus moves) within the frame, and the screen is back to full
+  brightness in about 270 ms. No press is lost.
+
+To test on guac outside a nested labwc, give every molcajete
+`MOLCAJETE_NO_CONTROLLERS=1` and `MOLCAJETE_MUTE=1`: one started on the real
+seat reads the real pads and grabs them (EVIOCGRAB) as if it were the home
+screen, and the TV's own home then gets no presses at all.
+
 ## How a press travels
 
 1. A controller: `input.rs` reads it with gilrs, turns sticks and the d-pad
