@@ -140,6 +140,7 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         let every = self.tick();
+        self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is
         // put away properly: its pads let go, and an update need not wait
         // for it.
@@ -181,6 +182,23 @@ impl Home {
             && self.last_input.elapsed() >= RESTART_AFTER_IDLE
             && self.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3));
         (every, restart)
+    }
+
+    /// Out of sight for a while (a game, a video, an app): only the pictures
+    /// the home screen will show on coming back keep their memory, in RAM
+    /// and on the graphics card, which a game may want. The rest are read
+    /// again if they are needed.
+    fn let_go_while_away(&mut self, cx: &mut Context<Self>) {
+        if self.screen.home_in_front() {
+            self.away = None;
+            return;
+        }
+        let (since, let_go) = self.away.get_or_insert_with(|| (Instant::now(), false));
+        if !*let_go && since.elapsed() >= LET_GO_AWAY {
+            *let_go = true;
+            let gone = self.pictures.update(cx, |pictures, cx| pictures.keep_only_last_frame(cx));
+            crate::timing::note(|| format!("away: let go of {} MB of pictures", gone / (1024 * 1024)));
+        }
     }
 }
 
