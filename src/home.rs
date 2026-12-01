@@ -207,6 +207,11 @@ pub struct Home {
     /// with the page a phone opens to approve it.
     connect_code: Option<String>,
     connect_link: Option<String>,
+    /// The Quick Connect attempt whose code is (or was last) shown. An
+    /// earlier one, given up on with B or replaced by a new code, still runs
+    /// out after five minutes: it must not then put away the code on screen
+    /// or say it failed.
+    connect_attempt: u64,
     /// Wakes the sign-in at start, which asks a server that is not answering
     /// again more and more slowly: a press on a Jellyfin tile asks at once.
     jellyfin_poke: Option<std::sync::mpsc::SyncSender<()>>,
@@ -282,7 +287,11 @@ pub struct Home {
 
 /// News from background work: Jellyfin sign-in and library loading.
 enum Event {
-    Code(String, String),
+    /// A Quick Connect code to show and the page to approve it on, for
+    /// attempt number `u64`.
+    Code(u64, String, String),
+    /// Quick Connect attempt number `u64` did not sign in.
+    ConnectFailed(u64, String),
     SignedIn(Session),
     /// Short lists, numbered by when they were asked for (see `ask_number`).
     Shelves(u64, Vec<MediaShelf>),
@@ -460,6 +469,7 @@ impl Home {
             jellyfin: None,
             connect_code: None,
             connect_link: None,
+            connect_attempt: 0,
             jellyfin_poke: None,
             connect_shown: None,
             events,

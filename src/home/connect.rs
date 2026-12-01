@@ -79,15 +79,18 @@ impl Home {
 
     pub(super) fn connect_jellyfin(&mut self) {
         let events = self.events.clone();
+        self.connect_attempt += 1;
+        let attempt = self.connect_attempt;
         std::thread::spawn(move || {
             let result = jellyfin::quick_connect_start().and_then(|(code, secret)| {
                 let link = format!("{}/web/#/quickconnect", jellyfin::phone_address());
-                let _ = events.unbounded_send(Event::Code(code, link));
+                let _ = events.unbounded_send(Event::Code(attempt, code, link));
                 jellyfin::quick_connect_finish(&secret)
             });
+            // A code approved after all is a sign-in whichever attempt it was.
             let _ = events.unbounded_send(match result {
                 Ok(session) => Event::SignedIn(session),
-                Err(error) => Event::Failed(error),
+                Err(error) => Event::ConnectFailed(attempt, error),
             });
         });
     }
