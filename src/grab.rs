@@ -173,7 +173,9 @@ impl Pad {
     /// Starts again from the buttons `held` now, after events were lost
     /// (SYN_DROPPED): nothing goes on repeating, and no Select or Start is
     /// counted down that has come up meanwhile. Sticks start again at rest.
-    pub fn resync(&mut self, held: impl Fn(KeyCode) -> bool) {
+    /// `pulled` is each analog trigger's position now (-1..1), if known: a
+    /// pull already latched stays so until let go, without toggling again.
+    pub fn resync(&mut self, held: impl Fn(KeyCode) -> bool, pulled: [Option<f32>; 2]) {
         self.select = held(KeyCode::BTN_SELECT);
         self.start = held(KeyCode::BTN_START);
         self.start_alone = false;
@@ -182,6 +184,10 @@ impl Pad {
         }
         self.triggers[0].0 = held(KeyCode::BTN_TL2);
         self.triggers[1].0 = held(KeyCode::BTN_TR2);
+        for (trigger, value) in self.triggers.iter_mut().zip(pulled) {
+            // Let go below a third, as in `input`.
+            trigger.1 = trigger.1 && value.is_some_and(|value| (value + 1.) / 2. > 0.33);
+        }
         self.dpad = None;
         self.left = Stick::default();
         self.right = Stick::default();
@@ -450,7 +456,7 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
     // Not blocking: after the kernel drops events (SYN_DROPPED), evdev reads
     // the state again, which empties the queue, then reads; that read would
     // wait for the next press, and closing the keyboard would not be seen.
-    let _ = device.set_nonblocking(true);
+    device.set_nonblocking(true)?;
 
     while open.load(Ordering::Relaxed) {
         // Wait up to 50 ms for input, so closing the keyboard is noticed
@@ -485,8 +491,13 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
                 }
             }
             // Start again from what is held now.
-            if lost && let Ok(keys) = device.get_key_state() {
-                pad.resync(|code| keys.contains(code));
+            // (If what is held cannot be read, nothing is: no repeat goes on.)
+            if lost {
+                let keys = device.get_key_state().ok();
+                let axes = device.get_abs_state().ok();
+                let pulled = [AbsoluteAxisCode::ABS_Z, AbsoluteAxisCode::ABS_RZ]
+                    .map(|axis| axes.as_ref().map(|state| scale(axis, state[axis.0 as usize].value)));
+                pad.resync(|code| keys.as_ref().is_some_and(|keys| keys.contains(code)), pulled);
             }
         }
         for key in pad.tick(Instant::now()) {
@@ -572,7 +583,7 @@ mod tests {
         press(&mut pad, KeyCode::BTN_DPAD_RIGHT, now);
         pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now);
         // Every release was lost; nothing is down now.
-        pad.resync(|_| false);
+        pad.resync(|_| false, [None, None]);
         assert!(pad.tick(now + ms(5_000)).is_empty() && pad.wait(now).is_none());
         // Select no longer counts: Start alone is Enter again.
         assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
@@ -581,7 +592,15 @@ mod tests {
         assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now), Some(Key::Move(Dir::Right)));
         // What is still held stays held.
         let mut held = Pad::default();
-        held.resync(|code| code == KeyCode::BTN_SELECT);
+        held.resync(|code| code == KeyCode::BTN_SELECT, [None, None]);
+        // A trigger let go during the drop toggles again on its next pull;
+        // one still pulled stays latched (no second toggle).
+        let mut triggers = Pad::default();
+        assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.), now), Some(Key::Shift));
+        triggers.resync(|_| false, [Some(-1.), None]);
+        assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 1.), now), Some(Key::Shift));
+        triggers.resync(|_| false, [Some(1.), None]);
+        assert_eq!(triggers.input(Input::Axis(AbsoluteAxisCode::ABS_Z, 0.9), now), None);
         assert_eq!(press(&mut held, KeyCode::BTN_START, now), Some(Key::Home));
     }
 
