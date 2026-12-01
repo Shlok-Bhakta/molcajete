@@ -130,21 +130,25 @@ struct Stick {
     y: f32,
     dir: Option<Dir>,
     repeat: Option<Repeat>,
+    /// After a catch-up read, the axes not reported since: until both have
+    /// been, the position may be partly out of date, and counts for nothing.
+    stale: [bool; 2],
 }
 
 impl Stick {
-    /// A stick at (`x`, `y`), counted in the direction it points, without
-    /// that counting as a move.
+    /// A stick after a catch-up read at (`x`, `y`): it counts again once both
+    /// its axes have reported since (one change may have been missed).
     fn at(x: f32, y: f32) -> Stick {
-        let mut stick = Stick::default();
-        stick.moved(true, x);
-        stick.moved(false, y);
-        stick
+        Stick { x, y, stale: [true, true], ..Stick::default() }
     }
 
     /// Moves one axis; returns the new direction when it changed.
     fn moved(&mut self, horizontal: bool, value: f32) -> Option<Option<Dir>> {
         if horizontal { self.x = value } else { self.y = value }
+        self.stale[usize::from(!horizontal)] = false;
+        if self.stale.contains(&true) {
+            return None;
+        }
         let dir = if self.x.abs() >= self.y.abs() {
             (self.x.abs() > TILT).then_some(if self.x > 0. { Dir::Right } else { Dir::Left })
         } else {
@@ -207,8 +211,10 @@ impl Pad {
         }
         self.hats = held.hats;
         self.dpad = None;
-        self.left = held.left.map_or_else(Stick::default, |(x, y)| Stick::at(x, y));
-        self.right = held.right.map_or_else(Stick::default, |(x, y)| Stick::at(x, y));
+        let (x, y) = held.left.unwrap_or_default();
+        self.left = Stick::at(x, y);
+        let (x, y) = held.right.unwrap_or_default();
+        self.right = Stick::at(x, y);
     }
 
     /// One event at `now`: the press it makes, if any.
@@ -800,6 +806,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stick_with_a_change_missed_at_the_catch_up_points_nowhere_it_did_not() {
+        let now = Instant::now();
+        let axis = |code, value, stamp| at(Input::Axis(code, value), stamp);
+        // The read saw X at the centre; X then went to the right just before
+        // the cutoff (skipped). A Y report alone must not make that an Up.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, || Held { taken: ms(10), left: Some((0., 0.)), ..Held::default() });
+        assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 9)], now, || unreachable!()).is_empty());
+        assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_Y, -0.8, 11)], now, || unreachable!()).is_empty());
+        // Once X reports again, the stick is where it really is.
+        assert_eq!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 12)], now, || unreachable!()), vec![Key::Move(Dir::Right)]);
+    }
+
+    #[test]
     fn on_the_monotonic_clock_older_events_are_skipped_however_late_they_are_read() {
         let now = Instant::now();
         let mut pad = Pad::default();
@@ -834,8 +854,9 @@ mod tests {
         // Select no longer counts: Start alone is Enter again.
         assert_eq!(press(&mut pad, KeyCode::BTN_START, now), None);
         assert_eq!(pad.input(Input::Button(KeyCode::BTN_START, false), now), Some(Key::Enter));
-        // A stick at rest now moves on its next push.
-        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now), Some(Key::Move(Dir::Right)));
+        // A stick moves again once both its axes have reported since.
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), now), None);
+        assert_eq!(pad.input(Input::Axis(AbsoluteAxisCode::ABS_Y, 0.), now), Some(Key::Move(Dir::Right)));
         // What is still held stays held.
         let mut held = Pad::default();
         held.resync(&holding(&[KeyCode::BTN_SELECT]));
