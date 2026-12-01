@@ -27,6 +27,11 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.open_keyboard(cx));
             });
         }
+        // For tests: a phone casting this query (dial.rs), as the home
+        // screen starts. A test copy only says what it would open.
+        if let Ok(query) = std::env::var("MOLCAJETE_PREVIEW_CAST") {
+            let _ = self.events.unbounded_send(Event::Cast(crate::dial::Cast::Launch(query)));
+        }
         // For screenshots: the player's controls over a made-up episode, with
         // no mpv and nothing sent to Jellyfin. The value picks the scene.
         if let Ok(scene) = std::env::var("MOLCAJETE_PREVIEW_PLAYER") {

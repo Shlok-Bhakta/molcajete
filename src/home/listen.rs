@@ -27,6 +27,10 @@ impl Home {
         }
         self.settle_opening();
         crate::dial::RUNNING.store(self.screen.youtube_open(), Ordering::Relaxed);
+        // The cast's YouTube is up: from now on its end is just its end.
+        if self.screen.youtube_open() {
+            self.cast_waiting = None;
+        }
         let player_in_front = self.screen.player_in_front();
         // Only a change in what the watcher sees moves the
         // controls: mpv's first report may already have put

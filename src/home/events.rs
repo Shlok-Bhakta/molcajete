@@ -10,6 +10,12 @@ impl Home {
     pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Cast(cast) => self.cast(cast),
+            Event::CastEnded(number, code) => {
+                if self.cast_waiting == Some(number) {
+                    self.cast_waiting = None;
+                    self.notify("YouTube did not start", cast_failure(code), RED);
+                }
+            }
             Event::Code(attempt, code, link) => {
                 // Not after signing in meanwhile (an earlier code approved).
                 if attempt == self.connect_attempt && self.jellyfin.is_none() {
@@ -198,5 +204,29 @@ impl Home {
             }
         }
         cx.notify();
+    }
+}
+
+/// Why a cast's YouTube ended before its window showed, from its helper's
+/// exit code (127 and 126 as from a shell: see youtube::run_helper).
+fn cast_failure(code: Option<i32>) -> &'static str {
+    match code {
+        Some(127) => "Chrome is not installed",
+        Some(126) => "Chrome cannot run",
+        _ => "It closed before it opened",
+    }
+}
+
+#[cfg(test)]
+mod cast_tests {
+    use super::cast_failure;
+
+    #[test]
+    fn a_cast_that_did_not_start_says_why() {
+        assert_eq!(cast_failure(Some(127)), "Chrome is not installed");
+        assert_eq!(cast_failure(Some(126)), "Chrome cannot run");
+        assert_eq!(cast_failure(Some(1)), "It closed before it opened");
+        // Killed by a signal: no code.
+        assert_eq!(cast_failure(None), "It closed before it opened");
     }
 }
