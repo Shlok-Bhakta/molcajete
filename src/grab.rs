@@ -424,6 +424,8 @@ fn read(mut device: Device, open: &AtomicBool, send: &UnboundedSender<Key>) -> s
     };
     // Select may still be held from the Select + Y that opened the keyboard;
     // Y again then closes it. Start held already makes Select + Start too.
+    // (Reading what is held drops the key events queued before it, in the
+    // kernel, so the two never disagree.)
     let held = device.get_key_state().ok();
     let down = |code| held.as_ref().is_some_and(|keys| keys.contains(code));
     let mut pad = Pad { select: down(KeyCode::BTN_SELECT), start: down(KeyCode::BTN_START), ..Pad::default() };
