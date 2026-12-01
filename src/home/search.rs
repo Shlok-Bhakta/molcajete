@@ -493,7 +493,7 @@ impl Home {
         }
     }
 
-    fn close_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_search(&mut self, cx: &mut Context<Self>) {
         if let Some(mut search) = self.search.take() {
             // Downloads for its results stop.
             search.asked.fetch_add(1, Ordering::Relaxed);
