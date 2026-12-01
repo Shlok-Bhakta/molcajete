@@ -67,6 +67,15 @@ impl Home {
         let number = self.cast_watch.start(command.is_some());
         if command.is_some() {
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
+            // The cast's YouTube takes the place of one its tile was
+            // opening: that one is closed for it (stop_and_wait), and its
+            // quick end is not a YouTube that failed to start. Nor is its
+            // window still on its way, if it was the last thing started.
+            let latest = self.opening.iter().max_by_key(|(_, _, at)| *at).map(|(find, _, _)| find.app_id.clone());
+            if latest.as_deref() == Some(youtube::APP_ID) {
+                windows::handed_over_nothing();
+            }
+            self.opening.retain(|(find, _, _)| find.app_id != youtube::APP_ID);
             // Coming home a moment ago must not pull the home screen back
             // over the cast.
             self.stay_home = None;

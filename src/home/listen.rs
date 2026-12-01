@@ -95,8 +95,15 @@ impl Home {
                 self.open_keyboard(cx);
             }
         } else if nav == Nav::HomeButton && self.home_in_front() {
-            // Already home: the home button opens quick settings.
-            self.toggle_quick(cx);
+            // Already home: the home button opens quick settings. Not while
+            // an app just started is on its way, which would cover them
+            // a moment later: it says what is coming instead. (X on the
+            // tile stops waiting for it, as ever.)
+            let opening = super::apps::opening_title(&self.opening, self.shelves.iter().flat_map(|shelf| &shelf.items));
+            match opening.filter(|_| !self.quick_in_front()) {
+                Some(title) => self.notify(format!("{title} is opening"), "X on its tile stops waiting for it", LAVENDER),
+                None => self.toggle_quick(cx),
+            }
         } else if go_home {
             // A video mpv says is playing counts as in front even
             // before the watcher has seen it.
