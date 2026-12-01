@@ -208,7 +208,9 @@ const TICK: Duration = Duration::from_millis(400);
 
 pub fn watch() -> UnboundedReceiver<Snapshot> {
     let (send, receive) = unbounded();
-    std::thread::Builder::new()
+    // Out of threads (or memory): carry on without it rather than take the
+    // home screen down; what is in front is not followed.
+    if let Err(error) = std::thread::Builder::new()
         .name("windows".into())
         .spawn(move || {
             let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default() };
@@ -245,7 +247,9 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                 std::thread::sleep(TICK);
             }
         })
-        .expect("spawn window thread");
+    {
+        eprintln!("molcajete: could not start the window thread: {error}");
+    }
     receive
 }
 

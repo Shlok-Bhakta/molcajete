@@ -376,10 +376,14 @@ pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser
         std::mem::forget(send_browse);
         return Controllers { nav, browse };
     }
-    std::thread::Builder::new()
+    // Out of threads (or memory): carry on without it rather than take the
+    // home screen down: no controllers are read, but a keyboard still works.
+    if let Err(error) = std::thread::Builder::new()
         .name("controllers".into())
         .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, preview))
-        .expect("spawn controller thread");
+    {
+        eprintln!("molcajete: could not start the controller thread: {error}");
+    }
     Controllers { nav, browse }
 }
 

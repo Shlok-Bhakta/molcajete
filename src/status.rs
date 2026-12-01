@@ -204,7 +204,9 @@ pub fn read() -> Status {
 
 /// Reads the status now and then every `EVERY`, until `send` says stop.
 pub fn watch(send: impl Fn(Status) -> bool + Send + 'static) {
-    std::thread::Builder::new()
+    // Out of threads (or memory): carry on without it rather than take the
+    // home screen down; the corner shows no network or batteries.
+    if let Err(error) = std::thread::Builder::new()
         .name("status".into())
         .spawn(move || {
             loop {
@@ -214,7 +216,9 @@ pub fn watch(send: impl Fn(Status) -> bool + Send + 'static) {
                 std::thread::sleep(EVERY);
             }
         })
-        .expect("spawn status thread");
+    {
+        eprintln!("molcajete: could not start the status thread: {error}");
+    }
 }
 
 /// How low a controller's battery is.
