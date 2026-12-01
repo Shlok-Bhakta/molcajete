@@ -81,7 +81,9 @@ impl Home {
 
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
-        self.playback = None;
+        if let Some(playback) = self.playback.take() {
+            self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));
+        }
         if let Some(handle) = self.player.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             // The controls window's pictures and drawing were freed with it:

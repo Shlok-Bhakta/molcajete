@@ -171,6 +171,9 @@ impl Home {
             // with the last of its position, would be lost.
             && self.player.is_none()
             && self.playback.is_none()
+            // Nor before the last one's final reports have gone (or been
+            // waited on long enough).
+            && self.reports_pending.is_none_or(|(_, until)| Instant::now() >= until)
             && self.screen.home_in_front()
             // Not while something just started is on its way:
             // the new copy would take the TV from it.

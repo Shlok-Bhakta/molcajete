@@ -95,6 +95,9 @@ const KEPT_LIBRARIES: &str = "libraries";
 const NOTICE_TIME: Duration = Duration::from_secs(7);
 /// A ready update restarts the home screen only after this long without input.
 const RESTART_AFTER_IDLE: Duration = Duration::from_secs(4);
+/// How long an update's restart waits, at most, for a closed video's last
+/// reports to reach Jellyfin: four tries of 30 s and the pauses between.
+const REPORTS_WAIT: Duration = Duration::from_secs(150);
 /// After handing the screen to an app, the pads are left to it for this long
 /// even if the app's window has not come up yet.
 const HAND_OVER: Duration = Duration::from_secs(2);
@@ -262,6 +265,10 @@ pub struct Home {
     /// Set while a video stops before sleeping: which playback, and until
     /// when to wait for it.
     sleep_after_stop: Option<(Option<u64>, Instant)>,
+    /// The last video closed, until its final reports (with the position
+    /// "Continue watching" is made from) have gone, and until when to wait
+    /// for them: an update's restart would cut them off.
+    reports_pending: Option<(u64, Instant)>,
     /// What logind last said about sleeping (`quick::SLEEP_ASKING`...),
     /// asked when quick settings open.
     sleep_answer: Arc<AtomicU8>,
@@ -481,6 +488,7 @@ impl Home {
             status: status::Status::default(),
             low_batteries: status::LowWatch::kept(),
             sleep_after_stop: None,
+            reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
             sleep_asks: Arc::new(AtomicU64::new(0)),
