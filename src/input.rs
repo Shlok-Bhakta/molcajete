@@ -177,6 +177,10 @@ fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Recei
 
 /// How often the grab on the pads is brought in line with what is in front.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
+/// For this long after a pad's last event its thread wakes every 30 ms (a
+/// press may have opened the keyboard); after that, every `IDLE_WAIT`.
+const LIVELY_FOR: Duration = Duration::from_secs(2);
+const IDLE_WAIT: Duration = Duration::from_millis(200);
 
 /// How far a stick has to tilt before it counts as a direction.
 const TILT: f32 = 0.6;
@@ -433,7 +437,9 @@ fn read_pads(
         None => {
             let mut wait = Duration::from_secs(1);
             loop {
-                match Gilrs::new() {
+                // No force feedback: nothing here rumbles, and gilrs runs a
+                // thread for it that wakes 20 times a second for ever.
+                match gilrs::GilrsBuilder::new().with_force_feedback(false).build() {
                     Ok(gilrs) => {
                         pad_files();
                         break Some(gilrs);
@@ -461,6 +467,9 @@ fn read_pads(
     // The pad whose A last pressed the browser's mouse button.
     let mut pressed_by: Option<PadId> = None;
     let mut logged_at = Instant::now();
+    // When a pad last said anything: shortly after, the keyboard may open
+    // (a press opens it) and its grab must follow at once.
+    let mut last_event = Instant::now();
 
     loop {
         // The pointer is in use while the browser is in front and the
@@ -513,16 +522,29 @@ fn read_pads(
             continue;
         }
         // Wake for the next repeat that is due, or every 30 ms to notice the
-        // keyboard opening.
+        // keyboard opening, for a while after any press. Idle, every
+        // `IDLE_WAIT`: what else changes the grab (the home screen coming
+        // forward or stepping back, the browser in front) can wait that long.
         let now = Instant::now();
         let steering = pointing && pads.values().any(|pad| pointer::tilted(pad.x, pad.y) || pointer::tilted(pad.rx, pad.ry));
+        let lively = pointing || now.duration_since(last_event) < LIVELY_FOR;
         let wait = pads
             .values()
             .flat_map(|pad| pad.stick.iter().chain(&pad.dpad))
             .map(|held| held.wait(now))
-            .fold(if steering { pointer::TICK } else { Duration::from_millis(30) }, Duration::min);
+            .fold(
+                if steering {
+                    pointer::TICK
+                } else if lively {
+                    Duration::from_millis(30)
+                } else {
+                    IDLE_WAIT
+                },
+                Duration::min,
+            );
         if let Some((id, event)) = next_event(gilrs.as_mut(), preview.as_ref(), wait) {
             let now = Instant::now();
+            last_event = now;
             let pad = pads.entry(id).or_default();
             match event {
                 Ev::Pressed(button) => {

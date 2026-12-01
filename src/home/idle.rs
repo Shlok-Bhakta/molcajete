@@ -78,7 +78,15 @@ impl Home {
     /// a second while the pan runs, twice a second otherwise (the drift and
     /// the clock need no more).
     pub(super) fn tick(&self) -> Duration {
-        if self.idle_for() >= waits().pan { Duration::from_millis(250) } else { Duration::from_millis(500) }
+        // Out of sight with no video of its own, nothing it shows moves: the
+        // sleep timer and the minute away need no more than a second.
+        if !self.screen.home_in_front() && self.player.is_none() {
+            Duration::from_secs(1)
+        } else if self.idle_for() >= waits().pan {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(500)
+        }
     }
 
     /// The picture for turn `turn` of the dimmed screen: the shelves'
