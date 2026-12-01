@@ -35,6 +35,11 @@ impl CastWatch {
         self.casts
     }
 
+    /// Whether a cast's YouTube is open or on its way (until it ends).
+    pub fn waiting(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Cast number `number`'s YouTube ended: why it did not start, if it
     /// ended before it could have. An older cast's YouTube (closed for a
     /// newer one), or one after a stop, is no news.
@@ -104,5 +109,18 @@ mod tests {
     fn the_reasons() {
         assert_eq!(why(Ended::Exit(secs(0), Some(126))), "Chrome cannot run");
         assert_eq!(why(Ended::Exit(secs(0), None)), "It closed before it opened");
+    }
+
+    #[test]
+    fn a_cast_is_waited_on_until_its_youtube_ends() {
+        let mut watch = CastWatch::default();
+        assert!(!watch.waiting());
+        let cast = watch.start(true);
+        assert!(watch.waiting());
+        assert_eq!(watch.ended(cast, Ended::Exit(secs(600), Some(0))), None);
+        assert!(!watch.waiting());
+        // A stop waits on nothing.
+        watch.start(false);
+        assert!(!watch.waiting());
     }
 }

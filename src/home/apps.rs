@@ -106,8 +106,10 @@ impl Home {
                 self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
                 windows::bring_forward(find.front(&self.screen.windows))
             }
-            // Already on its way: a second press would start it twice.
+            // Already on its way: a second press would start it twice. So
+            // is YouTube while a phone's cast is opening it.
             _ if self.opening_now(item) => {}
+            _ if item.window.as_ref().is_some_and(|find| find.app_id == youtube::APP_ID) && self.cast_watch.waiting() => {}
             _ if !item.command.is_empty() => {
                 // Only an app with a window to wait for (not, say, Steam's
                 // downloads page) is shown as opening.
