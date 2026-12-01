@@ -26,6 +26,9 @@ pub(super) static SPARE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomi
 /// kept then, so its memory (about 230 MB, and 260 MB on the graphics
 /// card) is the game's.
 pub(super) static SPARE_RESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many ready spares a rest has closed: a spare's thread tells from it
+/// that it was closed, not that it died.
+pub(super) static REST_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Numbers the spares' sockets.
 pub(super) static SPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -54,6 +57,7 @@ pub fn rest_spare_player(resting: bool) {
     // answers (`run_spare`).
     if matches!(*held, Spare::Ready { .. }) {
         *held = Spare::None;
+        REST_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         changed.notify_all();
     }
 }
@@ -115,6 +119,10 @@ pub(super) fn run_spare() {
     let stream = connect(&mpv, &socket, &gone);
     // Offered only once it answers: a video chosen meanwhile waits for it,
     // and one chosen if it never does starts an mpv of its own.
+    // The rest closings counted when it was offered, and whether it was not
+    // offered at all for resting: its end tells a closing from a death.
+    let mut drops = REST_DROPS.load(std::sync::atomic::Ordering::Relaxed);
+    let mut closed_for_rest = false;
     let first = if stream.is_some() {
         let (hand, handed) = mpsc::channel();
         // Not if it has already exited: its reaper, which says so first,
@@ -123,6 +131,8 @@ pub(super) fn run_spare() {
         let mut held = spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // Nor while resting: its hand dropped, it closes at once.
         let resting = SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed);
+        drops = REST_DROPS.load(std::sync::atomic::Ordering::Relaxed);
+        closed_for_rest = resting;
         *held = if gone.load(std::sync::atomic::Ordering::Relaxed) || resting { Spare::None } else { Spare::Ready { mpv: mpv.clone(), hand } };
         changed.notify_all();
         drop(held);
@@ -135,15 +145,42 @@ pub(super) fn run_spare() {
     };
     let used = first.is_some();
     run(&mpv, stream, first, &gone, on_exit);
-    // A spare that was used, even if stopped before its video loaded, gets
-    // a successor (the reaper only sees videos that loaded). One that died
-    // unused (mpv crashed or was killed) is tried again after a pause. One
-    // closed to rest is started again when the rest ends.
-    if used {
-        SPARE_DEATHS.store(0, std::sync::atomic::Ordering::Relaxed);
-        start_spare();
-    } else if !SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed) {
-        retry_spare(born.elapsed());
+    let rested = closed_for_rest || REST_DROPS.load(std::sync::atomic::Ordering::Relaxed) != drops;
+    match after_spare(used, rested, SPARE_RESTING.load(std::sync::atomic::Ordering::Relaxed)) {
+        AfterSpare::Successor => {
+            SPARE_DEATHS.store(0, std::sync::atomic::Ordering::Relaxed);
+            start_spare();
+        }
+        AfterSpare::Retry => retry_spare(born.elapsed()),
+        AfterSpare::Wait => {}
+    }
+}
+
+/// What follows a spare's end.
+#[derive(Debug, PartialEq)]
+pub(super) enum AfterSpare {
+    /// Another, now.
+    Successor,
+    /// Another after a pause, longer for each quick death in a row.
+    Retry,
+    /// None until the rest ends (`rest_spare_player`).
+    Wait,
+}
+
+/// What follows a spare that ended, `used` for a video or not, `rested`
+/// (closed by a rest) or not, with the spare resting now or not. One used,
+/// even if stopped before its video loaded, gets a successor (the reaper
+/// only sees videos that loaded). One that died unused (mpv crashed or was
+/// killed) is tried again after a pause. One closed to rest waits for the
+/// rest to end, or, if it has already ended (home came back while it was
+/// still closing, and a new spare found the player slot taken), is followed
+/// at once rather than counted as a death.
+pub(super) fn after_spare(used: bool, rested: bool, resting: bool) -> AfterSpare {
+    match (used, rested, resting) {
+        (true, ..) => AfterSpare::Successor,
+        (false, _, true) => AfterSpare::Wait,
+        (false, true, false) => AfterSpare::Successor,
+        (false, false, false) => AfterSpare::Retry,
     }
 }
 

@@ -992,4 +992,22 @@ mod tests {
             assert_eq!(read_options(&file_options(0, &title, &[]))[1].1, title);
         }
     }
+
+    #[test]
+    fn a_spare_closed_for_a_rest_comes_back_at_once_once_the_rest_is_over() {
+        use spare::{AfterSpare, after_spare};
+        // Used for a video: the next one at once.
+        assert_eq!(after_spare(true, false, false), AfterSpare::Successor);
+        assert_eq!(after_spare(true, true, true), AfterSpare::Successor);
+        // Died unused: again after a pause, so an mpv that cannot start is
+        // not started over and over.
+        assert_eq!(after_spare(false, false, false), AfterSpare::Retry);
+        // Closed for a rest that goes on: none until it ends.
+        assert_eq!(after_spare(false, true, true), AfterSpare::Wait);
+        assert_eq!(after_spare(false, false, true), AfterSpare::Wait);
+        // Closed for a rest that ended while it was still closing (home came
+        // back within its quit grace, and the new spare found the slot
+        // taken): the next one now, not as a death 5 s later.
+        assert_eq!(after_spare(false, true, false), AfterSpare::Successor);
+    }
 }
