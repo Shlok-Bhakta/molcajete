@@ -46,11 +46,7 @@ fn brightness(picture: &PathBuf) -> f32 {
             known.insert(picture.clone(), None);
             let picture = picture.clone();
             std::thread::spawn(move || {
-                let value = mean_light(&picture).map(|light| {
-                    // Showing at opacity o over black scales the encoded
-                    // values by o, so the light by about o^2.2.
-                    if light > MEAN_LIGHT { BRIGHTNESS.min((MEAN_LIGHT / light).powf(1. / 2.2)) } else { BRIGHTNESS }
-                });
+                let value = mean_light(&picture).map(brightness_for);
                 if let Ok(mut known) = measured.lock() {
                     known.insert(picture, Some(value.unwrap_or(BRIGHTNESS)));
                 }
@@ -58,6 +54,13 @@ fn brightness(picture: &PathBuf) -> f32 {
             BRIGHTNESS
         }
     }
+}
+
+/// How strongly to show a picture whose mean light is `light`.
+fn brightness_for(light: f32) -> f32 {
+    // Showing at opacity o over black scales the encoded values by o, so
+    // the light by about o^2.2.
+    if light > MEAN_LIGHT { BRIGHTNESS.min((MEAN_LIGHT / light).powf(1. / 2.2)) } else { BRIGHTNESS }
 }
 
 /// The mean relative luminance of a picture, from a small copy of it.
@@ -205,5 +208,85 @@ impl Backdrop {
             .children(waiting.map(|path| picture(path, 0.)))
             .children(self.layers.iter().map(|layer| picture(layer.picture.clone(), layer.shown.now() * brightness(&layer.picture))))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn on_screen(backdrop: &Backdrop) -> Vec<(&str, f32)> {
+        backdrop.layers.iter().map(|layer| (layer.picture.to_str().unwrap(), layer.shown.now())).collect()
+    }
+
+    #[test]
+    fn a_bright_picture_is_dimmed_to_the_light_of_a_typical_one() {
+        assert_eq!(brightness_for(0.05), BRIGHTNESS);
+        assert_eq!(brightness_for(MEAN_LIGHT), BRIGHTNESS);
+        for light in [0.5, 0.8, 1.] {
+            let shown = brightness_for(light);
+            assert!(shown < BRIGHTNESS);
+            assert!((shown.powf(2.2) * light - MEAN_LIGHT).abs() < 0.001, "{light} shows at {shown}");
+        }
+    }
+
+    #[test]
+    fn the_light_of_a_picture_is_read_from_its_pixels() {
+        let folder = std::env::temp_dir().join(format!("molcajete-backdrop-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (white, black, broken) = (folder.join("white.png"), folder.join("black.png"), folder.join("broken.png"));
+        image::RgbImage::from_pixel(300, 200, image::Rgb([255, 255, 255])).save(&white).unwrap();
+        image::RgbImage::from_pixel(300, 200, image::Rgb([0, 0, 0])).save(&black).unwrap();
+        std::fs::write(&broken, b"not a picture").unwrap();
+        let (white, black, broken, missing) = (mean_light(&white), mean_light(&black), mean_light(&broken), mean_light(&folder.join("none.png")));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!((white.unwrap() - 1.).abs() < 0.01, "{white:?}");
+        assert!(black.unwrap() < 0.01, "{black:?}");
+        assert_eq!((broken, missing), (None, None));
+    }
+
+    #[test]
+    fn a_picture_comes_up_only_once_focus_has_rested() {
+        let mut backdrop = Backdrop::new();
+        let a = PathBuf::from("/nowhere/a.jpg");
+        backdrop.want(Some(&a));
+        assert!(backdrop.settle(LONG, Duration::ZERO), "still waiting");
+        assert!(backdrop.layers.is_empty());
+        // Asking again keeps its place in the wait.
+        let since = backdrop.wanted_since;
+        backdrop.want(Some(&a));
+        assert_eq!(backdrop.wanted_since, since);
+        assert!(!backdrop.settle(Duration::ZERO, Duration::ZERO));
+        assert_eq!(on_screen(&backdrop), [("/nowhere/a.jpg", 1.)]);
+        assert!(!backdrop.settle(Duration::ZERO, Duration::ZERO), "nothing more to do");
+    }
+
+    #[test]
+    fn going_back_to_a_fading_picture_picks_it_up_where_it_is() {
+        let mut backdrop = Backdrop::new();
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        backdrop.show(Some(a.clone()), Duration::ZERO);
+        backdrop.show(Some(b.clone()), LONG);
+        backdrop.show(Some(a.clone()), LONG);
+        let layers = on_screen(&backdrop);
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[1].0, "a", "the picture asked for is on top");
+        assert!(layers[1].1 > 0.99, "a picks up from where it was, not from nothing: {layers:?}");
+    }
+
+    #[test]
+    fn at_most_three_pictures_are_kept_and_black_fades_them_all_out() {
+        let mut backdrop = Backdrop::new();
+        for name in ["a", "b", "c", "d"] {
+            backdrop.show(Some(PathBuf::from(name)), LONG);
+        }
+        assert_eq!(on_screen(&backdrop).iter().map(|layer| layer.0).collect::<Vec<_>>(), ["b", "c", "d"]);
+        assert!(backdrop.moving());
+        backdrop.show(None, Duration::ZERO);
+        assert_eq!(backdrop.current, None);
+        assert!(!backdrop.moving());
+        assert!(backdrop.layers.is_empty(), "faded layers are dropped");
     }
 }
