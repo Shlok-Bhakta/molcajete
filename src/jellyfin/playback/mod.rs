@@ -306,6 +306,9 @@ pub enum PlayerEvent {
 /// sheets and kept in `~/.cache/molcajete/trickplay`. Downloads the sheet the
 /// first time; call it off the interface thread.
 pub fn preview(session: &Session, id: &str, trickplay: &Trickplay, at: f64) -> Option<PathBuf> {
+    if !super::safe_id(id) {
+        return None;
+    }
     let index = ((at / trickplay.interval) as u32).min(trickplay.count.saturating_sub(1));
     // Jellyfin's numbers, so never divide by a zero from it.
     let per_sheet = trickplay.columns.checked_mul(trickplay.rows).filter(|count| *count > 0)?;

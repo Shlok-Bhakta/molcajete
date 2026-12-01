@@ -168,7 +168,7 @@ pub(super) fn list(value: &Value) -> Vec<Value> {
 /// left out (and can be fetched later from `Media::art`), so long lists read
 /// quickly.
 pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
-    let id = item["Id"].as_str()?.to_string();
+    let id = item["Id"].as_str().filter(|id| safe_id(id))?.to_string();
     let kind = item["Type"].as_str().unwrap_or("");
     let name = item["Name"].as_str().unwrap_or("").to_string();
     let (title, line) = match kind {
@@ -261,8 +261,8 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
     Some(Media {
         id,
         kind: kind.to_string(),
-        series_id: item["SeriesId"].as_str().map(String::from),
-        season_id: item["SeasonId"].as_str().map(String::from),
+        series_id: item["SeriesId"].as_str().filter(|id| safe_id(id)).map(String::from),
+        season_id: item["SeasonId"].as_str().filter(|id| safe_id(id)).map(String::from),
         title,
         line,
         tile,
@@ -438,6 +438,9 @@ fn picture_name(owner: &str, kind: &str, tag: Option<&str>, width: u32) -> Strin
 /// left: the same picture can come with another tag from another list, and
 /// shelves remembered from last time may still show them.
 pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, token: Option<&str>, download: bool) -> Option<PathBuf> {
+    if !safe_id(owner) {
+        return None;
+    }
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/jellyfin");
     let path = dir.join(picture_name(owner, kind, tag, width));
     if path.exists() {
@@ -545,7 +548,7 @@ fn prune_in(dir: &std::path::Path, cap: u64, now: std::time::SystemTime) -> Vec<
 mod tests {
     use serde_json::json;
 
-    use super::{MediaShelf, encode, list, media, picture_name, prune_in, searchable};
+    use super::{MediaShelf, encode, list, media, picture, picture_name, prune_in, searchable};
 
     /// Seconds in Jellyfin's ticks.
     fn ticks(seconds: u64) -> u64 {
@@ -679,5 +682,19 @@ mod tests {
             searchable(&text);
             encode(&text);
         }
+    }
+
+    #[test]
+    fn an_id_that_could_leave_the_cache_makes_no_tile_and_no_file() {
+        let good = "c44023ab28dd496abd8bfea87dc06c11";
+        assert!(media(&json!({"Id": good, "Type": "Movie"}), None, false).is_some());
+        assert!(media(&json!({"Id": "0c419071-40d8-02bb-5843-0fed7e2cd79e", "Type": "Movie"}), None, false).is_some());
+        for bad in ["../../.bashrc", "a/b", "x?api_key=1", "..", "", "a b", "é", &"a".repeat(65)] {
+            assert!(media(&json!({"Id": bad, "Type": "Movie"}), None, false).is_none(), "{bad:?}");
+            assert_eq!(picture(bad, "Primary", Some("t"), 480, None, true), None, "{bad:?}");
+        }
+        // A bad series or season id is dropped; the episode itself stays.
+        let episode = media(&json!({"Id": good, "Type": "Episode", "SeriesId": "../s", "SeasonId": "s/1"}), None, false).unwrap();
+        assert_eq!((episode.series_id, episode.season_id), (None, None));
     }
 }

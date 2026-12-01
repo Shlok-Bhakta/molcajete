@@ -81,6 +81,13 @@ pub const SIGNED_OUT: &str = "Jellyfin sign-in expired";
 /// proxy in front of a server that went away, which says the same).
 const NOT_FOUND: &str = "Jellyfin could not find it";
 
+/// Whether `id`, from the server, is fit to go into a file name or a link:
+/// Jellyfin's ids are hex GUIDs. One holding `/`, `..` or `?` would reach
+/// outside the picture cache or change the request.
+pub(crate) fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 /// Whether a failed request says the sign-in was revoked, so the home screen
 /// signs out now rather than at the next start.
 pub fn signed_out(error: &str) -> bool {
