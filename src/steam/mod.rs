@@ -272,6 +272,13 @@ pub fn fetch_logo(id: &str) -> Option<bool> {
                 if image::guess_format(&bytes).ok() != Some(image::ImageFormat::Png) {
                     continue;
                 }
+                // A PNG cut short is a failed read, not "no logo": it would
+                // be kept and shown empty, and a marker would stop the
+                // whole one being fetched for a week.
+                if !crate::jellyfin::whole_picture(&bytes) {
+                    reached = false;
+                    continue;
+                }
                 let path = dir.join(format!("{id}.png"));
                 let saved = fs::create_dir_all(&dir).and_then(|()| crate::library::write_atomic(&path, |temp| fs::write(temp, &bytes)));
                 answered(id);

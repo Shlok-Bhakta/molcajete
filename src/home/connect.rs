@@ -128,7 +128,11 @@ impl Home {
                 let asked = ask_number();
                 // Their tiles with no picture yet, fetched once they are up.
                 let mut first = Vec::new();
-                let read = match jellyfin::shelves(&session) {
+                // The short lists as last shown (kept on each read the home
+                // screen took, this one's or a newer one's after a video),
+                // for one that cannot be read now.
+                let lists = jellyfin::kept_shelves(&session, KEPT_LISTS).unwrap_or_default();
+                let read = match jellyfin::shelves(&session, &lists) {
                     Ok(shelves) => {
                         first = browse::missing_tiles(&shelves);
                         events.unbounded_send(Event::Shelves(asked, shelves)).is_ok()

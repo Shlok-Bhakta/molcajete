@@ -242,10 +242,14 @@ impl Render for Home {
         let long_title = text_width(&focused.title) > 22;
         let title = match focused.game.as_ref().and_then(|game| logo::shown(&game.id)) {
             Some(logo) => logo.view(k),
+            // Two lines at most, cut short past that: a title of hundreds
+            // of letters would otherwise fill the screen over the shelves.
             None => div()
                 .max_w(u(1000.))
                 .line_height(gpui::relative(1.05))
                 .text_size(u(if long_title { 66. } else { 92. }))
+                .line_clamp(2)
+                .text_ellipsis()
                 .text_color(rgb(TEXT))
                 .child(focused.title.clone())
                 .into_any_element(),
@@ -291,7 +295,13 @@ impl Render for Home {
                                             rgb(GREEN),
                                         )
                                     } else {
-                                        div().text_size(u(32.)).text_color(rgb(SUBTEXT)).child(focused.line.clone())
+                                        div()
+                                            .max_w(u(1400.))
+                                            .text_size(u(32.))
+                                            .line_clamp(1)
+                                            .text_ellipsis()
+                                            .text_color(rgb(SUBTEXT))
+                                            .child(focused.line.clone())
                                     }
                                     ),
                             )

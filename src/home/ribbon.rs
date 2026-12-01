@@ -335,38 +335,28 @@ impl Home {
                         .child(item.title.clone()),
                 )
                 .into_any_element(),
-            // The picture is cropped to the tile, never spilling past the ring.
-            (None, Some(tile)) => div()
-                .size_full()
-                .overflow_hidden()
-                .rounded(u(14.))
-                // Children are clipped to a rectangle, so the picture
-                // rounds its own corners.
-                .child(img(tile.clone()).size_full().rounded(u(14.)).object_fit(ObjectFit::Fill))
-                .into_any_element(),
-            // No picture (yet): the name, kept inside the tile however long.
-            (None, None) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(u(20.))
-                .overflow_hidden()
-                .rounded(u(14.))
-                .border_2()
-                .border_color(rgb(OVERLAY))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_center()
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .line_height(gpui::relative(1.05))
-                        .text_size(u(if super::view::text_width(&item.title) > 16 { 30. } else { 40. }))
-                        .text_color(rgb(TEXT))
-                        .child(item.title.clone()),
-                )
-                .into_any_element(),
+            // The picture is cropped to the tile, never spilling past the
+            // ring. One that cannot be read (cut short, or not a picture)
+            // shows the name instead of an empty tile.
+            (None, Some(tile)) => {
+                let title = item.title.clone();
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .rounded(u(14.))
+                    // Children are clipped to a rectangle, so the picture
+                    // rounds its own corners.
+                    .child(
+                        img(tile.clone())
+                            .size_full()
+                            .rounded(u(14.))
+                            .object_fit(ObjectFit::Fill)
+                            .with_fallback(move || name_face(&title, k)),
+                    )
+                    .into_any_element()
+            }
+            // No picture (yet): the name.
+            (None, None) => name_face(&item.title, k),
         };
         // Darkened with black laid over it rather than made see-through,
         // which turns bright pictures muddy. A running app stays bright.
@@ -455,6 +445,34 @@ fn banner_size(title: &str) -> Banner {
         8 if one_word => Banner::OneLongWord,
         _ => Banner::Short,
     }
+}
+
+/// A tile with no picture to show: its name, kept inside the tile however
+/// long.
+fn name_face(title: &str, k: f32) -> AnyElement {
+    let u = |x: f32| px(x * k);
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(u(20.))
+        .overflow_hidden()
+        .rounded(u(14.))
+        .border_2()
+        .border_color(rgb(OVERLAY))
+        .child(
+            div()
+                .min_w_0()
+                .text_center()
+                .line_clamp(2)
+                .text_ellipsis()
+                .line_height(gpui::relative(1.05))
+                .text_size(u(if super::view::text_width(title) > 16 { 30. } else { 40. }))
+                .text_color(rgb(TEXT))
+                .child(title.to_string()),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
