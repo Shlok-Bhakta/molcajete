@@ -141,23 +141,11 @@ pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     Ok(shelves
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
-        .map(|(name, items)| MediaShelf { name: name.into(), items: read_all(&items, token), library: None })
+        // Without waiting for pictures not kept yet: the shelves show at once,
+        // and their pictures are fetched after (home/browse.rs).
+        .map(|(name, items)| MediaShelf { name: name.into(), items: items.iter().filter_map(|item| media(item, token, false)).collect(), library: None })
         .filter(|shelf| !shelf.items.is_empty())
         .collect())
-}
-
-/// `media` for each item, downloading pictures not yet kept a few at a time
-/// rather than one after another.
-pub(super) fn read_all(items: &[Value], token: Option<&str>) -> Vec<Media> {
-    items
-        .chunks(8)
-        .flat_map(|chunk| {
-            std::thread::scope(|scope| {
-                let reads: Vec<_> = chunk.iter().map(|item| scope.spawn(move || media(item, token, true))).collect();
-                reads.into_iter().filter_map(|read| read.join().ok().flatten()).collect::<Vec<_>>()
-            })
-        })
-        .collect()
 }
 
 pub(super) fn list(value: &Value) -> Vec<Value> {
@@ -312,24 +300,32 @@ pub fn library_shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let views = get(&format!("/UserViews?userId={user}"), token)?;
-    let mut shelves = Vec::new();
-    for view in list(&views["Items"]) {
-        // Music, photos, playlists and the like have no series or movies.
-        if !matches!(view["CollectionType"].as_str(), None | Some("tvshows" | "movies" | "mixed")) {
-            continue;
-        }
-        let (Some(id), Some(name)) = (view["Id"].as_str(), view["Name"].as_str()) else { continue };
-        let items = get_within(
+    // Music, photos, playlists and the like have no series or movies.
+    let libraries: Vec<(String, String)> = list(&views["Items"])
+        .iter()
+        .filter(|view| matches!(view["CollectionType"].as_str(), None | Some("tvshows" | "movies" | "mixed")))
+        .filter_map(|view| Some((view["Id"].as_str()?.to_string(), view["Name"].as_str()?.to_string())))
+        .collect();
+    // Every library asked at once: each is a round trip to the server.
+    let read = |id: &str| {
+        get_within(
             &format!(
                 "/Items?userId={user}&parentId={id}&recursive=true&includeItemTypes=Series,Movie\
                  &collapseBoxSetItems=false&sortBy=SortName&sortOrder=Ascending&{LISTED_FIELDS}"
             ),
             token,
             LIBRARY,
-        )?;
-        let items: Vec<Media> = list(&items["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
+        )
+    };
+    let answers: Vec<Result<Value>> = std::thread::scope(|scope| {
+        let asked: Vec<_> = libraries.iter().map(|(id, _)| scope.spawn(|| read(id))).collect();
+        asked.into_iter().map(|answer| answer.join().unwrap_or_else(|_| Err("a library read failed".to_string()))).collect()
+    });
+    let mut shelves = Vec::new();
+    for ((id, name), answer) in libraries.into_iter().zip(answers) {
+        let items: Vec<Media> = list(&answer?["Items"]).iter().filter_map(|item| media(item, token, false)).collect();
         if !items.is_empty() {
-            shelves.push(MediaShelf { name: name.to_string(), items, library: Some(id.to_string()) });
+            shelves.push(MediaShelf { name, items, library: Some(id) });
         }
     }
     Ok(shelves)
