@@ -156,13 +156,13 @@ impl Home {
             }
             Event::Detail(update) => {
                 if let Some(page) = &mut self.detail {
-                    page.update(update);
+                    page.update(*update);
                 }
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
             Event::Settings(page, update) => self.on_settings_update(page, *update),
-            Event::Requests(page, update) => self.on_requests_update(page, update, cx),
-            Event::OpenMedia(media) => self.open_details(media, cx),
+            Event::Requests(page, update) => self.on_requests_update(page, *update, cx),
+            Event::OpenMedia(media) => self.open_details(*media, cx),
             Event::Status(status) => self.on_status(status, cx),
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),

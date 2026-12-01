@@ -324,17 +324,18 @@ enum Event {
     Player(u64, PlayerEvent),
     /// A preview frame for item `String` at the given second.
     Preview(String, f64, std::path::PathBuf),
-    Detail(detail::Update),
+    /// News for the details page. Boxed: a page's details are large.
+    Detail(Box<detail::Update>),
     /// Fresh game shelves from Steam's files, and the games that just
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
     /// News for the Settings page from its background threads.
     /// Boxed: Settings' news is large and most events are small.
     Settings(u64, Box<crate::settings::Update>),
-    /// News for the Requests page, by page number.
-    Requests(u64, crate::requests::Update),
+    /// News for the Requests page, by page number. Boxed, as Settings'.
+    Requests(u64, Box<crate::requests::Update>),
     /// Something the Requests page found in Jellyfin: its details page.
-    OpenMedia(jellyfin::Media),
+    OpenMedia(Box<jellyfin::Media>),
     /// The network and the controllers' batteries, read again.
     Status(status::Status),
     /// The sound, for the quick settings panel.
@@ -889,7 +890,7 @@ impl Home {
     fn open_detail(&mut self, session: Session, media: jellyfin::Media) {
         let events = self.events.clone();
         self.detail = Some(Detail::open(session, media, move |update| {
-            let _ = events.unbounded_send(Event::Detail(update));
+            let _ = events.unbounded_send(Event::Detail(Box::new(update)));
         }));
     }
 
