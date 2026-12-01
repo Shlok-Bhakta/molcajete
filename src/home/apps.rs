@@ -133,15 +133,24 @@ impl Home {
         }
         // The handoff just made for it (`hand_over`).
         let (number, events, title, command) = (self.launches, self.events.clone(), item.title.clone(), item.command.clone());
+        let window = item.window.clone();
         match std::process::Command::new("sh").arg("-c").arg(&item.command).spawn() {
             Ok(mut child) => {
+                let started = Instant::now();
                 std::thread::spawn(move || {
-                    let why = match child.wait().ok().and_then(|status| status.code()) {
-                        Some(127) => "Its program is not installed here",
-                        Some(126) => "Its program cannot be run",
+                    // A wait that failed says nothing about how it ended.
+                    let Ok(status) = child.wait() else { return };
+                    let code = status.code();
+                    let event = match code {
+                        Some(127) => Event::NotStarted(number, title, command, "Its program is not installed here".into()),
+                        Some(126) => Event::NotStarted(number, title, command, "Its program cannot be run".into()),
+                        // Many launchers hand over to the app and exit at
+                        // once, untroubled; one that fails at once (or is
+                        // killed) may have been the app itself.
+                        _ if code != Some(0) && started.elapsed() < CLOSED_AT_ONCE => Event::ClosedAtOnce(number, title, command, window),
                         _ => return,
                     };
-                    let _ = events.unbounded_send(Event::NotStarted(number, title, command, why.into()));
+                    let _ = events.unbounded_send(event);
                 });
             }
             Err(error) => {

@@ -6,6 +6,10 @@
 
 use super::*;
 
+/// How long the window watcher gets to report an app's window after its
+/// command ended, before the app counts as not started.
+const WINDOW_GRACE: Duration = Duration::from_secs(2);
+
 impl Home {
     pub(super) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
@@ -181,6 +185,31 @@ impl Home {
                     self.handed_over = None;
                 }
                 self.notify(format!("{title} did not start"), why, RED);
+            }
+            // Only while its tile still says "Opening": a window that showed
+            // means it started, whatever its launcher did after.
+            // A launcher may exit just as its app's window is coming: the
+            // window watcher is given a moment first. Then only if this is
+            // still the latest launch and its tile still says "Opening".
+            Event::ClosedAtOnce(number, title, command, window) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(WINDOW_GRACE).await;
+                    let _ = this.update(cx, |home, cx| {
+                        // Its own entry: the same command and the same window.
+                        let still_opening =
+                            home.opening.iter().any(|(find, started, _)| *started == command && Some(find) == window.as_ref());
+                        if number == home.launches && still_opening {
+                            // Only this tile stops opening; the handoff made
+                            // for it (the latest) is undone.
+                            home.opening.retain(|(find, started, _)| !(*started == command && Some(find) == window.as_ref()));
+                            windows::handed_over_nothing();
+                            home.handed_over = None;
+                            home.notify(format!("{title} did not start"), "It closed before it opened", RED);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
             Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
             // Signed out from now on, as at a start with a revoked sign-in.
