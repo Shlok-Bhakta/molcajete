@@ -323,6 +323,13 @@ A test copy started with `MOLCAJETE_NO_CONTROLLERS=1` leaves the real
 controllers alone and plays real videos; `MOLCAJETE_PREVIEW_PAD` (see the
 browser, below) then drives it, also while mpv is in front.
 
+Two scripts test without the TV, in a hidden Wayland session:
+`scripts/headless-shot.sh` takes a screenshot after some key presses, and
+`scripts/soak.sh [cycles]` browses, opens details pages, quick settings and
+searches over and over, printing the memory, threads and open files after
+each round (a dry run: nothing plays, no watch history changes). It fails if
+threads or open files keep growing.
+
 | Input | Action |
 |---|---|
 | D-pad, left stick, arrow keys | Move |

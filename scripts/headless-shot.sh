@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run molcajete in a hidden 1080p Wayland session and save a screenshot.
-# Needs labwc, wlr-randr and grim on PATH. The copy it runs ignores the
+# Needs labwc, wlr-randr and grim on PATH (`nix develop` has all but labwc). The copy it runs ignores the
 # controllers, so it never reacts to (or grabs) a real session's pads, and
 # only logs the apps and videos it would start (Steam and Chrome would hand
 # them to the copy running in the real session).
