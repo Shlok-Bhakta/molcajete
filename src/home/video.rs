@@ -72,7 +72,10 @@ impl Home {
             let events = self.events.clone();
             std::thread::spawn(move || {
                 let asked = ask_number();
-                if let Ok(shelves) = jellyfin::shelves(&session) {
+                // As last shown (kept on each read), for a list that cannot
+                // be read now.
+                let lists = jellyfin::kept_shelves(&session, super::KEPT_LISTS).unwrap_or_default();
+                if let Ok(shelves) = jellyfin::shelves(&session, &lists) {
                     let missing = browse::missing_tiles(&shelves);
                     if events.unbounded_send(Event::Shelves(asked, shelves)).is_ok() {
                         browse::fetch_tiles(&session, missing, &events, || true);

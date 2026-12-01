@@ -386,6 +386,10 @@ pub fn poster(path: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let bytes = response.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec().ok()?;
+    // Only a whole picture is kept (see jellyfin::whole_picture).
+    if !crate::jellyfin::whole_picture(&bytes) {
+        return None;
+    }
     crate::library::write_atomic(&file, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(file)
 }

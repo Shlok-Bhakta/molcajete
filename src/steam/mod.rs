@@ -269,7 +269,9 @@ pub fn fetch_logo(id: &str) -> Option<bool> {
                     reached = false;
                     continue;
                 };
-                if image::guess_format(&bytes).ok() != Some(image::ImageFormat::Png) {
+                // A whole PNG: one cut short would be kept, and shown
+                // empty, from then on.
+                if image::guess_format(&bytes).ok() != Some(image::ImageFormat::Png) || !crate::jellyfin::whole_picture(&bytes) {
                     continue;
                 }
                 let path = dir.join(format!("{id}.png"));

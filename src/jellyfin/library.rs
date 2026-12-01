@@ -123,7 +123,7 @@ fn kept_shelves_file(session: &Session, kept: &str) -> Option<PathBuf> {
 
 /// Reads the home screen's media shelves. Downloads their pictures into
 /// `~/.cache/molcajete/jellyfin` the first time.
-pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
+pub fn shelves(session: &Session, previous: &[MediaShelf]) -> Result<Vec<MediaShelf>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     let fields = "Fields=Path,ParentId,Chapters,Trickplay";
@@ -132,18 +132,35 @@ pub fn shelves(session: &Session) -> Result<Vec<MediaShelf>> {
     let resume = ask(format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), &session.token);
     let next = ask(format!("/Shows/NextUp?userId={user}&limit=12&{fields}"), &session.token);
     let latest = ask(format!("/Items/Latest?userId={user}&limit=16&{fields}"), &session.token);
-    let shelves = [
-        ("Continue watching", list(&answer(resume)?["Items"])),
-        ("Next up", list(&answer(next)?["Items"])),
-        ("Recently added", list(&answer(latest)?)),
+    let lists = [
+        ("Continue watching", answer(resume).map(|reply| list(&reply["Items"]))),
+        ("Next up", answer(next).map(|reply| list(&reply["Items"]))),
+        ("Recently added", answer(latest).map(|reply| list(&reply))),
     ];
+    // Without waiting for pictures not kept yet: the shelves show at once,
+    // and their pictures are fetched after (home/browse.rs).
+    merge_lists(lists.map(|(name, answer)| (name, answer.map(|items| items.iter().filter_map(|item| media(item, token, false)).collect()))), previous)
+}
 
-    Ok(shelves
+/// The short lists from what each read gave. One that could not be read
+/// (Jellyfin's Next up failing on some show, say) keeps what it showed
+/// before, rather than holding back the others or vanishing; only when none
+/// could be read is it an error (the first), so a sign-in that stopped
+/// working is still seen. Empty lists are left out.
+fn merge_lists(read: [(&'static str, Result<Vec<Media>>); 3], previous: &[MediaShelf]) -> Result<Vec<MediaShelf>> {
+    if read.iter().all(|(_, items)| items.is_err()) {
+        let [(_, first), ..] = read;
+        return Err(first.err().unwrap_or_default());
+    }
+    Ok(read
         .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        // Without waiting for pictures not kept yet: the shelves show at once,
-        // and their pictures are fetched after (home/browse.rs).
-        .map(|(name, items)| MediaShelf { name: name.into(), items: items.iter().filter_map(|item| media(item, token, false)).collect(), library: None })
+        .filter_map(|(name, items)| match items {
+            Ok(items) => Some(MediaShelf { name: name.into(), items, library: None }),
+            Err(error) => {
+                eprintln!("molcajete: could not read {name} from Jellyfin, showing it as it was: {error}");
+                previous.iter().find(|shelf| shelf.name == name && shelf.library.is_none()).cloned()
+            }
+        })
         .filter(|shelf| !shelf.items.is_empty())
         .collect())
 }
@@ -158,7 +175,8 @@ pub(super) fn list(value: &Value) -> Vec<Value> {
 pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media> {
     let id = item["Id"].as_str().filter(|id| safe_id(id))?.to_string();
     let kind = item["Type"].as_str().unwrap_or("");
-    let name = item["Name"].as_str().unwrap_or("").to_string();
+    // Nothing to call it by: still a name, never an empty tile.
+    let name = item["Name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("Untitled").to_string();
     let (title, line) = match kind {
         // The show's name as the title; the line says which episode, in
         // the same S1:E7 form as the details page.
@@ -462,8 +480,18 @@ pub(super) fn picture(owner: &str, kind: &str, tag: Option<&str>, width: u32, to
         .read_to_vec();
     crate::timing::note(|| format!("picture {:.0} ms {}{owner} {kind} {width}", crate::timing::ms(asked), if bytes.is_ok() { "" } else { "FAILED " }));
     let bytes = bytes.ok()?;
+    // Kept only if it is a whole picture: one cut short or not a picture at
+    // all would be kept, and shown empty, until the cache next filled up.
+    if !whole_picture(&bytes) {
+        return None;
+    }
     crate::library::write_atomic(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
     Some(path)
+}
+
+/// Whether `bytes` are a picture that reads to its end.
+pub(crate) fn whole_picture(bytes: &[u8]) -> bool {
+    image::load_from_memory(bytes).is_ok()
 }
 
 /// The most the picture cache may hold; past it the pictures used longest
@@ -649,6 +677,50 @@ mod tests {
         assert_ne!(picture_name("abc", "Backdrop", Some("9f00aa"), 1920), picture_name("abc", "Backdrop", Some("4b76ce"), 1920));
         assert_eq!(picture_name("abc", "Backdrop", None, 1920), "abc-Backdrop-1920.jpg");
         assert_eq!(picture_name("abc", "Thumb", Some("../x"), 720), "abc-Thumb-720.jpg");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_keeps_what_it_showed() {
+        let movie = |id: &str| media(&json!({"Id": id, "Type": "Movie", "Name": id}), None, false).unwrap();
+        let shelf = |name: &str, ids: &[&str]| MediaShelf { name: name.into(), items: ids.iter().map(|id| movie(id)).collect(), library: None };
+        let names = |shelves: &[MediaShelf]| shelves.iter().map(|shelf| (shelf.name.clone(), shelf.items.iter().map(|m| m.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let previous = [shelf("Continue watching", &["a"]), shelf("Next up", &["b"]), shelf("Recently added", &["c"])];
+        // Next up failed: the others are fresh, Next up as it was.
+        let read = [
+            ("Continue watching", Ok(vec![movie("a2")])),
+            ("Next up", Err("json: expected value".to_string())),
+            ("Recently added", Ok(vec![movie("c2")])),
+        ];
+        let merged = super::merge_lists(read, &previous).unwrap();
+        assert_eq!(
+            names(&merged),
+            [("Continue watching".to_string(), vec!["a2".to_string()]), ("Next up".into(), vec!["b".into()]), ("Recently added".into(), vec!["c2".into()])]
+        );
+        // Nothing before to keep: left out.
+        let read = [("Continue watching", Ok(vec![movie("a2")])), ("Next up", Err("x".to_string())), ("Recently added", Ok(vec![]))];
+        assert_eq!(names(&super::merge_lists(read, &[]).unwrap()), [("Continue watching".to_string(), vec!["a2".to_string()])]);
+        // None could be read: the first error, as before.
+        let read = [("Continue watching", Err("401".to_string())), ("Next up", Err("x".to_string())), ("Recently added", Err("y".to_string()))];
+        assert_eq!(super::merge_lists(read, &previous).err().as_deref(), Some("401"));
+    }
+
+    #[test]
+    fn only_a_whole_picture_is_kept() {
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(64, 36, image::Rgb([40, 90, 160]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(super::whole_picture(&png));
+        assert!(!super::whole_picture(&png[..png.len() / 3]), "cut short");
+        assert!(!super::whole_picture(b"<html>502 Bad Gateway</html>"));
+        assert!(!super::whole_picture(b""));
+    }
+
+    #[test]
+    fn something_with_no_name_is_still_called_something() {
+        for item in [json!({"Id": "a", "Type": "Movie"}), json!({"Id": "a", "Type": "Movie", "Name": "  "}), json!({"Id": "a", "Type": "Movie", "Name": 42})] {
+            assert_eq!(media(&item, None, false).unwrap().title, "Untitled", "{item}");
+        }
     }
 
     #[test]
