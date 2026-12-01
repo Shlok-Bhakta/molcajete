@@ -101,7 +101,8 @@ impl Home {
             return;
         }
         // Select + Start comes home from anywhere, the keyboard up or not
-        // (it would otherwise type Enter into whatever is in front).
+        // (it would otherwise type Enter into whatever is in front). After
+        // the snooze above, so a press that only snoozes leaves it open.
         if key == Key::Home {
             self.close_keyboard(cx);
             return self.on_pad(Nav::Home, false, cx);
