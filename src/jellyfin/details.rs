@@ -91,7 +91,7 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
         _ => opened.id.clone(),
     };
     let item = ask(format!("/Items/{root}?userId={user}"), token);
-    let show_asks = || (ask(format!("/Shows/{root}/Seasons?userId={user}"), token), ask_up_next(session, &root, opened));
+    let show_asks = || (ask(format!("/Shows/{root}/Seasons?userId={user}&isMissing=false"), token), ask_up_next(session, &root, opened));
     let mut show = matches!(opened.kind.as_str(), "Series" | "Season" | "Episode").then(show_asks);
     // A show's seasons and what Play starts usually come back before the
     // show itself (the slowest of the three when the server is waking up),
@@ -181,7 +181,7 @@ pub(super) fn ask_up_next(session: &Session, root: &str, opened: &Media) -> Vec<
     [
         format!("/UserItems/Resume?userId={user}&parentId={root}&limit=1&mediaTypes=Video&{DETAIL_FIELDS}"),
         format!("/Shows/NextUp?userId={user}&seriesId={root}&limit=1&{DETAIL_FIELDS}"),
-        format!("/Shows/{root}/Episodes?userId={user}&limit=1&{DETAIL_FIELDS}"),
+        format!("/Shows/{root}/Episodes?userId={user}&isMissing=false&limit=1&{DETAIL_FIELDS}"),
     ]
     .into_iter()
     .map(|path| (ask(path, token), true))
@@ -382,7 +382,7 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     let generation = episodes_cache().generation;
     let user = &session.user_id;
     let token = Some(session.token.as_str());
-    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&{DETAIL_FIELDS}"), token)?;
+    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&isMissing=false&{DETAIL_FIELDS}"), token)?;
     let mut episodes: Vec<Episode> = list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect();
     for episode in &mut episodes {
         episode.still = kept_still(&episode.media);
@@ -402,7 +402,7 @@ pub fn next_episode(session: &Session, current: &Media) -> Option<Episode> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
     // The list starts at the current episode itself.
-    let reply = get(&format!("/Shows/{series}/Episodes?userId={user}&startItemId={}&limit=3&{DETAIL_FIELDS}", current.id), token).ok()?;
+    let reply = get(&format!("/Shows/{series}/Episodes?userId={user}&startItemId={}&isMissing=false&limit=3&{DETAIL_FIELDS}", current.id), token).ok()?;
     let items = list(&reply["Items"]);
     let after = items.iter().position(|item| item["Id"].as_str() == Some(current.id.as_str())).map_or(0, |at| at + 1);
     let mut next = episode(items.get(after)?, token)?;

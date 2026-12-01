@@ -371,7 +371,7 @@ pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Ve
     let token = Some(session.token.as_str());
     let reply = get(
         &format!(
-            "/Items?userId={user}&searchTerm={}{}&recursive=true&includeItemTypes=Series,Movie,Episode\
+            "/Items?userId={user}&searchTerm={}{}&recursive=true&includeItemTypes=Series,Movie,Episode&isMissing=false\
              &limit=40&{LISTED_FIELDS}",
             encode(term),
             library.map(|id| format!("&parentId={}", encode(id))).unwrap_or_default(),
