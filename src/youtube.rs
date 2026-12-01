@@ -79,18 +79,21 @@ pub fn cast_url(query: &str) -> Option<String> {
 /// the ones started with its profile.
 pub fn stop_and_wait() {
     let flag = profile_flag();
-    let running = || std::process::Command::new("pgrep").args(["-f", "--", &flag]).output().is_ok_and(|out| out.status.success());
+    // Casts wait on this one at a time (home/browser.rs): each tool gets a
+    // time limit, so one that hangs cannot hold up every cast after it.
+    let run = |program: &str, args: &[&str]| crate::tools::output_within(std::process::Command::new(program).args(args), std::time::Duration::from_secs(3));
+    let running = || run("pgrep", &["-f", "--", &flag]).is_some_and(|out| out.status.success());
     if !running() {
         return;
     }
-    let _ = std::process::Command::new("pkill").args(["-f", "--", &flag]).status();
+    let _ = run("pkill", &["-f", "--", &flag]);
     for _ in 0..40 {
         if !running() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    let _ = std::process::Command::new("pkill").args(["-KILL", "-f", "--", &flag]).status();
+    let _ = run("pkill", &["-KILL", "-f", "--", &flag]);
 }
 
 /// The key a TV remote would press for a controller move, while YouTube is
