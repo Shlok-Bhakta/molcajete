@@ -73,7 +73,10 @@ pub struct MediaShelf {
 /// it, before the server has answered (`kept` names the set: the short
 /// lists or the libraries).
 pub fn kept_shelves(session: &Session, kept: &str) -> Option<Vec<MediaShelf>> {
-    serde_json::from_slice(&std::fs::read(kept_shelves_file(session, kept)?).ok()?).ok()
+    let shelves: Vec<MediaShelf> = serde_json::from_slice(&std::fs::read(kept_shelves_file(session, kept)?).ok()?).ok()?;
+    // Never written empty, but a file from another version, or damaged,
+    // can say anything: an empty shelf would have nothing to focus.
+    Some(shelves.into_iter().filter(|shelf| !shelf.items.is_empty()).collect())
 }
 
 /// Remembers `shelves` for `kept_shelves`, when they changed. Saves are
