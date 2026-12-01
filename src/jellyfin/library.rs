@@ -537,7 +537,77 @@ fn prune_in(dir: &std::path::Path, cap: u64, now: std::time::SystemTime) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{picture_name, prune_in};
+    use serde_json::json;
+
+    use super::{media, picture_name, prune_in, searchable};
+
+    /// Seconds in Jellyfin's ticks.
+    fn ticks(seconds: u64) -> u64 {
+        seconds * 10_000_000
+    }
+
+    #[test]
+    fn an_episode_is_titled_by_its_show_and_says_which_one_it_is() {
+        let item = json!({"Id": "e6", "Type": "Episode", "Name": "The Hero of the Village", "SeriesName": "Frieren", "ParentIndexNumber": 1, "IndexNumber": 6});
+        let episode = media(&item, None, false).unwrap();
+        assert_eq!(episode.title, "Frieren");
+        assert_eq!(episode.line, "S1:E6  ·  The Hero of the Village");
+        let series = media(&json!({"Id": "s", "Type": "Series", "Name": "Frieren", "ProductionYear": 2023}), None, false).unwrap();
+        assert_eq!((series.title.as_str(), series.line.as_str()), ("Frieren", "Series  ·  2023"));
+        assert!(media(&json!({"Type": "Movie"}), None, false).is_none(), "no id, no tile");
+    }
+
+    #[test]
+    fn something_stopped_part_way_shows_how_far_and_how_long_is_left() {
+        let item = json!({"Id": "m", "Type": "Movie", "Name": "Film", "ProductionYear": 2016,
+            "RunTimeTicks": ticks(2 * 3600), "UserData": {"PlaybackPositionTicks": ticks(30 * 60)}});
+        let film = media(&item, None, false).unwrap();
+        assert!((film.progress.unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(film.line, "2016  ·  1h 30m left");
+        assert_eq!(film.resume_ticks, ticks(30 * 60));
+        // A series' own percentage counts watched episodes: not progress.
+        let series = media(&json!({"Id": "s", "Type": "Series", "UserData": {"PlayedPercentage": 40.0}}), None, false).unwrap();
+        assert_eq!(series.progress, None);
+        // Watched to the end is not part way.
+        let done = json!({"Id": "d", "Type": "Movie", "RunTimeTicks": ticks(60), "UserData": {"PlaybackPositionTicks": ticks(60), "PlayedPercentage": 100.0}});
+        assert_eq!(media(&done, None, false).unwrap().progress, None);
+    }
+
+    #[test]
+    fn a_tile_takes_the_wide_picture_first_then_a_backdrop_then_the_poster() {
+        let art = |item: serde_json::Value| {
+            let art = media(&item, None, false).unwrap().art;
+            (art.tile.map(|(owner, kind, _)| (owner, kind)), art.hero.map(|(owner, kind, _)| (owner, kind)))
+        };
+        let thumb = json!({"Id": "a", "Type": "Movie", "ImageTags": {"Thumb": "t", "Primary": "p"}, "BackdropImageTags": ["b"]});
+        assert_eq!(art(thumb), (Some(("a".into(), "Thumb")), Some(("a".into(), "Backdrop"))));
+        let backdrop = json!({"Id": "a", "Type": "Movie", "ImageTags": {"Primary": "p"}, "BackdropImageTags": ["b"]});
+        assert_eq!(art(backdrop).0, Some(("a".into(), "Backdrop")));
+        let poster = json!({"Id": "a", "Type": "Movie", "ImageTags": {"Primary": "p"}});
+        assert_eq!(art(poster), (Some(("a".into(), "Primary")), None));
+        // An episode without its own wide picture borrows its show's.
+        let episode = json!({"Id": "e", "Type": "Episode", "ParentThumbItemId": "show", "ParentThumbImageTag": "t",
+            "ParentBackdropItemId": "show", "ParentBackdropImageTags": ["b"]});
+        assert_eq!(art(episode), (Some(("show".into(), "Thumb")), Some(("show".into(), "Backdrop"))));
+    }
+
+    #[test]
+    fn scrubbing_uses_the_smallest_preview_sheets() {
+        let sheet = |width: u32| json!({"Width": width, "Height": width * 9 / 16, "TileWidth": 10, "TileHeight": 10, "ThumbnailCount": 120, "Interval": 10000});
+        let item = json!({"Id": "a", "Type": "Movie", "Trickplay": {"source": {"640": sheet(640), "320": sheet(320)}},
+            "Chapters": [{"StartPositionTicks": 0, "Name": "Opening"}, {"StartPositionTicks": ticks(90), "Name": "Part A"}]});
+        let film = media(&item, None, false).unwrap();
+        let trickplay = film.trickplay.unwrap();
+        assert_eq!((trickplay.width, trickplay.tile_width, trickplay.count), (320, 320, 120));
+        assert!((trickplay.interval - 10.).abs() < 1e-9);
+        assert_eq!(film.chapters, [(0., "Opening".to_string()), (90., "Part A".to_string())]);
+    }
+
+    #[test]
+    fn only_text_with_a_letter_or_digit_is_searched() {
+        assert!(searchable("Pokémon") && searchable("2"));
+        assert!(!searchable("") && !searchable("  -!? "));
+    }
 
     #[test]
     fn the_cache_loses_old_untagged_copies_then_the_longest_unused() {
