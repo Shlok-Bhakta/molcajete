@@ -37,7 +37,9 @@ press() { for button in "$@"; do printf 'press %s\nrelease %s\n' "$button" "$but
 sample() {
   echo "$(($(awk '/VmRSS/ {print $2}' /proc/$app/status) / 1024)) $(ls /proc/$app/task | wc -l) $(ls /proc/$app/fd | wc -l)"
 }
-first=$(sample); echo "start: rss/MB threads fds = $first"
+# Graphics memory too, where nvidia-smi can say.
+vram() { command -v nvidia-smi > /dev/null && nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader | awk -F', ' -v p=$app '$1==p {print " vram " $2}'; }
+first=$(sample); echo "start: rss/MB threads fds = $first$(vram)"
 for cycle in $(seq 1 "$cycles"); do
   kill -0 $app 2>/dev/null || { echo "molcajete exited; see $dir/app.log" >&2; exit 1; }
   press DPadDown DPadRight DPadRight DPadRight DPadLeft DPadLeft DPadLeft North; sleep 2; press East
@@ -45,7 +47,7 @@ for cycle in $(seq 1 "$cycles"); do
   press Mode; sleep 1; press East
   press Start; sleep 1.5; wtype fri; sleep 2; wtype -k BackSpace; sleep 1; press East East
   press DPadUp DPadUp DPadUp
-  echo "cycle $cycle: $(sample)"
+  echo "cycle $cycle: $(sample)$(vram)"
 done
 last=$(sample)
 read -r rss0 threads0 fds0 <<<"$first"; read -r rss1 threads1 fds1 <<<"$last"

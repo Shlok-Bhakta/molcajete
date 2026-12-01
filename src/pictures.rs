@@ -29,6 +29,15 @@ pub const HOME_BUDGET: usize = 96 * 1024 * 1024;
 /// new one for every step of a scrub) and the next episode's picture.
 pub const PLAYER_BUDGET: usize = 24 * 1024 * 1024;
 
+/// A picture this big (decoded) is a backdrop: 4.8 to 8.3 MB, against a
+/// tile's 0.2 to 2.1. Only the newest `LARGE_KEPT` of them are kept beyond
+/// those on screen: a backdrop comes up only once focus has rested on its
+/// tile, and it starts being read the moment focus lands there, so reading
+/// one again is hidden in that wait. Tiles keep the whole budget, so a shelf
+/// visited again shows its tiles at once.
+const LARGE: usize = 3 * 1024 * 1024;
+const LARGE_KEPT: usize = 3;
+
 /// Pictures drawn this recently are on screen (or about to be: the
 /// backdrop lays out the next picture unseen) and are never let go of.
 const ON_SCREEN: Duration = Duration::from_secs(2);
@@ -75,19 +84,30 @@ impl Pictures {
             _ => 0,
         };
         let mut total: usize = self.kept.values().map(size).sum();
-        if total <= self.budget {
+        let mut large: Vec<(Instant, u64)> =
+            self.kept.iter().filter(|(_, kept)| size(kept) >= LARGE).map(|(key, kept)| (kept.used, *key)).collect();
+        if total <= self.budget && large.len() <= LARGE_KEPT {
             return;
         }
+        // The newest large pictures first: past `LARGE_KEPT`, any not on
+        // screen goes.
+        large.sort_unstable_by_key(|(used, _)| std::cmp::Reverse(*used));
+        let mut gone: Vec<u64> = large.into_iter().skip(LARGE_KEPT).filter(|(used, _)| *used < drawn_since).map(|(_, key)| key).collect();
+        // Then the least recently drawn of the rest, while over the budget.
         let mut oldest: Vec<(Instant, u64)> =
-            self.kept.iter().filter(|(_, kept)| size(kept) > 0).map(|(key, kept)| (kept.used, *key)).collect();
+            self.kept.iter().filter(|(key, kept)| size(kept) > 0 && !gone.contains(key)).map(|(key, kept)| (kept.used, *key)).collect();
         oldest.sort_unstable();
-        let mut evicted = false;
+        total -= gone.iter().filter_map(|key| self.kept.get(key)).map(size).sum::<usize>();
         for (used, key) in oldest {
             if total <= self.budget || used >= drawn_since {
                 break;
             }
+            total -= self.kept.get(&key).map(size).unwrap_or(0);
+            gone.push(key);
+        }
+        let mut evicted = false;
+        for key in gone {
             if let Some(kept) = self.kept.remove(&key) {
-                total -= size(&kept);
                 if let Some(Ok(image)) = kept.item.get() {
                     cx.drop_image(image, Some(window));
                 }
