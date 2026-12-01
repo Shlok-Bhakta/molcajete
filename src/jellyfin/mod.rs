@@ -250,10 +250,24 @@ fn sign_in(answer: std::result::Result<(), Option<u16>>) -> SignIn {
     }
 }
 
+/// What Quick Connect's refusals mean, for `error` from asking for a code
+/// or (`waiting`) from waiting on one. A server set not to allow Quick
+/// Connect refuses with 401, which would otherwise read as a sign-in that
+/// expired; one that has forgotten the code (restarted) says 404.
+fn quick_connect_words(error: String, waiting: bool) -> String {
+    if error == SIGNED_OUT {
+        "Quick Connect is turned off".into()
+    } else if waiting && error == ureq::Error::StatusCode(404).to_string() {
+        "That code ran out; try again".into()
+    } else {
+        error
+    }
+}
+
 /// Asks the server for a Quick Connect code. Returns the code to show and
 /// the secret to wait on.
 pub fn quick_connect_start() -> Result<(String, String)> {
-    let reply = post("/QuickConnect/Initiate", None, Value::Null)?;
+    let reply = post("/QuickConnect/Initiate", None, Value::Null).map_err(|error| quick_connect_words(error, false))?;
     let code = reply["Code"].as_str().ok_or("no code in reply")?.to_string();
     let secret = reply["Secret"].as_str().ok_or("no secret in reply")?.to_string();
     Ok((code, secret))
@@ -275,7 +289,8 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
     while let Some(wait) = left() {
         std::thread::sleep(wait.min(Duration::from_secs(2)));
         let Some(limit) = left() else { break };
-        let Some(state) = or_not_yet(get_within(&format!("/QuickConnect/Connect?secret={secret}"), None, limit.min(ANSWER)))? else { continue };
+        let state = get_within(&format!("/QuickConnect/Connect?secret={secret}"), None, limit.min(ANSWER)).map_err(|error| quick_connect_words(error, true));
+        let Some(state) = or_not_yet(state)? else { continue };
         if state["Authenticated"].as_bool() == Some(true) {
             let Some(limit) = left() else { break };
             let reply = post_within("/Users/AuthenticateWithQuickConnect", None, json!({ "Secret": secret }), limit.min(Duration::from_secs(5)));
@@ -296,7 +311,20 @@ pub fn quick_connect_finish(secret: &str) -> Result<Session> {
 
 #[cfg(test)]
 mod sign_in_tests {
-    use super::{SignIn, Value, sign_in, signed_out, words};
+    use super::{SIGNED_OUT, SignIn, Value, quick_connect_words, sign_in, signed_out, words};
+
+    #[test]
+    fn quick_connect_refusals_say_what_they_mean() {
+        let refused = || words(ureq::Error::StatusCode(401));
+        let forgotten = || words(ureq::Error::StatusCode(404));
+        assert_eq!(refused(), SIGNED_OUT);
+        assert_eq!(quick_connect_words(refused(), false), "Quick Connect is turned off");
+        assert_eq!(quick_connect_words(refused(), true), "Quick Connect is turned off");
+        assert_eq!(quick_connect_words(forgotten(), true), "That code ran out; try again");
+        // Asking for a code, 404 is a server without Quick Connect at all.
+        assert_eq!(quick_connect_words(forgotten(), false), forgotten());
+        assert_eq!(quick_connect_words("Jellyfin is not answering".into(), true), "Jellyfin is not answering");
+    }
 
     /// An answer over the size limit, as ureq passes it to serde.
     struct TooBig;
