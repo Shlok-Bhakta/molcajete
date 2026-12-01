@@ -25,7 +25,6 @@ mod sleep;
 mod video;
 mod view;
 
-use apps::launch;
 use corner::{clock, clock_at};
 
 use std::{
