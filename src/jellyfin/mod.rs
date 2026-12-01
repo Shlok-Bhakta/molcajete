@@ -253,12 +253,13 @@ fn sign_in(answer: std::result::Result<(), Option<u16>>) -> SignIn {
 /// What Quick Connect's refusals mean, for `error` from asking for a code
 /// or (`waiting`) from waiting on one. A server set not to allow Quick
 /// Connect refuses with 401, which would otherwise read as a sign-in that
-/// expired; one that has forgotten the code (restarted) says 404.
+/// expired; one that has forgotten the code (restarted) says 404, as does
+/// a proxy in front of a server that went away.
 fn quick_connect_words(error: String, waiting: bool) -> String {
     if error == SIGNED_OUT {
         "Quick Connect is turned off".into()
     } else if waiting && error == ureq::Error::StatusCode(404).to_string() {
-        "That code ran out; try again".into()
+        "That code stopped working; try again".into()
     } else {
         error
     }
@@ -320,7 +321,7 @@ mod sign_in_tests {
         assert_eq!(refused(), SIGNED_OUT);
         assert_eq!(quick_connect_words(refused(), false), "Quick Connect is turned off");
         assert_eq!(quick_connect_words(refused(), true), "Quick Connect is turned off");
-        assert_eq!(quick_connect_words(forgotten(), true), "That code ran out; try again");
+        assert_eq!(quick_connect_words(forgotten(), true), "That code stopped working; try again");
         // Asking for a code, 404 is a server without Quick Connect at all.
         assert_eq!(quick_connect_words(forgotten(), false), forgotten());
         assert_eq!(quick_connect_words("Jellyfin is not answering".into(), true), "Jellyfin is not answering");
