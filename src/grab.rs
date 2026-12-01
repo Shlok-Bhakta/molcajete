@@ -133,6 +133,9 @@ struct Stick {
     /// After a catch-up read, the axes not reported since: until both have
     /// been, the position may be partly out of date, and counts for nothing.
     stale: [bool; 2],
+    /// After the stick's axes were read again (`Pad::refresh_stick`): its
+    /// events stamped up to then are part of that read.
+    cutoff: Option<Duration>,
 }
 
 impl Stick {
@@ -217,27 +220,43 @@ impl Pad {
         self.right = Stick::at(x, y);
     }
 
-    /// Whether `input` moves a stick whose position is partly out of date
-    /// after a catch-up.
-    fn stick_stale(&self, input: &Input) -> bool {
+    /// The stick `input` moves (false: left, true: right), if its position
+    /// is partly out of date after a catch-up.
+    fn stale_stick(&self, input: &Input) -> Option<bool> {
         match input {
-            Input::Axis(AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y, _) => self.left.stale.contains(&true),
-            Input::Axis(AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY, _) => self.right.stale.contains(&true),
-            _ => false,
+            Input::Axis(AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y, _) => self.left.stale.contains(&true).then_some(false),
+            Input::Axis(AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY, _) => self.right.stale.contains(&true).then_some(true),
+            _ => None,
         }
     }
 
-    /// The sticks' out-of-date axes from `held`, read just now.
-    fn refresh_sticks(&mut self, held: &Held) {
-        for (stick, now) in [(&mut self.left, held.left), (&mut self.right, held.right)] {
-            let Some((x, y)) = now else { continue };
-            if stick.stale[0] {
-                stick.x = x;
+    /// A stick put where `held`, its axes read just now, says it is: a small
+    /// catch-up of its own. Its direction then counts (it is where the stick
+    /// really points), and its events stamped up to that read are skipped.
+    fn refresh_stick(&mut self, right: bool, held: &Held, now: Instant) -> Option<Key> {
+        let stick = if right { &mut self.right } else { &mut self.left };
+        stick.stale = [false, false];
+        let (x, y) = (if right { held.right } else { held.left })?;
+        stick.y = y;
+        stick.cutoff = Some(held.taken);
+        // Counted through `input`, as a report of X would be.
+        self.input(Input::Axis(if right { AbsoluteAxisCode::ABS_RX } else { AbsoluteAxisCode::ABS_X }, x), now)
+    }
+
+    /// Whether `input`, stamped `stamp`, is a stick event from before its
+    /// stick's axes were read again (and so part of that read).
+    fn before_stick_read(&mut self, input: &Input, stamp: Duration) -> bool {
+        let stick = match input {
+            Input::Axis(AbsoluteAxisCode::ABS_X | AbsoluteAxisCode::ABS_Y, _) => &mut self.left,
+            Input::Axis(AbsoluteAxisCode::ABS_RX | AbsoluteAxisCode::ABS_RY, _) => &mut self.right,
+            _ => return false,
+        };
+        match stick.cutoff {
+            Some(cutoff) if stamp <= cutoff => true,
+            _ => {
+                stick.cutoff = None;
+                false
             }
-            if stick.stale[1] {
-                stick.y = y;
-            }
-            stick.stale = [false, false];
         }
     }
 
@@ -670,9 +689,13 @@ fn feed(pad: &mut Pad, batch: impl IntoIterator<Item = Raw>, now: Instant, mut n
                 }
                 // A stick axis reporting while the other has not since the
                 // catch-up (evdev sends only changes, so it may never): the
-                // axes are read again now, and the stick is where it is.
-                if pad.stick_stale(&input) {
-                    pad.refresh_sticks(&now_held(false));
+                // axes are read again now (not the keys, which would flush
+                // presses), and the stick is where it is.
+                if let Some(right) = pad.stale_stick(&input) {
+                    keys.extend(pad.refresh_stick(right, &now_held(false), now));
+                }
+                if pad.before_stick_read(&input, stamp) {
+                    continue;
                 }
                 keys.extend(pad.input(input, now));
             }
@@ -849,7 +872,7 @@ mod tests {
         assert!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_X, 1., 9)], now, |_| unreachable!()).is_empty());
         let read_again = |with_keys: bool| {
             assert!(!with_keys, "reading the keys would flush presses");
-            Held { left: Some((1., -0.8)), ..Held::default() }
+            Held { left: Some((1., -0.8)), taken: ms(12), ..Held::default() }
         };
         assert_eq!(feed(&mut pad, [axis(AbsoluteAxisCode::ABS_Y, -0.8, 11)], now, read_again), vec![Key::Move(Dir::Right)]);
     }
@@ -861,10 +884,25 @@ mod tests {
         // again and the stick counts.
         let mut pad = Pad::default();
         feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), left: Some((0., 0.)), ..Held::default() });
-        let read_again = |_| Held { left: Some((-1., 0.)), ..Held::default() };
+        let read_again = |_| Held { left: Some((-1., 0.)), taken: ms(12), ..Held::default() };
         assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, -1.), 11)], now, read_again), vec![Key::Move(Dir::Left)]);
-        // From then on, no more reads.
-        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 0.), 12)], now, |_| unreachable!()), Vec::<Key>::new());
+        // From then on, no more reads; newer reports count as usual.
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 0.), 13)], now, |_| unreachable!()), Vec::<Key>::new());
+        assert_eq!(feed(&mut pad, [at(Input::Axis(AbsoluteAxisCode::ABS_X, 1.), 14)], now, |_| unreachable!()), vec![Key::Move(Dir::Right)]);
+    }
+
+    #[test]
+    fn reports_queued_before_a_sticks_read_again_are_part_of_it() {
+        let now = Instant::now();
+        let axis = |code, value, stamp| at(Input::Axis(code, value), stamp);
+        // Caught up at (0, 1); then X 0.9, X 0, Y 0.8 queue up before the
+        // first is read. The axes read again show (0, 0.8): Down, where the
+        // stick really points; the queued reports are skipped, so no Right.
+        let mut pad = Pad::default();
+        feed(&mut pad, [Raw::Dropped], now, |_| Held { taken: ms(10), left: Some((0., 1.)), ..Held::default() });
+        let queued = [axis(AbsoluteAxisCode::ABS_X, 0.9, 11), axis(AbsoluteAxisCode::ABS_X, 0., 12), axis(AbsoluteAxisCode::ABS_Y, 0.8, 13)];
+        let read_again = |_| Held { left: Some((0., 0.8)), taken: ms(14), ..Held::default() };
+        assert_eq!(feed(&mut pad, queued, now, read_again), vec![Key::Move(Dir::Down)]);
     }
 
     #[test]
