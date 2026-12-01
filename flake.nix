@@ -137,7 +137,9 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = buildTools ++ [ rust ];
+        # What the scripts in scripts/ drive their hidden session with (they
+        # take labwc from the system: it brings a desktop's worth with it).
+        packages = buildTools ++ [ rust pkgs.grim pkgs.wtype pkgs.wlr-randr ];
         buildInputs = libraries;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (libraries ++ runtimeLibraries);
         LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
