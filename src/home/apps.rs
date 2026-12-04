@@ -79,6 +79,8 @@ impl Home {
         let before = shelf.items.iter().take_while(|item| item.is_running_game).count();
         shelf.items.retain(|item| !item.is_running_game);
         let after = running.len();
+        // Downloads make way for a game (requests/giving_way.rs).
+        crate::requests::giving_way::games_running(after > 0);
         for (index, mut game) in running.into_iter().enumerate() {
             game.is_running_game = true;
             shelf.items.insert(index, game);

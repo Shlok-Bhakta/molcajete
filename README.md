@@ -270,6 +270,9 @@ it is about and who made it. Under that:
 - Where it stands, in a word and a sentence, with its download's bar while
   there is one ("Downloading  62%  ·  12.5 MB/s  ·  4 min left"), read again
   every few seconds. A movie still to come out says when it does.
+- **Stream**, where the server can (below): it is in Jellyfin about a
+  minute later and nothing is kept on disk. The button beside it then reads
+  **Download**.
 - **Request**, for a movie; for a show, **Request all 5 seasons**, or as many
   as are ticked in the row of seasons under it. Every season that can still
   be asked for starts ticked; A on one unticks it. Seasons in Jellyfin, on
@@ -278,6 +281,24 @@ it is about and who made it. Under that:
   for a request someone else made that is waiting, and **See downloads**.
 - **More like this:** a row of what Jellyseerr recommends beside it. A on one
   opens its page over this one, and B goes back one page at a time.
+
+**Streaming instead of downloading.** Programs such as
+[infinidysk](https://github.com/infinidysk/infinidysk) act as a second
+download client for Sonarr and Radarr that never downloads: the release's
+files show in a mount, read from the Usenet provider as they are played, and
+the library gets a symlink. Give that client a tag named `stream` in Sonarr
+and Radarr and the Stream button appears by itself: Jellyseerr is asked
+which tags its servers have each time the page opens, and a request made
+with Stream carries the tag, so it goes to that client and anything else
+still goes to the one that downloads. While a title's page waits for an
+approved request to arrive, it asks Jellyseerr every ten seconds to look at
+what Jellyfin has added, instead of waiting for its five-minute scan.
+
+**Downloads make way.** While a Steam game is running, or a video is
+playing from such a mount, SABnzbd is held to 2 MB/s, and let go again
+after; the Downloads tab says so meanwhile. A video played from the disk
+does not slow anything. A limit set in SABnzbd by hand is neither replaced
+nor lifted, and a test copy never touches SABnzbd.
 
 Only shows and movies are ever offered: people, collections and anything
 TMDB marks as adult are dropped from every list, no shelf or filter is an

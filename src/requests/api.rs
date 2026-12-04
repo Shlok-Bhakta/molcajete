@@ -246,11 +246,18 @@ pub fn parse_details(kind: MediaType, body: &Value) -> Option<Details> {
 }
 
 /// The body of a request: a movie, or a show with the seasons asked for.
-pub fn request_body(details: &Details) -> Value {
-    match details.kind {
+/// With `tag`, Sonarr or Radarr is to give it that tag, which is how a
+/// request is sent to the client that streams instead of the one that
+/// downloads (discover.rs, `StreamTags`).
+pub fn request_body(details: &Details, tag: Option<u64>) -> Value {
+    let mut body = match details.kind {
         MediaType::Movie => json!({ "mediaType": "movie", "mediaId": details.tmdb_id }),
         MediaType::Tv => json!({ "mediaType": "tv", "mediaId": details.tmdb_id, "seasons": details.seasons }),
+    };
+    if let Some(tag) = tag {
+        body["tags"] = json!([tag]);
     }
+    body
 }
 
 /// The Requests tab's filter, as Jellyseerr names it.
@@ -382,8 +389,8 @@ pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
 
-pub fn request(server: &Server, details: &Details) -> Result<()> {
-    call(server, "POST", "/api/v1/request", Some(request_body(details))).map(|_| ())
+pub fn request(server: &Server, details: &Details, tag: Option<u64>) -> Result<()> {
+    call(server, "POST", "/api/v1/request", Some(request_body(details, tag))).map(|_| ())
 }
 
 pub fn counts(server: &Server) -> Result<Counts> {
@@ -525,12 +532,14 @@ mod tests {
     fn details_and_request_bodies() {
         let movie = parse_details(MediaType::Movie, &fixture("movie")).unwrap();
         assert_eq!((movie.tmdb_id, movie.state, movie.title.as_str()), (707, State::Processing, "Night Ferry"));
-        assert_eq!(request_body(&movie), json!({"mediaType": "movie", "mediaId": 707}));
+        assert_eq!(request_body(&movie, None), json!({"mediaType": "movie", "mediaId": 707}));
+        // To be streamed: the tag goes along.
+        assert_eq!(request_body(&movie, Some(7)), json!({"mediaType": "movie", "mediaId": 707, "tags": [7]}));
         let show = parse_details(MediaType::Tv, &fixture("tv")).unwrap();
         // Specials (season 0) are not asked for.
         assert_eq!(show.seasons, [1, 2, 3]);
         assert_eq!(show.state, State::New);
-        assert_eq!(request_body(&show), json!({"mediaType": "tv", "mediaId": 202, "seasons": [1, 2, 3]}));
+        assert_eq!(request_body(&show, None), json!({"mediaType": "tv", "mediaId": 202, "seasons": [1, 2, 3]}));
     }
 
     #[test]

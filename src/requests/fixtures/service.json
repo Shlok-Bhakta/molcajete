@@ -1,0 +1,6 @@
+{
+  "server": {"id": 0, "name": "Radarr", "is4k": false, "isDefault": true, "activeDirectory": "/srv/media/movies", "activeProfileId": 1, "activeTags": []},
+  "profiles": [{"id": 1, "name": "Any"}],
+  "rootFolders": [{"id": 1, "freeSpace": 1, "path": "/srv/media/movies"}],
+  "tags": [{"label": "kids", "id": 4}, {"label": "Stream", "id": 7}]
+}

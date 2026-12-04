@@ -28,6 +28,7 @@ pub mod servers;
 mod browse;
 mod browse_view;
 mod fetch;
+pub mod giving_way;
 mod moving;
 mod poll;
 mod title;
@@ -46,7 +47,7 @@ use std::{
 
 use api::{Counts, Details, Found, MediaType, Size, State, Tracked};
 use browse::Shelf;
-use discover::{Info, Page};
+use discover::{Info, Page, StreamTags};
 use downloads::Download;
 use fetch::Fetcher;
 use poll::poll_loop;
@@ -175,8 +176,10 @@ pub enum Update {
     Info(u64, Result<Box<Info>, String>),
     /// What is like the title on page number `u64`.
     Similar(u64, Vec<Found>),
-    /// A request for this title was sent.
-    Requested(Key, String, Result<(), String>),
+    /// A request for this title was sent: to be streamed (true) or downloaded.
+    Requested(Key, String, bool, Result<(), String>),
+    /// Which of Sonarr and Radarr can stream.
+    Streaming(StreamTags),
     /// A waiting request for this title was approved (true) or declined.
     Decided(Key, String, bool, Result<(), String>),
     /// The requests for filter number `usize`, with the counts.
@@ -236,6 +239,8 @@ pub struct Requests {
     /// last one opened.
     pages: Vec<TitlePage>,
     page_ids: u64,
+    /// The tags that send a request to be streamed, where there are any.
+    stream: StreamTags,
     /// Pictures in the cache, by `Size::key`.
     pictures: HashMap<String, PathBuf>,
     fetcher: Fetcher,
@@ -292,6 +297,7 @@ impl Requests {
             seen: None,
             pages: Vec::new(),
             page_ids: 0,
+            stream: StreamTags::default(),
             pictures: HashMap::new(),
             fetcher: Fetcher::idle(),
             downloads: None,
@@ -332,6 +338,8 @@ impl Requests {
         if !page.jellyseerr().key.is_empty() {
             page.in_tab = true;
         }
+        let (server, send) = (page.jellyseerr(), page.send.clone());
+        std::thread::spawn(move || send(Update::Streaming(discover::stream_tags(&server))));
         page.near_focus();
         page
     }
@@ -505,14 +513,21 @@ impl Requests {
             Update::Shelf(index, page, result) => self.on_shelf(index, page, result),
             Update::Info(page, result) => self.on_info(page, result),
             Update::Similar(page, similar) => self.on_similar(page, similar),
-            Update::Requested(key, title, result) => {
+            Update::Streaming(tags) => {
+                self.stream = tags;
+                for page in &mut self.pages {
+                    page.stream = tags.of(page.key().0);
+                    page.settle();
+                }
+            }
+            Update::Requested(key, title, stream, result) => {
                 if let Some(page) = self.pages.iter_mut().find(|page| page.key() == key) {
                     page.busy = false;
                 }
                 match result {
                     Ok(()) => {
                         sound::play(Sound::Select);
-                        self.say(format!("Asked for {title}"), false);
+                        self.say(if stream { format!("{title} will be ready to play in a minute or so") } else { format!("Asked for {title}") }, false);
                         self.poll_now.store(true, Ordering::Relaxed);
                         // It shows as asked for straight away; its page reads
                         // what became of it.
@@ -608,10 +623,16 @@ impl Requests {
         }
     }
 
-    pub(super) fn request(&mut self, details: Details) {
+    /// Asks for it: to be downloaded, or with `stream` to be streamed
+    /// (which only a server with the stream tag can do).
+    pub(super) fn request(&mut self, details: Details, stream: bool) {
+        let tag = self.stream.of(details.kind).filter(|_| stream);
         let (server, send) = (self.jellyseerr(), self.send.clone());
         self.say(format!("Asking for {}…", details.title), false);
-        std::thread::spawn(move || send(Update::Requested((details.kind, details.tmdb_id), details.title.clone(), api::request(&server, &details))));
+        std::thread::spawn(move || {
+            let result = api::request(&server, &details, tag);
+            send(Update::Requested((details.kind, details.tmdb_id), details.title.clone(), tag.is_some(), result));
+        });
     }
 
     fn check(&mut self) {

@@ -100,7 +100,7 @@ pub fn player_open() -> bool {
 }
 
 /// Whether `playback` still owns the player.
-pub(super) fn owns(playback: u64) -> bool {
+pub fn owns(playback: u64) -> bool {
     CURRENT_PLAYER.lock().is_ok_and(|current| current.as_ref().is_some_and(|(owner, _)| *owner == playback))
 }
 
@@ -434,6 +434,8 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             .clone()
             .filter(|path| std::path::Path::new(path).exists())
             .unwrap_or_else(|| format!("{}/Videos/{}/stream?static=true&api_key={}", server(), media.id, session.token));
+        // A video read from a network mount is a stream: downloads make way.
+        crate::requests::giving_way::playing(playback, &source);
         let start = media.resume_ticks / 10_000_000;
         // The tracks last picked for this show, if any (choices.rs).
         let choice = media.series_id.as_deref().filter(|_| media.kind == "Episode").and_then(crate::choices::for_series);
