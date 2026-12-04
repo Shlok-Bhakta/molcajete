@@ -42,6 +42,16 @@ const VOLUME_STEP: f32 = 0.05;
 pub(super) const WIDTH: f32 = 680.;
 /// The longest a stopping video can hold off sleep.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// The panel untouched for this long has been left open, not left in use.
+const LEFT_OPEN: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the panel should hold back an update's restart: only while
+/// someone may still be using it. It keeps nothing a restart would lose,
+/// so one left open on an idle TV does not hold; left open for days, it
+/// once kept every update from the TV for as long.
+pub(super) fn holds_restart(open: bool, idle: Duration) -> bool {
+    open && idle < LEFT_OPEN
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -647,6 +657,18 @@ fn volume_loop(wanted: Arc<Mutex<Option<f32>>>, alive: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_waits_for_the_panel_only_while_it_is_in_use() {
+        // Closed: nothing to wait for.
+        assert!(!holds_restart(false, Duration::ZERO));
+        // Open and just used: the restart waits.
+        assert!(holds_restart(true, Duration::from_secs(5)));
+        assert!(holds_restart(true, LEFT_OPEN - Duration::from_secs(1)));
+        // Left open on an idle TV: it does not.
+        assert!(!holds_restart(true, LEFT_OPEN));
+        assert!(!holds_restart(true, Duration::from_secs(3 * 24 * 3600)));
+    }
 
     #[test]
     fn why_sleep_failed() {
