@@ -166,7 +166,8 @@ impl Home {
             // Nor with the Requests page open: a search or a server's key
             // being typed would be lost.
             && self.requests.is_none()
-            && self.quick.is_none()
+            // Quick settings only while it may still be in use (quick.rs).
+            && !quick::holds_restart(self.quick.is_some(), self.last_input.elapsed())
             // Nor over a page someone is reading or typing into, nor while a
             // Jellyfin code is up to be typed on a phone: the new copy would
             // open on the shelves and lose it.
