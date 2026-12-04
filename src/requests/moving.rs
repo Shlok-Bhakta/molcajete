@@ -1,5 +1,6 @@
 //! Presses on the Requests page: moving between tabs, results, requests
-//! and servers, the pop-ups, and the text box.
+//! and servers, and the text box. The shelves' are in browse.rs, a title
+//! page's in title.rs.
 
 use super::*;
 
@@ -11,7 +12,12 @@ impl Requests {
         if self.popup.is_some() {
             return self.popup_nav(nav, keyboard);
         }
-        let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row);
+        // A title's page is over the tabs: presses are its own.
+        if self.title().is_some() {
+            return self.title_nav(nav);
+        }
+        let place = |page: &Requests| (page.shelf, page.shelves.get(page.shelf).map_or(0, |shelf| shelf.at));
+        let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row, place(self));
         let outcome = if !self.in_tab {
             match nav {
                 Nav::Up | Nav::Down => {
@@ -19,6 +25,7 @@ impl Requests {
                     if to != self.tab {
                         self.tab = to;
                         self.tab_at = Instant::now();
+                        self.near_focus();
                     } else {
                         sound::play(Sound::Bump);
                     }
@@ -26,6 +33,7 @@ impl Requests {
                 }
                 Nav::Right | Nav::Select => {
                     self.in_tab = true;
+                    self.rested = Instant::now();
                     Outcome::Stay
                 }
                 Nav::Back => return self.close(),
@@ -33,6 +41,7 @@ impl Requests {
             }
         } else {
             match self.tab() {
+                Tab::Discover => self.discover_nav(nav),
                 Tab::Search => self.search_nav(nav),
                 Tab::Requests => self.requests_nav(nav),
                 Tab::Downloads => {
@@ -48,10 +57,8 @@ impl Requests {
                 Tab::Servers => self.servers_nav(nav),
             }
         };
-        let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row);
+        let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row, place(self));
         if after != before {
-            // A details answer on its way is for somewhere else now.
-            self.details_asked += 1;
             self.moved_at = Instant::now();
             sound::play(if after.0 != before.0 || after.1 != before.1 { Sound::Shelf } else { Sound::Move });
         }
@@ -92,8 +99,7 @@ impl Requests {
             }
             (SearchFocus::Result(at), Nav::Select) => {
                 if let Some(found) = visible.get(at).and_then(|index| self.results.get(*index)).cloned() {
-                    sound::play(Sound::Select);
-                    self.ask_details(found.kind, found.tmdb_id);
+                    self.open_title(found);
                 }
             }
             (SearchFocus::Result(_), Nav::Back) => self.search_focus = SearchFocus::Field,
@@ -129,8 +135,10 @@ impl Requests {
             }
             Nav::Select if self.request_row > 0 => {
                 if let Some(request) = self.tracked.as_ref().and_then(|tracked| tracked.as_ref().ok()).and_then(|tracked| tracked.get(self.request_row - 1)).cloned() {
-                    sound::play(Sound::Select);
-                    self.ask_details(request.kind, request.tmdb_id);
+                    // With what is known of it, so the page shows at once.
+                    let key = (request.kind, request.tmdb_id);
+                    let brief = self.known_of(key).unwrap_or_else(|| title::unknown(request.kind, request.tmdb_id));
+                    self.open_title(Found { state: request.state, ..brief });
                 }
             }
             Nav::Back | Nav::Left => self.in_tab = false,
@@ -164,7 +172,7 @@ impl Requests {
     }
 
     pub(super) fn popup_nav(&mut self, nav: Nav, keyboard: bool) -> Outcome {
-        let Some(popup) = self.popup.as_mut() else { return Outcome::Stay };
+        let Some(popup) = self.popup.as_ref() else { return Outcome::Stay };
         match popup {
             Popup::Text { .. } => match nav {
                 Nav::Select => self.submit_text(),
@@ -173,44 +181,6 @@ impl Requests {
                     sound::play(Sound::Back);
                     self.popup = None;
                     Outcome::CloseKeyboard
-                }
-                _ => Outcome::Stay,
-            },
-            Popup::Ask { buttons, at, .. } => match nav {
-                Nav::Up | Nav::Left => {
-                    *at = at.saturating_sub(1);
-                    sound::play(Sound::Move);
-                    Outcome::Stay
-                }
-                Nav::Down | Nav::Right => {
-                    *at = (*at + 1).min(buttons.len() - 1);
-                    sound::play(Sound::Move);
-                    Outcome::Stay
-                }
-                Nav::Back => {
-                    sound::play(Sound::Back);
-                    self.popup = None;
-                    Outcome::Stay
-                }
-                Nav::Select => {
-                    let act = buttons[*at].1.clone();
-                    self.popup = None;
-                    match act {
-                        Act::Cancel => {
-                            sound::play(Sound::Back);
-                            Outcome::Stay
-                        }
-                        Act::Request(details) => {
-                            self.request(details);
-                            Outcome::Stay
-                        }
-                        Act::Play(id) => {
-                            sound::play(Sound::Select);
-                            self.closing = Some(Instant::now());
-                            self.stop();
-                            Outcome::Play(id)
-                        }
-                    }
                 }
                 _ => Outcome::Stay,
             },

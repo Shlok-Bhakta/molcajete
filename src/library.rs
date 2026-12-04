@@ -498,7 +498,7 @@ pub fn all_apps_tile() -> Item {
 pub fn requests_tile() -> Item {
     Item {
         title: "Requests".into(),
-        line: "Ask for a show or a movie, and watch it download".into(),
+        line: "Browse what is out, ask for it, and watch it download".into(),
         tile: None,
         hero: None,
         command: String::new(),

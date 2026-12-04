@@ -1,6 +1,7 @@
 //! Jellyseerr: search, what is known about a show or movie, asking for it,
 //! and the requests made so far. Only shows and movies are ever offered:
 //! people, collections and anything TMDB marks as adult are dropped.
+//! Browsing (the shelves, a title's page) is in discover.rs.
 
 use std::time::Duration;
 
@@ -111,7 +112,8 @@ pub fn state(media_info: &Value) -> State {
     }
 }
 
-/// A search result.
+/// A show or movie as a list gives it: a search result, a poster on a
+/// shelf, or what is kept about something that was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub tmdb_id: u64,
@@ -119,12 +121,37 @@ pub struct Found {
     pub title: String,
     pub year: Option<String>,
     pub overview: String,
+    /// TMDB's paths of its poster and of the wide picture behind its page.
     pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    /// TMDB's score out of ten, once enough people have voted.
+    pub rating: Option<f32>,
     pub genres: Vec<u64>,
     pub state: State,
     pub jellyfin_id: Option<String>,
-    /// The poster, once downloaded.
-    pub picture: Option<std::path::PathBuf>,
+}
+
+impl Found {
+    pub fn key(&self) -> (MediaType, u64) {
+        (self.kind, self.tmdb_id)
+    }
+}
+
+/// A TMDB picture path, if it is one: a slash and a plain file name.
+pub fn picture_path(value: &Value) -> Option<String> {
+    value.as_str().filter(|path| path.starts_with('/') && path.len() > 1).map(String::from)
+}
+
+/// A year out of a date such as "2024-05-17".
+pub fn year(date: &str) -> Option<String> {
+    date.get(..4).filter(|year| year.chars().all(|c| c.is_ascii_digit())).map(String::from)
+}
+
+/// The score, left out until a few people have voted (one vote of ten says
+/// nothing).
+pub fn rating(item: &Value) -> Option<f32> {
+    let score = item["voteAverage"].as_f64()? as f32;
+    (item["voteCount"].as_u64().unwrap_or(0) >= 5 && score > 0. && score <= 10.).then_some(score)
 }
 
 /// The kinds of thing the Type filter offers. Never more than these two.
@@ -163,13 +190,14 @@ pub fn found(item: &Value) -> Option<Found> {
         tmdb_id: item["id"].as_u64()?,
         kind,
         title,
-        year: date.get(..4).filter(|year| year.chars().all(|c| c.is_ascii_digit())).map(String::from),
+        year: year(date),
         overview: item["overview"].as_str().unwrap_or("").to_string(),
-        poster: item["posterPath"].as_str().filter(|path| path.starts_with('/')).map(String::from),
+        poster: picture_path(&item["posterPath"]),
+        backdrop: picture_path(&item["backdropPath"]),
+        rating: rating(item),
         genres: item["genreIds"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
         state: state(&item["mediaInfo"]),
         jellyfin_id: item["mediaInfo"]["jellyfinMediaId"].as_str().filter(|id| !id.is_empty()).map(String::from),
-        picture: None,
     })
 }
 
@@ -354,11 +382,6 @@ pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
 
-pub fn details(server: &Server, kind: MediaType, tmdb_id: u64) -> Result<Details> {
-    let body = call(server, "GET", &format!("/api/v1/{}/{tmdb_id}", kind.path()), None)?;
-    parse_details(kind, &body).ok_or_else(|| "The server sent something unexpected".into())
-}
-
 pub fn request(server: &Server, details: &Details) -> Result<()> {
     call(server, "POST", "/api/v1/request", Some(request_body(details))).map(|_| ())
 }
@@ -371,17 +394,43 @@ pub fn requests(server: &Server, filter: &str) -> Result<Vec<Tracked>> {
     call(server, "GET", &format!("/api/v1/request?take=100&skip=0&sort=added&filter={}", encode(filter)), None).map(|body| parse_requests(&body))
 }
 
-/// The poster at `path`, downloaded once into the cache.
-pub fn poster(path: &str) -> Option<std::path::PathBuf> {
+/// The sizes of picture asked of TMDB: a poster for a tile, and the wide
+/// picture behind a page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Size {
+    Poster,
+    Backdrop,
+}
+
+impl Size {
+    pub fn name(self) -> &'static str {
+        match self {
+            Size::Poster => "w342",
+            Size::Backdrop => "w1280",
+        }
+    }
+
+    /// What a picture is known by once it is downloaded.
+    pub fn key(self, path: &str) -> String {
+        format!("{}{path}", self.name())
+    }
+}
+
+pub fn cache_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tmdb"))
+}
+
+/// The picture at `path`, downloaded once into the cache.
+pub fn picture(size: Size, path: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var("MOLCAJETE_TMDB_IMAGES").unwrap_or_else(|_| "https://image.tmdb.org/t/p".into());
     let name: String = path.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tmdb");
-    let file = dir.join(format!("w342-{name}"));
+    let dir = cache_dir()?;
+    let file = dir.join(format!("{}-{name}", size.name()));
     if file.exists() {
         return Some(file);
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let mut response = agent().get(format!("{base}/w342{path}")).call().ok()?;
+    let mut response = agent().get(format!("{base}/{}{path}", size.name())).call().ok()?;
     if response.status().as_u16() != 200 {
         return None;
     }
@@ -421,6 +470,10 @@ mod tests {
         assert_eq!((harbor.kind, harbor.year.as_deref(), harbor.state), (MediaType::Movie, Some("2024"), State::Available));
         assert_eq!(harbor.jellyfin_id.as_deref(), Some("aa11bb22cc33"));
         assert_eq!(harbor.poster.as_deref(), Some("/harbor.jpg"));
+        assert_eq!((harbor.backdrop.as_deref(), harbor.rating), (Some("/harbor-wide.jpg"), Some(7.4)));
+        // Two votes say nothing: no score.
+        assert_eq!(results[1].rating, None);
+        assert_eq!(Size::Backdrop.key("/harbor-wide.jpg"), "w1280/harbor-wide.jpg");
         assert_eq!((results[1].kind, results[1].state), (MediaType::Tv, State::New));
         // Unknown media with a waiting request is Pending; an empty date has no year.
         assert_eq!(results[2].state, State::Pending);

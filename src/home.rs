@@ -2,7 +2,7 @@
 //! black, with the shelf names on the left and one ribbon of tiles at the bottom.
 
 mod apps;
-mod backdrop;
+pub(crate) mod backdrop;
 mod browse;
 mod browser;
 mod cast_watch;

@@ -242,21 +242,47 @@ home screen builds.
 ## Requests and downloads
 
 The **Requests** tile, just before Settings, opens a full-screen page with
-its tabs down the left:
+its tabs down the left. With a server to ask it opens straight on the
+shelves.
 
+- **Discover:** shelves of posters from
+  [Jellyseerr](https://github.com/fallenbagel/jellyseerr) to browse:
+  trending, popular movies and shows, what is coming soon, and a few genres.
+  Up and down move between shelves, left and right along one, and more of a
+  shelf is read as focus nears its end. The focused poster's wide picture
+  comes up behind its name, year, score, genres and what it is about, once
+  focus has rested there. A corner word marks what has been asked for
+  (Requested, On its way) or is in Jellyfin already.
 - **Search:** A on the field types a name on the on-screen keyboard; the
-  results from [Jellyseerr](https://github.com/fallenbagel/jellyseerr) come
-  up as posters, each saying what A does: Request, Requested, Downloading or
-  Play. The Type filter picks movies or shows, the Genre filter a genre.
-  Only shows and movies are ever offered: people, collections and anything
-  TMDB marks as adult are dropped, and no filter has adult categories. A on
-  a result asks Jellyseerr where it stands now: something new asks "Ask for
-  it?" (a show with all its seasons, specials left out), something already
-  there opens its page in Jellyfin.
-- **Requests:** everything asked for, with Pending, Processing, Available,
-  Partly available or Declined on each, and the counts. Left and right on
-  the first row filter the list. It is read again every five seconds while
-  the page is open, and a request that becomes available raises a notice.
+  results come up as posters. The Type filter picks movies or shows, the
+  Genre filter a genre.
+- **Requests:** everything asked for, each with its poster, who asked and
+  when, and where it stands: Pending, Processing, Available, Partly available
+  or Declined, or its download's bar with how far, how fast and how long to
+  go. Left and right on the first row filter the list. It is read again
+  every five seconds while the page is open, and a request that becomes
+  available raises a notice.
+
+**A on any poster or request opens that title's own page** over the tabs:
+its wide picture, age rating, year, length or seasons, score, genres, what
+it is about and who made it. Under that:
+
+- Where it stands, in a word and a sentence, with its download's bar while
+  there is one ("Downloading  62%  ·  12.5 MB/s  ·  4 min left"), read again
+  every few seconds. A movie still to come out says when it does.
+- **Request**, for a movie; for a show, **Request all 5 seasons**, or as many
+  as are ticked in the row of seasons under it. Every season that can still
+  be asked for starts ticked; A on one unticks it. Seasons in Jellyfin, on
+  their way or asked for say so and cannot be ticked. Specials are left out.
+- **Open in Jellyfin** once some of it is there, **Approve** and **Decline**
+  for a request someone else made that is waiting, and **See downloads**.
+- **More like this:** a row of what Jellyseerr recommends beside it. A on one
+  opens its page over this one, and B goes back one page at a time.
+
+Only shows and movies are ever offered: people, collections and anything
+TMDB marks as adult are dropped from every list, no shelf or filter is an
+adult category, and an adult title's page does not open.
+
 - **Downloads:** each download's progress, speed and time left, and which
   services know about it ("Jellyseerr → Radarr → SABnzbd"). Jellyseerr's own
   download status comes first; Sonarr, Radarr and SABnzbd are read directly
@@ -271,10 +297,12 @@ its tabs down the left:
   `SABNZBD`), then to the service's usual port on this machine. "Check the
   connections" tries each one.
 
-`MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `search:fog`, which searches and
-focuses the first result) opens the page at start, for screenshots.
-`MOLCAJETE_TMDB_IMAGES` points poster downloads at a stand-in for TMDB's
-image server.
+`MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `discover`; `search:fog`, which
+searches and focuses the first result; `title:tv:1396` or `title:movie:603`,
+a title's page by its TMDB id) opens the page at start, for screenshots.
+`MOLCAJETE_TMDB_IMAGES` points picture downloads at a stand-in for TMDB's
+image server. Pictures are kept in `~/.cache/molcajete/tmdb`, which is
+brought back under 400 MB, oldest first, each time the page opens.
 
 **Watching while it downloads** is not offered, because the download stack
 cannot do it. Usenet has no streaming: SABnzbd fetches a release's articles
@@ -375,7 +403,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
 | `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `sleepnow` |
 | `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `network:password` |
-| `PREVIEW_REQUESTS` | The Requests page at a tab: `downloads`, `search:fog` |
+| `PREVIEW_REQUESTS` | The Requests page at a tab (`discover`, `downloads`, `search:fog`) or at a title's page (`title:tv:1396`) |
 | `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |
 | `PREVIEW_PLAYER` | The video controls over a made-up episode, no mpv: `opening`, `next`, `tracks`, `starting` |
 | `PREVIEW_KEYBOARD` | The on-screen keyboard open at start |
