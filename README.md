@@ -295,10 +295,17 @@ approved request to arrive, it asks Jellyseerr every ten seconds to look at
 what Jellyfin has added, instead of waiting for its five-minute scan.
 
 **Downloads make way.** While a Steam game is running, or a video is
-playing from such a mount, SABnzbd is held to 2 MB/s, and let go again
-after; the Downloads tab says so meanwhile. A video played from the disk
-does not slow anything. A limit set in SABnzbd by hand is neither replaced
-nor lifted, and a test copy never touches SABnzbd.
+playing from such a mount, SABnzbd is held to just under 2 MB/s (2047 KB/s),
+and let go again after; the Downloads tab says so meanwhile. A video played
+from the disk does not slow anything. Whose limit it is is read from
+SABnzbd each time, not remembered: a limit of exactly that odd amount is
+this app's own, so one left behind by a copy that ended while holding it
+(an update, a crash) is taken up or let go by the next, and any other limit
+is yours, set in SABnzbd by hand: it is neither replaced nor lifted, also
+when you set it while a game was running. No limit at all is not a limit of
+yours, though: lifted by hand under a game, this app's is back within
+seconds, so to download faster meanwhile, set one of your own. A test copy
+never touches SABnzbd.
 
 Only shows and movies are ever offered: people, collections and anything
 TMDB marks as adult are dropped from every list, no shelf or filter is an
