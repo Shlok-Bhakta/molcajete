@@ -14,10 +14,10 @@ use crate::motion::{self, Tween};
 
 /// How long focus must rest on a tile before its picture comes up, so moving
 /// along a shelf (or holding the stick) does not flash every picture past.
-pub(super) const SETTLE: Duration = Duration::from_millis(250);
+pub(crate) const SETTLE: Duration = Duration::from_millis(250);
 
 /// How long one picture takes to fade into the next.
-pub(super) const FADE: Duration = motion::CROSSFADE;
+pub(crate) const FADE: Duration = motion::CROSSFADE;
 
 /// The home screen's picture is never shown brighter than this.
 const BRIGHTNESS: f32 = 0.85;
@@ -87,7 +87,7 @@ struct Layer {
 
 /// The pictures on screen, bottom first: the current one on top, the ones
 /// it replaces fading out underneath.
-pub(super) struct Backdrop {
+pub(crate) struct Backdrop {
     layers: Vec<Layer>,
     /// The picture on top, or none while fading to black.
     current: Option<PathBuf>,
@@ -100,26 +100,26 @@ pub(super) struct Backdrop {
 /// A slow pan and zoom over the picture: how far it is zoomed in (0.04 is
 /// 4%), and where the zoomed picture sits, -1 to 1 on each axis.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Pan {
+pub(crate) struct Pan {
     pub zoom: f32,
     pub x: f32,
     pub y: f32,
 }
 
 impl Pan {
-    pub(super) fn scaled(self, by: f32) -> Pan {
+    pub(crate) fn scaled(self, by: f32) -> Pan {
         Pan { zoom: self.zoom * by, x: self.x * by, y: self.y * by }
     }
 }
 
 impl Backdrop {
-    pub(super) fn new() -> Backdrop {
+    pub(crate) fn new() -> Backdrop {
         Backdrop { layers: Vec::new(), current: None, wanted: None, wanted_since: Instant::now() }
     }
 
     /// Asks for `picture`. Asking for the same one again keeps its place in
     /// the wait.
-    pub(super) fn want(&mut self, picture: Option<&PathBuf>) {
+    pub(crate) fn want(&mut self, picture: Option<&PathBuf>) {
         if self.wanted.as_ref() != picture {
             // Start measuring it now, so it is known by the time it shows.
             if let Some(picture) = picture {
@@ -132,7 +132,7 @@ impl Backdrop {
 
     /// Puts the wanted picture up once it has been wanted for `delay`,
     /// fading over `fade`. True while it is still waiting.
-    pub(super) fn settle(&mut self, delay: Duration, fade: Duration) -> bool {
+    pub(crate) fn settle(&mut self, delay: Duration, fade: Duration) -> bool {
         if self.wanted == self.current {
             return false;
         }
@@ -144,7 +144,7 @@ impl Backdrop {
     }
 
     /// Fades to `picture` (or to black) now.
-    pub(super) fn show(&mut self, picture: Option<PathBuf>, fade: Duration) {
+    pub(crate) fn show(&mut self, picture: Option<PathBuf>, fade: Duration) {
         self.wanted = picture.clone();
         if self.current == picture {
             return;
@@ -174,14 +174,14 @@ impl Backdrop {
     }
 
     /// True while a picture is fading in or out.
-    pub(super) fn moving(&mut self) -> bool {
+    pub(crate) fn moving(&mut self) -> bool {
         self.layers.retain(|layer| layer.shown.moving() || layer.shown.now() > 0.);
         self.layers.iter().any(|layer| layer.shown.moving())
     }
 
     /// The pictures, drawn into a `w` by `h` box. `pan` zooms them a little
     /// inside it.
-    pub(super) fn view(&self, k: f32, w: f32, h: f32, pan: Pan) -> AnyElement {
+    pub(crate) fn view(&self, k: f32, w: f32, h: f32, pan: Pan) -> AnyElement {
         let u = |x: f32| px(x * k);
         let (big_w, big_h) = (w * (1. + pan.zoom), h * (1. + pan.zoom));
         let (spare_w, spare_h) = (big_w - w, big_h - h);

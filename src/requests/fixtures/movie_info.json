@@ -1,0 +1,10 @@
+{
+  "id": 909, "title": "Salt Road", "releaseDate": "2026-12-18", "status": "Post Production", "runtime": 136,
+  "tagline": "Nothing grows here but the road.", "overview": "A convoy crosses a dry sea to bring water to the last city inland.",
+  "voteAverage": 7.75, "voteCount": 41, "adult": false,
+  "posterPath": "/salt.jpg", "backdropPath": "/salt-wide.jpg",
+  "genres": [{"id": 12, "name": "Adventure"}, {"id": 28, "name": "Action"}, {"id": 878, "name": "Science Fiction"}],
+  "releases": {"results": [{"iso_3166_1": "GB", "release_dates": [{"certification": "12A", "type": 3}]}, {"iso_3166_1": "US", "release_dates": [{"certification": "", "type": 1}, {"certification": "PG-13", "type": 3}]}]},
+  "credits": {"cast": [{"name": "June Okafor", "character": "Wren"}, {"name": "Tomas Reel", "character": "Dax"}], "crew": [{"name": "Per Lind", "job": "Producer"}, {"name": "Ines Marlow", "job": "Director"}]},
+  "mediaInfo": null
+}

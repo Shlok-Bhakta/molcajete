@@ -2,22 +2,36 @@
 //! and ask for it, follow what was asked for, and watch it download.
 //!
 //! A full-screen page like Settings, with its tabs down the left:
+//! - Discover: shelves of posters to browse (trending, popular, coming
+//!   soon, a few genres), with the focused one's picture and words above
+//!   them (browse.rs, discover.rs).
 //! - Search: a query, Type and Genre filters (shows and movies only), and
-//!   the results as posters. A asks for one, or plays it once it is there.
-//! - Requests: what was asked for, Pending, Processing or Available, read
-//!   again every few seconds while the page is open.
+//!   the results as posters.
+//! - Requests: what was asked for, each with its poster, where it stands
+//!   and how far its download is, read again every few seconds while the
+//!   page is open.
 //! - Downloads: progress, speed and time left for each download, and the
 //!   services that know about it (downloads.rs).
 //! - Servers: each service's address and API key (servers.rs).
+//!
+//! A on any poster or request opens that title's own page over the tabs
+//! (title.rs): what it is, each season, asking for it, its download as it
+//! goes, and what is like it.
 //!
 //! Everything talks to the services off the interface thread; news comes
 //! back as `Update`s through the home screen's event channel.
 
 pub mod api;
+pub mod discover;
 pub mod downloads;
 pub mod servers;
+mod browse;
+mod browse_view;
+mod fetch;
 mod moving;
 mod poll;
+mod title;
+mod title_view;
 mod view;
 
 use std::{
@@ -30,16 +44,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use api::{Counts, Details, Found, MediaType, State, Tracked};
+use api::{Counts, Details, Found, MediaType, Size, State, Tracked};
+use browse::Shelf;
+use discover::{Info, Page};
 use downloads::Download;
-use servers::{Service, Servers};
+use fetch::Fetcher;
 use poll::poll_loop;
+use servers::{Service, Servers};
+use title::TitlePage;
 
 use crate::{
+    home::backdrop::Backdrop,
     input::Nav,
-    motion,
+    motion::{self, Tween},
     sound::{self, Sound},
 };
+
+/// A show or movie: its kind and TMDB id.
+pub type Key = (MediaType, u64);
 
 pub const OPEN_TIME: Duration = motion::ENTER;
 pub const CLOSE_TIME: Duration = motion::LEAVE;
@@ -58,17 +80,19 @@ static PAGES: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
+    Discover,
     Search,
     Requests,
     Downloads,
     Servers,
 }
 
-pub const TABS: [Tab; 4] = [Tab::Search, Tab::Requests, Tab::Downloads, Tab::Servers];
+pub const TABS: [Tab; 5] = [Tab::Discover, Tab::Search, Tab::Requests, Tab::Downloads, Tab::Servers];
 
 impl Tab {
     pub fn name(self) -> &'static str {
         match self {
+            Tab::Discover => "Discover",
             Tab::Search => "Search",
             Tab::Requests => "Requests",
             Tab::Downloads => "Downloads",
@@ -78,6 +102,7 @@ impl Tab {
 
     pub fn color(self) -> u32 {
         match self {
+            Tab::Discover => 0xcba6f7,
             Tab::Search => 0x89b4fa,
             Tab::Requests => 0xf9e2af,
             Tab::Downloads => 0xa6e3a1,
@@ -87,6 +112,10 @@ impl Tab {
 
     fn named(name: &str) -> Option<Tab> {
         TABS.iter().copied().find(|tab| tab.name().eq_ignore_ascii_case(name))
+    }
+
+    fn index(self) -> usize {
+        TABS.iter().position(|tab| *tab == self).unwrap_or(0)
     }
 }
 
@@ -122,16 +151,8 @@ pub enum TextFor {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act {
-    Cancel,
-    Request(Details),
-    Play(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum Popup {
     Text { purpose: TextFor, text: String },
-    Ask { title: String, body: Vec<String>, buttons: Vec<(String, Act)>, at: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,16 +167,24 @@ pub enum Looking {
 pub enum Update {
     /// Results for search number `u64`.
     Found(u64, Result<Vec<Found>, String>),
-    Poster(u64, PathBuf),
-    /// What A on a result or a request found out, for ask number `u64`.
-    Details(u64, Result<Details, String>),
-    Requested(String, Result<(), String>),
+    /// A picture is in the cache: its key (`Size::key`) and file.
+    Picture(String, PathBuf),
+    /// Page `u32` of Discover shelf `usize`.
+    Shelf(usize, u32, Result<Page, String>),
+    /// Everything about the title on page number `u64`.
+    Info(u64, Result<Box<Info>, String>),
+    /// What is like the title on page number `u64`.
+    Similar(u64, Vec<Found>),
+    /// A request for this title was sent.
+    Requested(Key, String, Result<(), String>),
+    /// A waiting request for this title was approved (true) or declined.
+    Decided(Key, String, bool, Result<(), String>),
     /// The requests for filter number `usize`, with the counts.
     Tracked(usize, Result<(Counts, Vec<Tracked>), String>),
     /// Every request, for telling when one becomes available.
     Snapshot(Vec<Tracked>),
-    /// Titles were added to the shared map: draw again.
-    Titles,
+    /// More is known about what was asked for (titles, posters): draw again.
+    Known,
     /// The downloads, and what could not be read.
     Downloads(Vec<Download>, Vec<String>),
     Checked(Service, Result<String, String>),
@@ -175,6 +204,16 @@ pub enum Outcome {
 pub struct Requests {
     tab: usize,
     in_tab: bool,
+    // Discover.
+    shelves: Vec<Shelf>,
+    shelf: usize,
+    /// How far the shelves are scrolled, in shelves.
+    shelves_scroll: Tween,
+    /// The wide picture behind the focused poster.
+    art: Backdrop,
+    /// When focus last moved on the shelves: its picture is fetched once
+    /// it has rested.
+    rested: Instant,
     // Search.
     query: String,
     kind: usize,
@@ -193,9 +232,13 @@ pub struct Requests {
     request_row: usize,
     /// The last unfiltered list read, to tell what became available since.
     seen: Option<Vec<Tracked>>,
-    /// Numbers each details lookup; answers to older ones, or from before
-    /// focus moved, are dropped.
-    details_asked: u64,
+    /// Title pages, the newest on top (title.rs), and the number of the
+    /// last one opened.
+    pages: Vec<TitlePage>,
+    page_ids: u64,
+    /// Pictures in the cache, by `Size::key`.
+    pictures: HashMap<String, PathBuf>,
+    fetcher: Fetcher,
     // Downloads.
     downloads: Option<Vec<Download>>,
     download_errors: Vec<String>,
@@ -204,8 +247,9 @@ pub struct Requests {
     servers: Arc<Mutex<Servers>>,
     server_row: usize,
     checks: HashMap<Service, Result<String, String>>,
-    /// Titles of what was requested, which the request list leaves out.
-    titles: Arc<Mutex<HashMap<(MediaType, u64), String>>>,
+    /// What was requested, which the request list only gives by id: its
+    /// title, poster and year.
+    known: Arc<Mutex<HashMap<Key, Found>>>,
     popup: Option<Popup>,
     popup_at: Instant,
     note: Option<(String, bool, Instant)>,
@@ -227,6 +271,11 @@ impl Requests {
         Requests {
             tab: 0,
             in_tab: false,
+            shelves: discover::SHELVES.iter().map(|_| Shelf::new()).collect(),
+            shelf: 0,
+            shelves_scroll: Tween::new(0., motion::SLIDE),
+            art: Backdrop::new(),
+            rested: Instant::now(),
             query: String::new(),
             kind: 0,
             genre: 0,
@@ -241,14 +290,17 @@ impl Requests {
             tracked: None,
             request_row: 0,
             seen: None,
-            details_asked: 0,
+            pages: Vec::new(),
+            page_ids: 0,
+            pictures: HashMap::new(),
+            fetcher: Fetcher::idle(),
             downloads: None,
             download_errors: Vec::new(),
             download_row: 0,
             servers: Arc::new(Mutex::new(servers::load())),
             server_row: 0,
             checks: HashMap::new(),
-            titles: Arc::new(Mutex::new(HashMap::new())),
+            known: Arc::new(Mutex::new(HashMap::new())),
             popup: None,
             popup_at: Instant::now(),
             note: None,
@@ -272,22 +324,37 @@ impl Requests {
     pub fn open(id: u64, send: impl Fn(Update) + Send + Sync + 'static) -> Requests {
         let mut page = Requests::new(send);
         page.id = id;
-        let (send, alive, poll_now, servers, filter, titles) =
-            (page.send.clone(), page.alive.clone(), page.poll_now.clone(), page.servers.clone(), page.filter.clone(), page.titles.clone());
-        let _ = std::thread::Builder::new().name("requests-poll".into()).spawn(move || poll_loop(send, alive, poll_now, servers, filter, titles));
+        page.fetcher = Fetcher::start(page.send.clone(), page.alive.clone());
+        let (send, alive, poll_now, servers, filter, known) =
+            (page.send.clone(), page.alive.clone(), page.poll_now.clone(), page.servers.clone(), page.filter.clone(), page.known.clone());
+        let _ = std::thread::Builder::new().name("requests-poll".into()).spawn(move || poll_loop(send, alive, poll_now, servers, filter, known));
+        // Straight onto the shelves when there is a server to ask.
+        if !page.jellyseerr().key.is_empty() {
+            page.in_tab = true;
+        }
+        page.near_focus();
         page
     }
 
-    /// For screenshots: "downloads", or "search:fog" with that searched for
-    /// and the first result focused.
+    /// For screenshots: "downloads", "search:fog" with that searched for
+    /// and the first result focused, or "title:tv:1396" with that title's
+    /// page open.
     pub fn preview(&mut self, what: &str) {
-        let (name, query) = what.split_once(':').unwrap_or((what, ""));
+        let (name, rest) = what.split_once(':').unwrap_or((what, ""));
+        if name == "title" {
+            let (kind, id) = rest.split_once(':').unwrap_or((rest, ""));
+            let kind = if kind == "tv" { MediaType::Tv } else { MediaType::Movie };
+            if let Ok(tmdb_id) = id.parse() {
+                self.open_title(title::unknown(kind, tmdb_id));
+            }
+            return;
+        }
         if let Some(tab) = Tab::named(name) {
-            self.tab = TABS.iter().position(|t| *t == tab).unwrap_or(0);
+            self.tab = tab.index();
         }
         self.in_tab = true;
-        if !query.is_empty() {
-            self.query = query.to_string();
+        if !rest.is_empty() {
+            self.query = rest.to_string();
             self.preview_focus = true;
             self.search();
         }
@@ -311,15 +378,25 @@ impl Requests {
             || self.popup_at.elapsed() < POPUP_TIME
             || self.moved_at.elapsed() < MOVE_TIME
             || self.tab_at.elapsed() < MOVE_TIME
+            || self.shelves_scroll.moving()
+            || self.shelves.iter().any(|shelf| shelf.scroll.moving())
+            || self.pages.iter().any(TitlePage::animating)
     }
 
-    /// Returns true when the page should be drawn again (a note ran out).
+    /// Returns true when the page should be drawn again (a note ran out, a
+    /// title's page has faded away). Also fetches the wide picture of a
+    /// poster focus has rested on.
     pub fn tick(&mut self) -> bool {
+        let mut changed = false;
         if self.note.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= NOTE_TIME) {
             self.note = None;
-            return true;
+            changed = true;
         }
-        self.animating()
+        let pages = self.pages.len();
+        self.pages.retain(|page| !page.is_gone());
+        changed |= self.pages.len() != pages;
+        self.rest_on_focus();
+        changed || self.animating()
     }
 
     /// Notices for the home screen to show, taken once.
@@ -358,7 +435,34 @@ impl Requests {
     }
 
     pub fn title_of(&self, kind: MediaType, tmdb_id: u64) -> Option<String> {
-        self.titles.lock().ok()?.get(&(kind, tmdb_id)).cloned()
+        self.known_of((kind, tmdb_id)).map(|found| found.title)
+    }
+
+    /// What is known about something that was asked for.
+    pub fn known_of(&self, key: Key) -> Option<Found> {
+        self.known.lock().ok()?.get(&key).cloned()
+    }
+
+    /// The downloaded picture for a TMDB path, if it has come.
+    pub fn picture(&self, size: Size, path: Option<&String>) -> Option<PathBuf> {
+        self.pictures.get(&size.key(path?)).cloned()
+    }
+
+    /// How far along the downloads for a title are, all taken together.
+    pub fn progress_of(&self, key: Key) -> Option<downloads::Progress> {
+        let items: Vec<&Download> = self.downloads.iter().flatten().filter(|item| item.tmdb == Some(key)).collect();
+        downloads::progress(&items)
+    }
+
+    /// Puts what is now known of a title on every list that shows it.
+    fn learn(&mut self, key: Key, state: State, jellyfin_id: Option<&String>) {
+        let lists = self.shelves.iter_mut().map(|shelf| &mut shelf.items).chain([&mut self.results]).chain(self.pages.iter_mut().map(|page| &mut page.similar));
+        for found in lists.flatten().filter(|found| found.key() == key) {
+            found.state = state;
+            if jellyfin_id.is_some() {
+                found.jellyfin_id = jellyfin_id.cloned();
+            }
+        }
     }
 
     // --- News --------------------------------------------------------------
@@ -371,12 +475,12 @@ impl Requests {
                 }
                 match result {
                     Ok(results) => {
-                        if let Ok(mut titles) = self.titles.lock() {
-                            for found in &results {
-                                titles.insert((found.kind, found.tmdb_id), found.title.clone());
+                        // The first two rows now, the rest behind them.
+                        for (index, found) in results.iter().enumerate() {
+                            if let Some(poster) = &found.poster {
+                                self.fetcher.want(Size::Poster, poster, index < COLUMNS * ROWS_SHOWN);
                             }
                         }
-                        self.fetch_posters(asked, &results);
                         self.results = results;
                         self.looking = Looking::Found;
                         self.top_row = 0;
@@ -389,26 +493,52 @@ impl Requests {
                     Err(error) => self.looking = Looking::Failed(error),
                 }
             }
-            Update::Poster(tmdb_id, path) => {
-                for found in self.results.iter_mut().filter(|found| found.tmdb_id == tmdb_id) {
-                    found.picture = Some(path.clone());
+            Update::Picture(key, file) => {
+                // A title's page fades its wide picture in as it arrives.
+                for page in self.pages.iter_mut().filter(|page| page.art_at.is_none()) {
+                    if page.backdrop().is_some_and(|path| Size::Backdrop.key(path) == key) {
+                        page.art_at = Some(Instant::now());
+                    }
+                }
+                self.pictures.insert(key, file);
+            }
+            Update::Shelf(index, page, result) => self.on_shelf(index, page, result),
+            Update::Info(page, result) => self.on_info(page, result),
+            Update::Similar(page, similar) => self.on_similar(page, similar),
+            Update::Requested(key, title, result) => {
+                if let Some(page) = self.pages.iter_mut().find(|page| page.key() == key) {
+                    page.busy = false;
+                }
+                match result {
+                    Ok(()) => {
+                        sound::play(Sound::Select);
+                        self.say(format!("Asked for {title}"), false);
+                        self.poll_now.store(true, Ordering::Relaxed);
+                        // It shows as asked for straight away; its page reads
+                        // what became of it.
+                        let lists = self.shelves.iter_mut().map(|shelf| &mut shelf.items).chain([&mut self.results]);
+                        for found in lists.flatten().filter(|found| found.key() == key && found.state.requestable()) {
+                            found.state = State::Pending;
+                        }
+                        self.refresh_title(key);
+                    }
+                    Err(error) => self.say(format!("Could not ask for {title}: {error}"), true),
                 }
             }
-            // Only the answer to the last A, with focus still there and
-            // no box open.
-            Update::Details(asked, _) if asked != self.details_asked || self.popup.is_some() => {}
-            Update::Details(_, Ok(details)) => self.on_details(details),
-            Update::Details(_, Err(error)) => self.say(error, true),
-            Update::Requested(title, Ok(())) => {
-                sound::play(Sound::Select);
-                self.say(format!("Asked for {title}"), false);
-                self.poll_now.store(true, Ordering::Relaxed);
-                // It shows as asked for straight away.
-                for found in self.results.iter_mut().filter(|found| found.title == title && found.state.requestable()) {
-                    found.state = State::Pending;
+            Update::Decided(key, title, approved, result) => {
+                if let Some(page) = self.pages.iter_mut().find(|page| page.key() == key) {
+                    page.busy = false;
+                }
+                match result {
+                    Ok(()) => {
+                        sound::play(Sound::Select);
+                        self.say(if approved { format!("Approved {title}") } else { format!("Declined {title}") }, false);
+                        self.poll_now.store(true, Ordering::Relaxed);
+                        self.refresh_title(key);
+                    }
+                    Err(error) => self.say(format!("Could not {} {title}: {error}", if approved { "approve" } else { "decline" }), true),
                 }
             }
-            Update::Requested(title, Err(error)) => self.say(format!("Could not ask for {title}: {error}"), true),
             Update::Tracked(filter, result) => {
                 if filter != self.filter.load(Ordering::Relaxed) {
                     return Outcome::Stay;
@@ -418,6 +548,7 @@ impl Requests {
                         self.counts = Some(counts);
                         self.request_row = self.request_row.min(tracked.len());
                         self.tracked = Some(Ok(tracked));
+                        self.want_request_posters();
                     }
                     Err(error) => self.tracked = Some(Err(error)),
                 }
@@ -430,9 +561,12 @@ impl Requests {
                     }
                 }
                 self.seen = Some(all);
+                // A title's page that is waiting on something reads it again.
+                self.refresh_open_title();
             }
-            // The poll has put them in the shared map already: only drawn again.
-            Update::Titles => {}
+            // The poll has put them in the shared map already: their posters
+            // are fetched, and the page drawn again.
+            Update::Known => self.want_request_posters(),
             Update::Downloads(items, errors) => {
                 self.download_row = self.download_row.min(items.len().saturating_sub(1));
                 self.downloads = Some(items);
@@ -443,53 +577,6 @@ impl Requests {
             }
         }
         Outcome::Stay
-    }
-
-    fn on_details(&mut self, details: Details) {
-        if details.adult {
-            return self.say("That one is not offered here", false);
-        }
-        // The grid shows what is true now.
-        for found in self.results.iter_mut().filter(|found| found.tmdb_id == details.tmdb_id && found.kind == details.kind) {
-            found.state = details.state;
-            found.jellyfin_id = details.jellyfin_id.clone().or(found.jellyfin_id.take());
-        }
-        let title = details.title.clone();
-        if details.state.requestable() {
-            let what = match details.kind {
-                MediaType::Movie => "The movie".to_string(),
-                MediaType::Tv if details.seasons.is_empty() => "The whole show".to_string(),
-                MediaType::Tv if details.seasons.len() == 1 => "Its one season".to_string(),
-                MediaType::Tv => format!("All {} seasons", details.seasons.len()),
-            };
-            let mut body = vec![what];
-            if details.state == State::Declined {
-                body.push("It was turned down before.".into());
-            }
-            self.open_popup(Popup::Ask {
-                title: format!("Ask for {title}?"),
-                body,
-                buttons: vec![("Request it".into(), Act::Request(details)), ("Cancel".into(), Act::Cancel)],
-                at: 0,
-            });
-        } else if details.state.playable() {
-            match details.jellyfin_id.clone() {
-                Some(id) => self.open_popup(Popup::Ask {
-                    title: title.clone(),
-                    body: vec![if details.state == State::Partial { "Some of it is in Jellyfin." } else { "It is in Jellyfin." }.into()],
-                    buttons: vec![("Open in Jellyfin".into(), Act::Play(id)), ("Cancel".into(), Act::Cancel)],
-                    at: 0,
-                }),
-                None => self.say(format!("{title} is available, but Jellyseerr does not know where in Jellyfin"), false),
-            }
-        } else {
-            let words = match details.state {
-                State::Pending => "has been asked for and is waiting for approval",
-                State::Processing => "is on its way: see Downloads",
-                _ => "cannot be requested",
-            };
-            self.say(format!("{title} {words}"), false);
-        }
     }
 
     fn open_popup(&mut self, popup: Popup) {
@@ -512,31 +599,19 @@ impl Requests {
         std::thread::spawn(move || send(Update::Found(asked, api::search(&server, &query))));
     }
 
-    fn fetch_posters(&self, asked: u64, results: &[Found]) {
-        let wanted: Vec<(u64, String)> = results.iter().filter_map(|found| Some((found.tmdb_id, found.poster.clone()?))).collect();
-        let (send, current) = (self.send.clone(), self.asked.clone());
-        std::thread::spawn(move || {
-            for (tmdb_id, path) in wanted {
-                if current.load(Ordering::Relaxed) != asked {
-                    return;
-                }
-                if let Some(file) = api::poster(&path) {
-                    send(Update::Poster(tmdb_id, file));
-                }
-            }
-        });
+    /// Asks for the posters of the requests on screen.
+    fn want_request_posters(&mut self) {
+        let Some(Ok(list)) = &self.tracked else { return };
+        let posters: Vec<String> = list.iter().filter_map(|request| self.known_of((request.kind, request.tmdb_id))?.poster).collect();
+        for poster in posters {
+            self.fetcher.want(Size::Poster, &poster, false);
+        }
     }
 
-    fn ask_details(&mut self, kind: MediaType, tmdb_id: u64) {
-        self.details_asked += 1;
-        let (server, send, asked) = (self.jellyseerr(), self.send.clone(), self.details_asked);
-        std::thread::spawn(move || send(Update::Details(asked, api::details(&server, kind, tmdb_id))));
-    }
-
-    fn request(&mut self, details: Details) {
+    pub(super) fn request(&mut self, details: Details) {
         let (server, send) = (self.jellyseerr(), self.send.clone());
         self.say(format!("Asking for {}…", details.title), false);
-        std::thread::spawn(move || send(Update::Requested(details.title.clone(), api::request(&server, &details))));
+        std::thread::spawn(move || send(Update::Requested((details.kind, details.tmdb_id), details.title.clone(), api::request(&server, &details))));
     }
 
     fn check(&mut self) {
@@ -571,6 +646,7 @@ mod tests {
     #[test]
     fn moving_through_the_search_tab() {
         let mut page = page();
+        page.tab = Tab::Search.index();
         page.nav(Nav::Right, false);
         assert!(page.in_tab);
         page.results = results();
@@ -600,49 +676,65 @@ mod tests {
     }
 
     #[test]
-    fn details_decide_between_request_and_play() {
+    fn the_tabs_start_at_discover_and_a_opens_a_title_from_any_list() {
         let mut page = page();
-        let movie: serde_json::Value = serde_json::from_str(include_str!("fixtures/movie.json")).unwrap();
-        let tv: serde_json::Value = serde_json::from_str(include_str!("fixtures/tv.json")).unwrap();
-        // A new show: asked whether to request every season.
-        page.update(Update::Details(0, Ok(api::parse_details(MediaType::Tv, &tv).unwrap())));
-        let Some(Popup::Ask { title, body, buttons, .. }) = page.popup.clone() else { panic!("no question") };
-        assert_eq!(title, "Ask for Fog Over the Bay?");
-        assert_eq!(body, ["All 3 seasons"]);
-        assert!(matches!(&buttons[0].1, Act::Request(details) if details.seasons == [1, 2, 3]));
+        assert_eq!((page.tab(), page.in_tab), (Tab::Discover, false));
+        // A result's page.
+        page.tab = Tab::Search.index();
+        page.in_tab = true;
+        page.update(Update::Found(0, Ok(results())));
+        // Its posters are asked for as the results come.
+        assert!(page.fetcher.asked(Size::Poster, "/harbor.jpg"));
+        page.search_focus = SearchFocus::Result(1);
+        page.nav(Nav::Select, false);
+        assert_eq!(page.title().map(|title| (title.key(), title.title().to_string())), Some(((MediaType::Tv, 202), "Fog Over the Bay".into())));
         page.nav(Nav::Back, false);
-        assert!(page.popup.is_none());
-        // Downloading: no question, a note.
-        page.update(Update::Details(0, Ok(api::parse_details(MediaType::Movie, &movie).unwrap())));
-        assert!(page.popup.is_none());
-        assert!(page.note.as_ref().is_some_and(|(text, _, _)| text == "Night Ferry is on its way: see Downloads"));
-        // Available with a Jellyfin id: Open in Jellyfin plays it.
-        let mut available = api::parse_details(MediaType::Movie, &movie).unwrap();
-        available.state = State::Available;
-        available.jellyfin_id = Some("aa11bb22cc33".into());
-        page.update(Update::Details(0, Ok(available.clone())));
-        assert_eq!(page.nav(Nav::Select, false), Outcome::Play("aa11bb22cc33".into()));
-        // An answer to an older A, or one arriving over an open box, is dropped.
-        let mut page = super::tests::page();
-        page.details_asked = 2;
-        page.update(Update::Details(1, Ok(available.clone())));
-        assert!(page.popup.is_none());
-        page.popup = Some(Popup::Text { purpose: TextFor::Query, text: "fog".into() });
-        page.update(Update::Details(2, Ok(available.clone())));
-        assert!(matches!(page.popup, Some(Popup::Text { .. })));
-        // Adult-flagged: never offered.
-        let mut page = super::tests::page();
-        let mut adult = available;
-        adult.adult = true;
-        page.update(Update::Details(0, Ok(adult)));
-        assert!(page.popup.is_none());
+        // A request's page, with what the list knew of it.
+        page.tab = Tab::Requests.index();
+        let list = api::parse_requests(&serde_json::from_str(include_str!("fixtures/requests.json")).unwrap());
+        page.known.lock().unwrap().insert((MediaType::Movie, 707), Found { title: "Night Ferry".into(), poster: Some("/ferry.jpg".into()), ..title::unknown(MediaType::Movie, 707) });
+        page.update(Update::Tracked(0, Ok((Counts::default(), list))));
+        assert!(page.fetcher.asked(Size::Poster, "/ferry.jpg"));
+        page.request_row = 1;
+        page.nav(Nav::Select, false);
+        let title = page.title().unwrap();
+        assert_eq!((title.key(), title.title(), title.state()), ((MediaType::Movie, 707), "Night Ferry", State::Processing));
+        // While a title's page is up, the tabs under it do not move.
+        page.nav(Nav::Down, false);
+        assert_eq!(page.request_row, 1);
+    }
+
+    #[test]
+    fn downloads_are_told_apart_by_title() {
+        let mut page = page();
+        let download = |id: &str, tmdb, left| Download {
+            id: id.into(),
+            tmdb,
+            title: id.into(),
+            detail: String::new(),
+            sources: vec!["Sonarr"],
+            size: 1000,
+            left,
+            speed: Some(10.),
+            time_left: None,
+            status: "Downloading".into(),
+        };
+        page.update(Update::Downloads(
+            vec![download("a", Some((MediaType::Tv, 606)), 500), download("b", Some((MediaType::Tv, 606)), 100), download("c", Some((MediaType::Movie, 707)), 900), download("d", None, 0)],
+            Vec::new(),
+        ));
+        let show = page.progress_of((MediaType::Tv, 606)).unwrap();
+        assert_eq!((show.count, show.size, show.left, show.speed, show.eta), (2, 2000, 600, Some(20.), Some(50)));
+        assert_eq!(show.words(), "2 downloads  ·  70%  ·  0 KB/s  ·  50 s left");
+        assert_eq!(page.progress_of((MediaType::Movie, 707)).map(|progress| progress.count), Some(1));
+        assert_eq!(page.progress_of((MediaType::Movie, 1)), None);
     }
 
     #[test]
     fn ready_requests_raise_one_notice() {
         let mut page = page();
         let list = api::parse_requests(&serde_json::from_str(include_str!("fixtures/requests.json")).unwrap());
-        page.titles.lock().unwrap().insert((MediaType::Movie, 707), "Night Ferry".into());
+        page.known.lock().unwrap().insert((MediaType::Movie, 707), Found { title: "Night Ferry".into(), ..title::unknown(MediaType::Movie, 707) });
         page.update(Update::Snapshot(list.clone()));
         assert!(page.notices().is_empty());
         // A failed read and another filter in between keep the comparison.
@@ -682,7 +774,7 @@ mod tests {
     #[test]
     fn keys_are_typed_into_a_blank_box() {
         let mut page = page();
-        page.tab = 3;
+        page.tab = Tab::Servers.index();
         page.in_tab = true;
         page.server_row = 1; // Jellyseerr's key.
         assert_eq!(page.nav(Nav::Select, false), Outcome::OpenKeyboard);

@@ -3,8 +3,8 @@
   "totalPages": 1,
   "totalResults": 6,
   "results": [
-    {"id": 101, "mediaType": "movie", "adult": false, "title": "Harbor Lights", "releaseDate": "2024-03-08", "overview": "A lighthouse keeper finds a boat with no crew.", "posterPath": "/harbor.jpg", "genreIds": [18, 9648], "mediaInfo": {"status": 5, "jellyfinMediaId": "aa11bb22cc33", "requests": []}},
-    {"id": 202, "mediaType": "tv", "adult": false, "name": "Fog Over the Bay", "firstAirDate": "2022-10-01", "overview": "Three towns, one fog bank.", "posterPath": "/fog.jpg", "genreIds": [9648, 10765]},
+    {"id": 101, "mediaType": "movie", "adult": false, "title": "Harbor Lights", "releaseDate": "2024-03-08", "overview": "A lighthouse keeper finds a boat with no crew.", "posterPath": "/harbor.jpg", "backdropPath": "/harbor-wide.jpg", "voteAverage": 7.4, "voteCount": 120, "genreIds": [18, 9648], "mediaInfo": {"status": 5, "jellyfinMediaId": "aa11bb22cc33", "requests": []}},
+    {"id": 202, "mediaType": "tv", "adult": false, "name": "Fog Over the Bay", "firstAirDate": "2022-10-01", "overview": "Three towns, one fog bank.", "posterPath": "/fog.jpg", "backdropPath": "/fog-wide.jpg", "voteAverage": 9.0, "voteCount": 2, "genreIds": [9648, 10765]},
     {"id": 303, "mediaType": "person", "name": "Harbor Smith", "profilePath": "/p.jpg"},
     {"id": 404, "mediaType": "movie", "adult": true, "title": "Adult Title", "releaseDate": "2020-01-01", "genreIds": [18]},
     {"id": 505, "mediaType": "collection", "title": "Harbor Collection"},

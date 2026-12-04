@@ -11,7 +11,7 @@ pub(super) fn poll_loop(
     poll_now: Arc<AtomicBool>,
     servers: Arc<Mutex<Servers>>,
     filter: Arc<AtomicUsize>,
-    titles: Arc<Mutex<HashMap<(MediaType, u64), String>>>,
+    known: Arc<Mutex<HashMap<Key, Found>>>,
 ) {
     let mut speeds = downloads::Speeds::default();
     let mut adult: HashSet<(MediaType, u64)> = HashSet::new();
@@ -47,7 +47,7 @@ pub(super) fn poll_loop(
         for request in all.iter().flatten().chain(tracked.iter().flat_map(|(_, list)| list)).chain(processing.iter().flatten()) {
             let key = (request.kind, request.tmdb_id);
             let resting = failed.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(60));
-            if !wanted.contains(&key) && !adult.contains(&key) && !resting && titles.lock().is_ok_and(|titles| !titles.contains_key(&key)) {
+            if !wanted.contains(&key) && !adult.contains(&key) && !resting && known.lock().is_ok_and(|known| !known.contains_key(&key)) {
                 wanted.push(key);
             }
         }
@@ -56,26 +56,26 @@ pub(super) fn poll_loop(
         // A few a round, so a slow server cannot hold up the downloads.
         wanted.truncate(10);
         for (kind, id) in wanted {
-            match api::details(&seerr, kind, id) {
-                Ok(details) if details.adult => hidden |= adult.insert((kind, id)),
-                Ok(details) => found.push(((kind, id), details.title)),
+            match discover::info(&seerr, kind, id) {
+                Ok(info) if info.details.adult => hidden |= adult.insert((kind, id)),
+                Ok(info) => found.push(((kind, id), info.brief())),
                 Err(_) => {
                     failed.insert((kind, id), Instant::now());
                 }
             }
         }
         if !found.is_empty() {
-            if let Ok(mut titles) = titles.lock() {
-                titles.extend(found.iter().cloned());
+            if let Ok(mut known) = known.lock() {
+                known.extend(found.iter().cloned());
             }
-            send(Update::Titles);
+            send(Update::Known);
         }
         if hidden {
             publish(&adult);
         }
         // A request's downloads show only once its details were read and it
         // is not adult; until then they stay out, whichever service lists them.
-        let known = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
+        let known = known.lock().map(|known| known.clone()).unwrap_or_default();
         let held_ids = |list: &[Tracked]| -> Vec<String> {
             list.iter()
                 .filter(|request| !known.contains_key(&(request.kind, request.tmdb_id)))
@@ -100,14 +100,14 @@ pub(super) fn poll_loop(
         let mut errors = Vec::new();
         let mut lists = Vec::new();
         match processing {
-            Ok(list) => {
-                let titles = titles.lock().map(|titles| titles.clone()).unwrap_or_default();
-                lists.push(
-                    list.iter()
-                        .flat_map(|request| downloads::from_jellyseerr(titles.get(&(request.kind, request.tmdb_id)).map_or("", String::as_str), &request.downloads))
-                        .collect(),
-                );
-            }
+            Ok(list) => lists.push(
+                list.iter()
+                    .flat_map(|request| {
+                        let key = (request.kind, request.tmdb_id);
+                        downloads::from_jellyseerr(known.get(&key).map_or("", |found| found.title.as_str()), key, &request.downloads)
+                    })
+                    .collect(),
+            ),
             Err(error) => errors.push(format!("Jellyseerr: {error}")),
         }
         for service in [Service::Sonarr, Service::Radarr, Service::Sabnzbd] {

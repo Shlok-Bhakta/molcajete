@@ -12,10 +12,15 @@ use std::{collections::HashMap, time::Instant};
 
 use serde_json::Value;
 
+use super::api::MediaType;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Download {
     /// The download id, or the title when there is none.
     pub id: String,
+    /// The show or movie it is for, where a service says (SABnzbd alone
+    /// does not).
+    pub tmdb: Option<(MediaType, u64)>,
     pub title: String,
     /// The episode, or the release's name.
     pub detail: String,
@@ -99,13 +104,14 @@ fn status_word(text: &str) -> String {
 
 /// What Jellyseerr knows: a request's `downloadStatus` entries, named after
 /// the show or movie (`title`).
-pub fn from_jellyseerr(title: &str, entries: &[Value]) -> Vec<Download> {
+pub fn from_jellyseerr(title: &str, key: (MediaType, u64), entries: &[Value]) -> Vec<Download> {
     entries
         .iter()
         .map(|entry| {
             let release = entry["title"].as_str().unwrap_or("").to_string();
             Download {
                 id: entry["downloadId"].as_str().filter(|id| !id.is_empty()).unwrap_or(&release).to_string(),
+                tmdb: Some(key),
                 title: if title.is_empty() { release.clone() } else { title.to_string() },
                 detail: release,
                 sources: vec!["Jellyseerr"],
@@ -142,8 +148,15 @@ pub fn from_arr(source: &'static str, body: &Value) -> Vec<Download> {
                 (release.clone(), String::new())
             };
             let state = record["trackedDownloadState"].as_str().filter(|state| *state != "downloading");
+            // Sonarr and Radarr both know the TMDB id of what they fetch.
+            let tmdb = match (record["series"]["tmdbId"].as_u64(), record["movie"]["tmdbId"].as_u64()) {
+                (Some(id), _) if id > 0 => Some((MediaType::Tv, id)),
+                (_, Some(id)) if id > 0 => Some((MediaType::Movie, id)),
+                _ => None,
+            };
             Download {
                 id: record["downloadId"].as_str().filter(|id| !id.is_empty()).unwrap_or(&release).to_string(),
+                tmdb,
                 title,
                 detail,
                 sources: vec![source],
@@ -174,6 +187,7 @@ pub fn from_sabnzbd(body: &Value) -> Vec<Download> {
             let mb = |field: &str| (number(&slot[field]).unwrap_or(0.).max(0.) * 1024. * 1024.) as u64;
             Download {
                 id: slot["nzo_id"].as_str().filter(|id| !id.is_empty()).unwrap_or(&name).to_string(),
+                tmdb: None,
                 title: name.clone(),
                 detail: String::new(),
                 sources: vec!["SABnzbd"],
@@ -209,6 +223,7 @@ pub fn merge(sources: Vec<Vec<Download>>) -> Vec<Download> {
                         known.size = item.size;
                         known.left = item.left;
                     }
+                    known.tmdb = known.tmdb.or(item.tmdb);
                     known.time_left = item.time_left.or(known.time_left);
                     known.speed = item.speed.or(known.speed);
                     if item.sources.contains(&"SABnzbd") && !item.status.is_empty() {
@@ -225,6 +240,65 @@ pub fn merge(sources: Vec<Vec<Download>>) -> Vec<Download> {
     // Moving ones first, then the rest in queue order.
     merged.sort_by_key(|item| !item.speed.is_some_and(|speed| speed > 0.));
     merged
+}
+
+/// The downloads for one show or movie taken together: a season comes as
+/// many.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub count: usize,
+    pub size: u64,
+    pub left: u64,
+    /// Bytes a second over all of them, when any is moving.
+    pub speed: Option<f64>,
+    /// Seconds until the last is done, when that can be told.
+    pub eta: Option<u64>,
+    /// What the one furthest behind is doing ("Downloading", "Queued").
+    pub status: String,
+}
+
+impl Progress {
+    /// 0 to 1.
+    pub fn done(&self) -> f32 {
+        if self.size == 0 { 0. } else { (1. - self.left as f64 / self.size as f64).clamp(0., 1.) as f32 }
+    }
+
+    /// "62%  ·  12.5 MB/s  ·  4 min left", with the count when there are several.
+    pub fn words(&self) -> String {
+        let mut facts = Vec::new();
+        if self.count > 1 {
+            facts.push(format!("{} downloads", self.count));
+        }
+        if self.size > 0 {
+            facts.push(format!("{:.0}%", self.done() * 100.));
+        }
+        if let Some(speed) = self.speed.filter(|speed| *speed > 0.) {
+            facts.push(speed_words(speed));
+        }
+        match self.eta {
+            Some(0) if self.size > 0 => facts.push("finishing".into()),
+            Some(seconds) if seconds > 0 => facts.push(format!("{} left", eta_words(seconds))),
+            _ if facts.len() <= 1 && !self.status.is_empty() => facts.push(self.status.clone()),
+            _ => {}
+        }
+        facts.join("  ·  ")
+    }
+}
+
+/// `items` as one, or nothing when there are none.
+pub fn progress(items: &[&Download]) -> Option<Progress> {
+    let slowest = items.iter().max_by_key(|item| item.left)?;
+    let speed: f64 = items.iter().filter_map(|item| item.speed).sum();
+    let etas: Vec<Option<u64>> = items.iter().map(|item| item.eta()).collect();
+    Some(Progress {
+        count: items.len(),
+        size: items.iter().fold(0u64, |sum, item| sum.saturating_add(item.size)),
+        left: items.iter().fold(0u64, |sum, item| sum.saturating_add(item.left)),
+        speed: (speed > 0.).then_some(speed),
+        // Known only when every one of them says.
+        eta: etas.iter().copied().collect::<Option<Vec<u64>>>().and_then(|all| all.into_iter().max()),
+        status: slowest.status.clone(),
+    })
 }
 
 /// Works out a speed for items no service gives one for, from how much
@@ -349,7 +423,7 @@ mod tests {
     #[test]
     fn jellyseerr_first_then_the_queues_fill_in() {
         let requests = crate::requests::api::parse_requests(&fixture("requests"));
-        let seerr = from_jellyseerr("Night Ferry", &requests[0].downloads);
+        let seerr = from_jellyseerr("Night Ferry", (MediaType::Movie, 707), &requests[0].downloads);
         let merged = merge(vec![
             seerr,
             from_arr("Sonarr", &fixture("sonarr")),
@@ -373,6 +447,28 @@ mod tests {
         assert_eq!(ferry.status, "Downloading");
         // SABnzbd says the second one is only queued.
         assert_eq!(merged[1].status, "Queued");
+        // Each knows what it is for, where a service said: SABnzbd alone does not.
+        let whose: Vec<Option<(MediaType, u64)>> = merged.iter().map(|item| item.tmdb).collect();
+        assert_eq!(whose, [Some((MediaType::Movie, 707)), Some((MediaType::Tv, 202)), Some((MediaType::Tv, 202)), None]);
+    }
+
+    #[test]
+    fn a_titles_downloads_read_as_one() {
+        let items = from_arr("Sonarr", &fixture("sonarr"));
+        let both: Vec<&Download> = items.iter().collect();
+        let all = progress(&both).unwrap();
+        assert_eq!((all.count, all.size, all.left), (2, items[0].size + items[1].size, items[0].left + items[1].left));
+        assert!(all.done() > 0. && all.done() < 1.);
+        assert!(all.words().starts_with("2 downloads  ·  "), "{}", all.words());
+        // One that is only waiting says so; none at all is nothing.
+        let waiting = Download { size: 0, left: 0, speed: None, time_left: None, status: "Queued".into(), ..items[0].clone() };
+        assert_eq!(progress(&[&waiting]).unwrap().words(), "Queued");
+        assert_eq!(progress(&[]), None);
+        // A time left is only told when every download gives one.
+        let unknown = Download { speed: None, time_left: None, ..items[0].clone() };
+        let known = Download { speed: Some(1024.), left: 10 * 1024, ..items[0].clone() };
+        assert_eq!(progress(&[&known]).unwrap().eta, Some(10));
+        assert_eq!(progress(&[&known, &unknown]).unwrap().eta, None);
     }
 
     #[test]

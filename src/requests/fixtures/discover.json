@@ -1,0 +1,13 @@
+{
+  "page": 1,
+  "totalPages": 3,
+  "totalResults": 44,
+  "results": [
+    {"id": 101, "mediaType": "movie", "adult": false, "title": "Harbor Lights", "releaseDate": "2024-03-08", "overview": "A lighthouse keeper finds a boat with no crew.", "posterPath": "/harbor.jpg", "backdropPath": "/harbor-wide.jpg", "voteAverage": 7.4, "voteCount": 120, "genreIds": [18, 9648], "mediaInfo": {"status": 5, "jellyfinMediaId": "aa11bb22cc33", "requests": []}},
+    {"id": 202, "mediaType": "tv", "adult": false, "name": "Fog Over the Bay", "firstAirDate": "2022-10-01", "overview": "Three towns, one fog bank.", "posterPath": "/fog.jpg", "backdropPath": "/fog-wide.jpg", "voteAverage": 8.1, "voteCount": 64, "genreIds": [9648, 10765]},
+    {"id": 404, "mediaType": "movie", "adult": true, "title": "Adult Title", "releaseDate": "2020-01-01", "genreIds": [18]},
+    {"id": 909, "mediaType": "movie", "adult": false, "title": "Salt Road", "releaseDate": "2026-12-18", "overview": "A convoy crosses a dry sea.", "posterPath": "/salt.jpg", "genreIds": [12, 28]},
+    {"id": 303, "mediaType": "person", "name": "Harbor Smith", "profilePath": "/p.jpg"},
+    {"id": 707, "mediaType": "movie", "adult": false, "title": "Night Ferry", "releaseDate": "2025-07-01", "genreIds": [28, 53], "mediaInfo": {"status": 3, "requests": [{"id": 10, "status": 2}]}}
+  ]
+}

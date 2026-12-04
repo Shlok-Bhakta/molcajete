@@ -1,43 +1,63 @@
 //! Drawing the Requests page, laid out for 1920x1080 like Settings: tabs on
 //! the left, the tab's contents on the right. True black, thin lines, and
 //! focus as a ring or a short mark, never a filled block. Posters are
-//! pictures, the one bright exception the rules allow.
+//! pictures, the one bright exception the rules allow. The Discover tab is
+//! drawn by browse_view.rs and a title's page by title_view.rs.
 
 use gpui::{AnyElement, Div, Hsla, ObjectFit, Window, div, img, prelude::*, px, relative, rgb};
 
 use super::{
     CLOSE_TIME, COLUMNS, Looking, MOVE_TIME, OPEN_TIME, POPUP_TIME, Popup, ROWS_SHOWN, Requests, SearchFocus, ServerRow, TABS, Tab, TextFor,
-    api::{self, State},
+    api::{self, Size, State, Tracked},
     downloads, server_rows,
     servers::Service,
+    title,
+    title_view::bar,
 };
 use crate::motion::{Curve, ease};
 
-const TEXT: u32 = 0xcdd6f4;
-const SUBTEXT: u32 = 0xa6adc8;
-const OVERLAY: u32 = 0x6c7086;
-const RED: u32 = 0xf38ba8;
+pub(super) const TEXT: u32 = 0xcdd6f4;
+pub(super) const SUBTEXT: u32 = 0xa6adc8;
+pub(super) const OVERLAY: u32 = 0x6c7086;
+pub(super) const RED: u32 = 0xf38ba8;
 
 const LIST_LEFT: f32 = 110.;
-const LIST_TOP: f32 = 300.;
+const LIST_TOP: f32 = 264.;
 const TAB_ROW: f32 = 72.;
-const PANEL_LEFT: f32 = 600.;
+pub(super) const PANEL_LEFT: f32 = 600.;
 const PANEL_RIGHT: f32 = 1824.;
-const TITLE_TOP: f32 = 80.;
+pub(super) const TITLE_TOP: f32 = 80.;
 const BODY_TOP: f32 = 196.;
 /// A poster in the results grid, and the words under it.
 const POSTER_W: f32 = 130.;
 const POSTER_H: f32 = 195.;
 const POSTER_GAP: f32 = 22.;
 const CARD_H: f32 = POSTER_H + 64.;
+/// Requests on screen at once.
+const REQUESTS_SHOWN: usize = 5;
 
-fn color(hex: u32, alpha: f32) -> Hsla {
+pub(super) fn color(hex: u32, alpha: f32) -> Hsla {
     let color: Hsla = rgb(hex).into();
     color.opacity(alpha)
 }
 
+/// Where something that is not simply there to be asked for stands, as a
+/// poster's corner and a title's page say it.
+pub(super) fn standing(state: State) -> Option<&'static str> {
+    match state {
+        State::New | State::Failed | State::Blocked => None,
+        State::Pending => Some("Requested"),
+        // Approved: being looked for, or downloading (a title's page and a
+        // request's row say which, from the queues).
+        State::Processing => Some("On its way"),
+        State::Partial => Some("Partly in Jellyfin"),
+        State::Available => Some("In Jellyfin"),
+        State::Declined => Some("Declined"),
+    }
+}
+
 /// How each state reads, and its colour.
-fn state_tone(state: State) -> u32 {
+pub(super) fn state_tone(state: State) -> u32 {
     match state {
         State::New => 0xb4befe,
         State::Pending => 0xf9e2af,
@@ -54,8 +74,8 @@ fn result_word(state: State) -> &'static str {
     match state {
         State::New | State::Declined | State::Failed => "Request",
         State::Pending => "Requested",
-        State::Processing => "Downloading",
-        State::Partial | State::Available => "Play",
+        State::Processing => "On its way",
+        State::Partial | State::Available => "In Jellyfin",
         State::Blocked => "Blocked",
     }
 }
@@ -76,43 +96,56 @@ impl Requests {
         let tab = self.tab();
         let hue = tab.color();
         let changed = ease(self.tab_at, MOVE_TIME);
-        let body = match tab {
-            Tab::Search => self.search_view(k, hue),
-            Tab::Requests => self.requests_view(k, hue),
-            Tab::Downloads => self.downloads_view(k, hue),
-            Tab::Servers => self.servers_view(k, hue),
-        };
-        let page = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::black())
-            .opacity(shown)
-            .child(self.tabs_view(k, dx, dy))
-            .child(
-                div()
-                    .absolute()
-                    .left(u(PANEL_LEFT + dx + (1. - shown) * 40.))
-                    .top(u(TITLE_TOP + dy))
-                    .text_size(u(80.))
-                    .line_height(relative(1.))
-                    .text_color(rgb(TEXT))
-                    .opacity(0.4 + 0.6 * changed)
-                    .child(tab.name()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(u(PANEL_LEFT + dx + (1. - shown) * 40.))
-                    .top(u(BODY_TOP + dy + (1. - changed) * 24.))
-                    .w(u(PANEL_RIGHT - PANEL_LEFT))
-                    .opacity(0.3 + 0.7 * changed)
-                    .child(body),
-            )
-            .child(div().absolute().top(u(TITLE_TOP + 20. + dy)).right(u(96. - dx)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock))
-            .child(self.foot_view(k, dx, dy))
-            .children(self.popup_view(k, dx, dy, hue));
+        let mut page = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(gpui::black()).opacity(shown);
+        // Under a title's page that has finished arriving, the tabs are
+        // not drawn at all.
+        let covered = self.pages.last().is_some_and(|page| page.closing.is_none() && page.opened.elapsed() >= title::OPEN);
+        if !covered {
+            let body = match tab {
+                Tab::Discover => None,
+                Tab::Search => Some(self.search_view(k, hue)),
+                Tab::Requests => Some(self.requests_view(k, hue)),
+                Tab::Downloads => Some(self.downloads_view(k, hue)),
+                Tab::Servers => Some(self.servers_view(k, hue)),
+            };
+            page = match body {
+                // Discover draws its own heading: the focused poster's name.
+                None => page.children(self.discover_view(window, k, dx, dy, shown, changed)),
+                Some(body) => page
+                    .child(
+                        div()
+                            .absolute()
+                            .left(u(PANEL_LEFT + dx + (1. - shown) * 40.))
+                            .top(u(TITLE_TOP + dy))
+                            .text_size(u(80.))
+                            .line_height(relative(1.))
+                            .text_color(rgb(TEXT))
+                            .opacity(0.4 + 0.6 * changed)
+                            .child(tab.name()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(u(PANEL_LEFT + dx + (1. - shown) * 40.))
+                            .top(u(BODY_TOP + dy + (1. - changed) * 24.))
+                            .w(u(PANEL_RIGHT - PANEL_LEFT))
+                            .opacity(0.3 + 0.7 * changed)
+                            .child(body),
+                    ),
+            };
+            page = page
+                .child(self.tabs_view(k, dx, dy))
+                .child(div().absolute().top(u(TITLE_TOP + 20. + dy)).right(u(96. - dx)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock))
+                .child(self.foot_view(k, dx, dy));
+        }
+        // Title pages over it, the newest last; only the one in front and
+        // one leaving over it are ever seen.
+        let front = self.title().map(|page| page.id);
+        let first = self.pages.iter().rposition(|page| page.closing.is_none() && page.opened.elapsed() >= title::OPEN).unwrap_or(0);
+        for title in self.pages.iter().skip(first) {
+            page = page.child(self.title_view(title, front == Some(title.id), k, dx, dy));
+        }
+        let page = page.children(self.popup_view(k, dx, dy, hue));
         Some(page.into_any_element())
     }
 
@@ -195,7 +228,7 @@ impl Requests {
                 for row in self.top_row..(self.top_row + ROWS_SHOWN).min(visible.len().div_ceil(COLUMNS)) {
                     let cards = visible.iter().enumerate().skip(row * COLUMNS).take(COLUMNS).map(|(at, index)| {
                         let found = &self.results[*index];
-                        poster_card(found, focus == Some(SearchFocus::Result(at)), k)
+                        poster_card(found, self.picture(Size::Poster, found.poster.as_ref()), focus == Some(SearchFocus::Result(at)), k)
                     });
                     rows = rows.child(div().flex().gap(u(POSTER_GAP)).children(cards));
                 }
@@ -241,26 +274,89 @@ impl Requests {
             Some(Err(error)) => rows = rows.child(div().text_size(u(32.)).text_color(rgb(RED)).child(error.clone())),
             Some(Ok(list)) if list.is_empty() => rows = rows.child(message("No requests here yet", k)),
             Some(Ok(list)) => {
-                // Six rows at a time, the focused one kept in view.
+                // A few rows at a time, the focused one kept in view.
                 let at = self.request_row.saturating_sub(1);
-                let first = at.saturating_sub(5).min(list.len().saturating_sub(6));
-                for (index, request) in list.iter().enumerate().skip(first).take(6) {
-                    let title = self.title_of(request.kind, request.tmdb_id).unwrap_or_else(|| format!("{} {}", request.kind.word(), request.tmdb_id));
-                    let mut sub = vec![request.kind.word().to_string()];
-                    if !request.seasons.is_empty() {
-                        sub.push(seasons_words(&request.seasons));
-                    }
-                    if let Some(by) = &request.by {
-                        sub.push(format!("asked for by {by}"));
-                    }
-                    if let Some(date) = request.created.get(..10) {
-                        sub.push(date.to_string());
-                    }
-                    rows = rows.child(row(title, Some(sub.join("  ·  ")), Right::State(request.state), focus == Some(index + 1), hue, k));
+                let first = at.saturating_sub(REQUESTS_SHOWN - 1).min(list.len().saturating_sub(REQUESTS_SHOWN));
+                for (index, request) in list.iter().enumerate().skip(first).take(REQUESTS_SHOWN) {
+                    rows = rows.child(self.request_row(request, focus == Some(index + 1), hue, k));
+                }
+                if list.len() > REQUESTS_SHOWN {
+                    let words = format!("{} to {} of {}", first + 1, (first + REQUESTS_SHOWN).min(list.len()), list.len());
+                    rows = rows.child(div().text_size(u(22.)).text_color(rgb(OVERLAY)).child(words));
                 }
             }
         }
         rows.into_any_element()
+    }
+
+    /// A request: its poster, what and whose it is, where it stands, and
+    /// its download's bar while there is one.
+    fn request_row(&self, request: &Tracked, focused: bool, hue: u32, k: f32) -> Div {
+        let u = |x: f32| px(x * k);
+        let known = self.known_of((request.kind, request.tmdb_id));
+        let title = known.as_ref().map(|found| found.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| format!("{} {}", request.kind.word(), request.tmdb_id));
+        let mut sub = vec![request.kind.word().to_string()];
+        sub.extend(known.as_ref().and_then(|found| found.year.clone()));
+        if !request.seasons.is_empty() {
+            sub.push(seasons_words(&request.seasons));
+        }
+        if let Some(by) = &request.by {
+            sub.push(format!("asked for by {by}"));
+        }
+        if let Some(date) = request.created.get(..10) {
+            sub.push(date.to_string());
+        }
+        let picture = self.picture(Size::Poster, known.as_ref().and_then(|found| found.poster.as_ref()));
+        let face: AnyElement = match picture {
+            Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+            None => div().size_full().into_any_element(),
+        };
+        // A show partly there may still be fetching the rest.
+        let progress = self.progress_of((request.kind, request.tmdb_id)).filter(|_| matches!(request.state, State::Processing | State::Partial));
+        let tone = state_tone(request.state);
+        let words = match &progress {
+            Some(progress) if request.state == State::Partial => format!("Partly available  ·  {}", progress.words()),
+            Some(progress) => progress.words(),
+            None => request.state.word().to_string(),
+        };
+        div()
+            .relative()
+            .h(u(128.))
+            .flex()
+            .items_center()
+            .gap(u(26.))
+            .child(div().absolute().left(u(-46.)).top(u(59.)).w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(u(74.))
+                    .h(u(111.))
+                    .rounded(u(10.))
+                    .overflow_hidden()
+                    .border_2()
+                    .border_color(if focused { color(TEXT, 0.9) } else { color(TEXT, 0.12) })
+                    .opacity(if focused { 1. } else { 0.7 })
+                    .child(face),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_baseline()
+                            .gap(u(30.))
+                            .child(div().min_w_0().flex_1().truncate().text_size(u(38.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.7) }).child(title))
+                            .child(div().flex_none().text_size(u(30.)).text_color(color(tone, 0.9)).child(words)),
+                    )
+                    .child(div().text_size(u(26.)).text_color(color(TEXT, 0.45)).truncate().child(sub.join("  ·  ")))
+                    .children(progress.filter(|progress| progress.size > 0).map(|progress| div().mt(u(8.)).child(bar(progress.done(), PANEL_RIGHT - PANEL_LEFT - 100., tone, k)))),
+            )
     }
 
     fn downloads_view(&self, k: f32, hue: u32) -> AnyElement {
@@ -334,15 +430,15 @@ impl Requests {
         let u = |x: f32| px(x * k);
         let hint = match (&self.popup, self.in_tab, self.tab()) {
             (Some(Popup::Text { .. }), _, _) => "Start or A saves    B cancels",
-            (Some(_), _, _) => "",
             (None, false, _) => "A open    B close",
+            (None, true, Tab::Discover) => "A open its page    B back",
             (None, true, Tab::Search) => match self.search_focus {
                 SearchFocus::Field => "A type    B back",
                 SearchFocus::Kind | SearchFocus::Genre => "Left and right change it    B back",
-                SearchFocus::Result(_) => "A request or play    B back",
+                SearchFocus::Result(_) => "A open its page    B back",
             },
             (None, true, Tab::Requests) if self.request_row == 0 => "Left and right change it    B back",
-            (None, true, Tab::Requests) => "A details    B back",
+            (None, true, Tab::Requests) => "A open its page    B back",
             (None, true, Tab::Downloads) => "B back",
             (None, true, Tab::Servers) => "A change    B back",
         };
@@ -363,9 +459,8 @@ impl Requests {
         let popup = self.popup.as_ref()?;
         let u = |x: f32| px(x * k);
         let shown = ease(self.popup_at, POPUP_TIME);
-        let text_box = matches!(popup, Popup::Text { .. });
-        let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(if text_box { 0.94 } else { 0.8 } * shown));
-        let (top, width) = if text_box { (110., 1100.) } else { (250., 900.) };
+        let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.94 * shown));
+        let (top, width) = (110., 1100.);
         let card = div()
             .absolute()
             .top(u(top + dy + (1. - shown) * 28.))
@@ -383,60 +478,41 @@ impl Requests {
             .gap(u(14.));
         let title = |text: String| div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).child(text);
         let line = |text: String, tone: u32| div().text_size(u(30.)).text_color(rgb(tone)).child(text);
-        let card = match popup {
-            Popup::Text { purpose, text } => {
-                let (words, secret, help) = match purpose {
-                    TextFor::Query => ("Search".to_string(), false, "Type a name. Start on the keyboard searches.".to_string()),
-                    TextFor::Url(service) => (
-                        format!("{} address", service.name()),
-                        false,
-                        format!("Leave it empty for {} or MOLCAJETE_{}_URL.", service.default_url(), service.name().to_uppercase()),
-                    ),
-                    TextFor::Key(service) => (
-                        format!("{} API key", service.name()),
-                        true,
-                        format!("Find it in {}'s settings. Leave it empty to use MOLCAJETE_{}_KEY.", service.name(), service.name().to_uppercase()),
-                    ),
-                };
-                let caret_on = (self.popup_at.elapsed().as_millis() / 530).is_multiple_of(2);
-                let shown_text = if secret { "•".repeat(text.chars().count()) } else { text.clone() };
-                card.child(title(words))
-                    .child(
-                        div()
-                            .mt(u(10.))
-                            .h(u(96.))
-                            .px(u(28.))
-                            .rounded(u(24.))
-                            .border_4()
-                            .border_color(color(hue, 0.9))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .text_size(u(42.))
-                            .text_color(rgb(TEXT))
-                            .child(div().whitespace_nowrap().child(shown_text))
-                            .child(div().flex_none().ml(u(4.)).w(u(3.)).h(u(50.)).when(caret_on, |caret| caret.bg(rgb(hue)))),
-                    )
-                    .child(line(help, OVERLAY))
-            }
-            Popup::Ask { title: words, body, buttons, at } => card
-                .child(title(words.clone()))
-                .children(body.iter().map(|text| line(text.clone(), SUBTEXT)))
-                .child(div().mt(u(18.)).flex().gap(u(18.)).children(buttons.iter().enumerate().map(|(index, (label, _))| {
-                    let focused = index == *at;
-                    div()
-                        .h(u(68.))
-                        .px(u(28.))
-                        .flex()
-                        .items_center()
-                        .rounded(u(20.))
-                        .border_2()
-                        .border_color(if focused { color(hue, 0.9) } else { color(TEXT, 0.) })
-                        .text_size(u(38.))
-                        .text_color(if focused { rgb(TEXT) } else { rgb(SUBTEXT) })
-                        .child(label.clone())
-                }))),
+        let Popup::Text { purpose, text } = popup;
+        let (words, secret, help) = match purpose {
+            TextFor::Query => ("Search".to_string(), false, "Type a name. Start on the keyboard searches.".to_string()),
+            TextFor::Url(service) => (
+                format!("{} address", service.name()),
+                false,
+                format!("Leave it empty for {} or MOLCAJETE_{}_URL.", service.default_url(), service.name().to_uppercase()),
+            ),
+            TextFor::Key(service) => (
+                format!("{} API key", service.name()),
+                true,
+                format!("Find it in {}'s settings. Leave it empty to use MOLCAJETE_{}_KEY.", service.name(), service.name().to_uppercase()),
+            ),
         };
+        let caret_on = (self.popup_at.elapsed().as_millis() / 530).is_multiple_of(2);
+        let shown_text = if secret { "•".repeat(text.chars().count()) } else { text.clone() };
+        let card = card
+            .child(title(words))
+            .child(
+                div()
+                    .mt(u(10.))
+                    .h(u(96.))
+                    .px(u(28.))
+                    .rounded(u(24.))
+                    .border_4()
+                    .border_color(color(hue, 0.9))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_size(u(42.))
+                    .text_color(rgb(TEXT))
+                    .child(div().whitespace_nowrap().child(shown_text))
+                    .child(div().flex_none().ml(u(4.)).w(u(3.)).h(u(50.)).when(caret_on, |caret| caret.bg(rgb(hue)))),
+            )
+            .child(line(help, OVERLAY));
         Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element())
     }
 }
@@ -460,7 +536,6 @@ fn seasons_words(seasons: &[u64]) -> String {
 
 enum Right {
     Choose(String),
-    State(State),
     Value(String),
     Arrow,
 }
@@ -475,7 +550,6 @@ fn row(label: String, sub: Option<String>, right: Right, focused: bool, hue: u32
             .text_color(if focused { rgb(hue).into() } else { color(TEXT, 0.6) })
             .child(if focused { format!("‹  {value}  ›") } else { value })
             .into_any_element(),
-        Right::State(state) => div().text_size(u(32.)).text_color(color(state_tone(state), 0.9)).child(state.word()).into_any_element(),
         Right::Value(value) => div().max_w(u(620.)).truncate().text_size(u(32.)).text_color(color(TEXT, 0.55)).child(value).into_any_element(),
         Right::Arrow => div().text_size(u(34.)).text_color(rgb(hue)).child(if focused { "›" } else { "" }).into_any_element(),
     };
@@ -501,11 +575,11 @@ fn row(label: String, sub: Option<String>, right: Right, focused: bool, hue: u32
 
 /// A result: its poster with a thin ring when focused, the title, and what
 /// A does with it.
-fn poster_card(found: &api::Found, focused: bool, k: f32) -> Div {
+fn poster_card(found: &api::Found, picture: Option<std::path::PathBuf>, focused: bool, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     let tone = state_tone(found.state);
-    let picture: AnyElement = match &found.picture {
-        Some(path) => img(path.clone()).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+    let picture: AnyElement = match picture {
+        Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
         // No poster: the title in thin type on black.
         None => div()
             .size_full()
@@ -614,7 +688,9 @@ mod tests {
     #[test]
     fn every_state_has_a_word_for_its_poster() {
         assert_eq!(result_word(State::New), "Request");
-        assert_eq!(result_word(State::Available), "Play");
-        assert_eq!(result_word(State::Processing), "Downloading");
+        assert_eq!(result_word(State::Available), "In Jellyfin");
+        // A corner word only for what is not simply there to be asked for.
+        assert_eq!((standing(State::New), standing(State::Processing)), (None, Some("On its way")));
+        assert_eq!(result_word(State::Processing), "On its way");
     }
 }

@@ -1,0 +1,28 @@
+{
+  "id": 606, "name": "The Tide Keepers", "firstAirDate": "2019-05-02", "lastAirDate": "2024-06-20", "status": "Returning Series",
+  "tagline": "The sea keeps its own time.", "overview": "A family of lock keepers holds back the tide for a town that has forgotten why.",
+  "episodeRunTime": [48], "numberOfSeasons": 4, "numberOfEpisodes": 34, "voteAverage": 8.26, "voteCount": 310,
+  "posterPath": "/tide.jpg", "backdropPath": "/tide-wide.jpg",
+  "genres": [{"id": 18, "name": "Drama"}, {"id": 10765, "name": "Sci-Fi & Fantasy"}],
+  "networks": [{"id": 1, "name": "Northlight"}],
+  "createdBy": [{"id": 5, "name": "Ines Marlow"}],
+  "contentRatings": {"results": [{"iso_3166_1": "DE", "rating": "12"}, {"iso_3166_1": "US", "rating": "TV-14"}]},
+  "credits": {"cast": [{"name": "Tomas Reel", "character": "Aldo"}, {"name": "June Okafor", "character": "Mara"}, {"name": "Per Lind", "character": "The Warden"}, {"name": "Ada Voss", "character": "Sil"}], "crew": []},
+  "seasons": [
+    {"seasonNumber": 0, "name": "Specials", "episodeCount": 2, "airDate": "2019-12-24"},
+    {"seasonNumber": 1, "name": "Season 1", "episodeCount": 8, "airDate": "2019-05-02"},
+    {"seasonNumber": 2, "name": "Season 2", "episodeCount": 8, "airDate": "2020-05-07"},
+    {"seasonNumber": 3, "name": "Season 3", "episodeCount": 10, "airDate": "2022-04-14"},
+    {"seasonNumber": 4, "name": "Season 4", "episodeCount": 8, "airDate": "2024-05-02"}
+  ],
+  "mediaInfo": {
+    "id": 40, "tmdbId": 606, "status": 4, "jellyfinMediaId": "dd44ee55ff66",
+    "seasons": [{"seasonNumber": 1, "status": 5}, {"seasonNumber": 2, "status": 3}, {"seasonNumber": 3, "status": 1}, {"seasonNumber": 4, "status": 1}],
+    "requests": [
+      {"id": 9, "status": 2, "seasons": [{"seasonNumber": 1, "status": 2}, {"seasonNumber": 2, "status": 2}]},
+      {"id": 12, "status": 1, "seasons": [{"seasonNumber": 3, "status": 1}]},
+      {"id": 5, "status": 3, "seasons": [{"seasonNumber": 4, "status": 3}]}
+    ],
+    "downloadStatus": [{"externalId": 77, "downloadId": "SABnzbd_nzo_tide", "title": "The.Tide.Keepers.S02E01.1080p.WEB", "size": 2147483648, "sizeLeft": 536870912, "status": "downloading", "timeLeft": "00:01:20", "mediaType": "tv"}]
+  }
+}
