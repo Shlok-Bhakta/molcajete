@@ -235,8 +235,8 @@ impl Requests {
     fn title_button(&self, page: &TitlePage, button: Button, focused: bool, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let label = match button {
-            Button::Request if page.busy => "Asking…".to_string(),
-            Button::Request => page.request_words(),
+            Button::Stream | Button::Request if page.busy && focused => "Asking…".to_string(),
+            Button::Stream | Button::Request => page.request_words(button),
             Button::Open => "Open in Jellyfin".into(),
             Button::Approve => "Approve".into(),
             Button::Decline => "Decline".into(),

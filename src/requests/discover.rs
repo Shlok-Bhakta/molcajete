@@ -348,6 +348,59 @@ pub fn similar(server: &Server, kind: MediaType, tmdb_id: u64) -> Result<Vec<Fou
     Ok(parse_page(&body, Some(kind)).items.into_iter().filter(|found| found.tmdb_id != tmdb_id).collect())
 }
 
+/// The tag that marks a title to be streamed, not downloaded. Where Sonarr
+/// or Radarr has a tag of this name, with a download client that carries it
+/// (one that serves a release's files straight from Usenet, such as
+/// infinidysk or AltMount), a request given the tag goes to that client: the
+/// title is in Jellyfin about a minute later and takes no disk space.
+pub const STREAM_TAG: &str = "stream";
+
+/// The id of that tag in Radarr (movies) and in Sonarr (shows), where each
+/// has one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamTags {
+    pub movie: Option<u64>,
+    pub tv: Option<u64>,
+}
+
+impl StreamTags {
+    pub fn of(self, kind: MediaType) -> Option<u64> {
+        match kind {
+            MediaType::Movie => self.movie,
+            MediaType::Tv => self.tv,
+        }
+    }
+}
+
+/// The server requests go to by default (not the 4K one), from
+/// Jellyseerr's list of its Sonarrs or Radarrs.
+pub fn default_service(list: &Value) -> Option<u64> {
+    let servers: Vec<&Value> = list.as_array().into_iter().flatten().filter(|server| server["is4k"].as_bool() != Some(true)).collect();
+    servers.iter().find(|server| server["isDefault"].as_bool() == Some(true)).or(servers.first())?["id"].as_u64()
+}
+
+/// The stream tag's id among a server's tags.
+pub fn parse_stream_tag(service: &Value) -> Option<u64> {
+    service["tags"].as_array().into_iter().flatten().find(|tag| tag["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(STREAM_TAG)))?["id"].as_u64()
+}
+
+/// Asks Jellyseerr which of its servers can stream. Whatever cannot be
+/// read counts as not being able to.
+pub fn stream_tags(server: &Server) -> StreamTags {
+    let tag = |service: &str| {
+        let id = default_service(&call(server, "GET", &format!("/api/v1/service/{service}"), None).ok()?)?;
+        parse_stream_tag(&call(server, "GET", &format!("/api/v1/service/{service}/{id}"), None).ok()?)
+    };
+    StreamTags { movie: tag("radarr"), tv: tag("sonarr") }
+}
+
+/// Asks Jellyseerr to look at what Jellyfin has added now, rather than at
+/// its next five-minute scan: a streamed title is there within a minute or
+/// so, and its page should say so.
+pub fn look_again(server: &Server) -> Result<()> {
+    call(server, "POST", "/api/v1/settings/jobs/jellyfin-recently-added-scan/run", Some(Value::Object(Default::default()))).map(|_| ())
+}
+
 /// Says yes or no to a request that is waiting.
 pub fn decide(server: &Server, request: u64, approve: bool) -> Result<()> {
     call(server, "POST", &format!("/api/v1/request/{request}/{}", if approve { "approve" } else { "decline" }), Some(Value::Object(Default::default()))).map(|_| ())
@@ -433,6 +486,22 @@ mod tests {
         assert!(parse_info(MediaType::Movie, &Value::Null, "2026-12-04").is_none());
         let bare = parse_info(MediaType::Tv, &serde_json::json!({"id": 5, "seasons": "many", "credits": 7, "runtime": -3}), "x").unwrap();
         assert!(bare.seasons.is_empty() && bare.people.is_empty() && bare.runtime.is_none() && bare.certificate.is_none());
+    }
+
+    #[test]
+    fn the_stream_tag_is_found_by_name_on_the_default_server() {
+        let service: Value = serde_json::from_str(include_str!("fixtures/service.json")).unwrap();
+        // Whatever its case; other tags are not it.
+        assert_eq!(parse_stream_tag(&service), Some(7));
+        assert_eq!(parse_stream_tag(&serde_json::json!({"tags": [{"label": "streaming", "id": 2}]})), None);
+        assert_eq!(parse_stream_tag(&Value::Null), None);
+        // The default server that is not the 4K one; without a default, the first.
+        let list = serde_json::json!([{"id": 3, "is4k": true, "isDefault": true}, {"id": 1, "is4k": false, "isDefault": false}, {"id": 2, "is4k": false, "isDefault": true}]);
+        assert_eq!(default_service(&list), Some(2));
+        assert_eq!(default_service(&serde_json::json!([{"id": 5, "is4k": false}])), Some(5));
+        assert_eq!(default_service(&serde_json::json!([{"id": 3, "is4k": true}])), None);
+        let tags = StreamTags { movie: Some(7), tv: None };
+        assert_eq!((tags.of(MediaType::Movie), tags.of(MediaType::Tv)), (Some(7), None));
     }
 
     #[test]

@@ -424,6 +424,9 @@ impl Home {
         let (events, event_stream) = unbounded();
         follow(event_stream, cx, Home::on_event);
 
+        // Downloads slow down while a game runs or a video streams.
+        crate::requests::giving_way::start();
+
         // Phones casting to YouTube.
         let (casts, mut cast_stream) = unbounded();
         crate::dial::serve(casts);

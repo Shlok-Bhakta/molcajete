@@ -372,6 +372,9 @@ impl Requests {
                 }
             }
         }
+        if super::giving_way::slowed() && self.downloads.as_ref().is_some_and(|items| !items.is_empty()) {
+            rows = rows.child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child("Slowed down while a game runs or a video streams; back to full speed after."));
+        }
         for error in &self.download_errors {
             rows = rows.child(div().text_size(u(26.)).text_color(color(RED, 0.8)).child(error.clone()));
         }

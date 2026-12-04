@@ -12,6 +12,9 @@ pub const CLOSE: Duration = motion::LEAVE;
 /// Seasons and similar posters that fit across the page.
 pub const SEASONS_ACROSS: usize = 7;
 pub const LIKE_ACROSS: usize = 10;
+/// How often Jellyseerr is asked to look at Jellyfin again while a title's
+/// page waits for it to arrive.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// Title pages open over one another (a similar title's, then one like
 /// that): past this many the oldest goes.
 const DEEPEST: usize = 12;
@@ -25,6 +28,8 @@ pub enum Row {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
+    /// Asks for it to be streamed: there in a minute, nothing kept on disk.
+    Stream,
     Request,
     Open,
     Approve,
@@ -51,6 +56,10 @@ pub struct TitlePage {
     pub chosen: Vec<u64>,
     /// A request or a decision is on its way.
     pub busy: bool,
+    /// The tag that has this kind of title streamed, where there is one.
+    pub stream: Option<u64>,
+    /// When Jellyseerr was last asked to look at Jellyfin for it.
+    looked_at: Instant,
     pub opened: Instant,
     pub closing: Option<Instant>,
     pub moved_at: Instant,
@@ -84,6 +93,8 @@ impl TitlePage {
             like_scroll: Tween::new(0., motion::SLIDE),
             chosen: Vec::new(),
             busy: false,
+            stream: None,
+            looked_at: now,
             opened: now,
             closing: None,
             moved_at: now - MOVE_TIME,
@@ -138,6 +149,9 @@ impl TitlePage {
             buttons.push(Button::Open);
         }
         if info.requestable() {
+            if self.stream.is_some() {
+                buttons.push(Button::Stream);
+            }
             buttons.push(Button::Request);
         }
         if !info.waiting.is_empty() {
@@ -150,18 +164,24 @@ impl TitlePage {
         buttons
     }
 
-    /// What the Request button says, by what is ticked.
-    pub fn request_words(&self) -> String {
-        let Some(info) = &self.info else { return "Request".into() };
-        let again = if info.details.state == State::Declined { " again" } else { "" };
+    /// What a button that asks for it says, by what is ticked. Where it
+    /// could also be streamed, the two say which: Stream and Download.
+    pub fn request_words(&self, button: Button) -> String {
+        let verb = match (button, self.stream) {
+            (Button::Stream, _) => "Stream",
+            (_, Some(_)) => "Download",
+            (_, None) => "Request",
+        };
+        let Some(info) = &self.info else { return verb.into() };
+        let again = if info.details.state == State::Declined && button != Button::Stream { " again" } else { "" };
         if info.details.kind == MediaType::Movie || info.seasons.is_empty() {
-            return format!("Request{again}");
+            return format!("{verb}{again}");
         }
         match self.chosen.as_slice() {
             [] => "Tick a season below".into(),
-            [one] => format!("Request season {one}"),
-            all if all.len() == info.seasons.len() => format!("Request all {} seasons", all.len()),
-            some => format!("Request {} seasons", some.len()),
+            [one] => format!("{verb} season {one}"),
+            all if all.len() == info.seasons.len() => format!("{verb} all {} seasons", all.len()),
+            some => format!("{verb} {} seasons", some.len()),
         }
     }
 
@@ -181,7 +201,7 @@ impl TitlePage {
     }
 
     /// Keeps focus on something that exists after the page changed.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         let rows = self.rows();
         if !rows.contains(&self.row) {
             self.row = rows.first().copied().unwrap_or(Row::Buttons);
@@ -229,6 +249,7 @@ impl Requests {
             }
         }
         let mut page = TitlePage::new(id, brief);
+        page.stream = self.stream.of(key.0);
         // A picture here already comes up with the page.
         if self.picture(Size::Backdrop, page.backdrop()).is_some() {
             page.art_at = Some(page.opened - motion::CROSSFADE);
@@ -268,6 +289,13 @@ impl Requests {
         }
         page.read_at = Instant::now();
         let (id, key) = (page.id, page.key());
+        // Approved and not there yet: Jellyseerr only looks at Jellyfin every
+        // five minutes by itself, and a streamed title is there much sooner.
+        if matches!(page.state(), State::Processing | State::Partial) && page.looked_at.elapsed() >= LOOK_EVERY {
+            page.looked_at = Instant::now();
+            let server = self.jellyseerr();
+            std::thread::spawn(move || discover::look_again(&server));
+        }
         self.read_title(id, key, false);
     }
 
@@ -426,13 +454,13 @@ impl Requests {
                     return Outcome::Stay;
                 }
                 match button {
-                    Button::Request => match page.request() {
+                    Button::Stream | Button::Request => match page.request() {
                         Some(details) => {
                             sound::play(Sound::Select);
                             if let Some(page) = self.title_mut() {
                                 page.busy = true;
                             }
-                            self.request(details);
+                            self.request(details, button == Button::Stream);
                         }
                         None => self.say("Tick the seasons to ask for first", false),
                     },
@@ -502,12 +530,12 @@ mod tests {
         assert!(page.pages[0].buttons().is_empty());
         page.update(Update::Info(id, Ok(info("movie"))));
         let title = page.title().unwrap();
-        assert_eq!((title.buttons(), title.request_words().as_str(), title.title()), (vec![Button::Request], "Request", "Salt Road"));
+        assert_eq!((title.buttons(), title.request_words(Button::Request).as_str(), title.title()), (vec![Button::Request], "Request", "Salt Road"));
         assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
         assert!(page.pages[0].busy);
         // A second press while it is being sent does nothing.
         page.nav(Nav::Select, false);
-        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), Ok(())));
+        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
         assert!(!page.pages[0].busy);
         assert!(page.note.as_ref().is_some_and(|(text, error, _)| text == "Asked for Salt Road" && !error));
         // B closes the title's page, not the Requests page.
@@ -525,7 +553,7 @@ mod tests {
         // Partly there: play it, ask for the rest, or answer the request that is waiting.
         assert_eq!(title.buttons(), [Button::Open, Button::Request, Button::Approve, Button::Decline, Button::Downloads]);
         // Only season 4 is open, and it starts ticked.
-        assert_eq!((title.chosen.clone(), title.request_words().as_str()), (vec![4], "Request season 4"));
+        assert_eq!((title.chosen.clone(), title.request_words(Button::Request).as_str()), (vec![4], "Request season 4"));
         // Down to the seasons: A on one in the library says so, A on the open one unticks it.
         page.nav(Nav::Down, false);
         assert_eq!(page.title().unwrap().row, Row::Seasons);
@@ -535,7 +563,7 @@ mod tests {
             page.nav(Nav::Right, false);
         }
         page.nav(Nav::Select, false);
-        assert_eq!(page.title().unwrap().request_words(), "Tick a season below");
+        assert_eq!(page.title().unwrap().request_words(Button::Request), "Tick a season below");
         // Nothing ticked: Request asks for nothing.
         page.nav(Nav::Up, false);
         page.nav(Nav::Right, false);
@@ -549,6 +577,35 @@ mod tests {
         // Open in Jellyfin closes the whole page for the library's.
         page.nav(Nav::Left, false);
         assert_eq!(page.nav(Nav::Select, false), Outcome::Play("dd44ee55ff66".into()));
+    }
+
+    #[test]
+    fn where_it_can_be_streamed_that_comes_first() {
+        let mut page = page();
+        page.open_title(unknown(MediaType::Movie, 909));
+        let id = page.pages[0].id;
+        page.update(Update::Info(id, Ok(info("movie"))));
+        assert_eq!(page.title().unwrap().buttons(), [Button::Request]);
+        // Radarr can stream, Sonarr cannot: the open movie's page gains the
+        // button, in front, and the other one now says what it does.
+        page.update(Update::Streaming(StreamTags { movie: Some(7), tv: None }));
+        let title = page.title().unwrap();
+        assert_eq!(title.buttons(), [Button::Stream, Button::Request]);
+        assert_eq!((title.request_words(Button::Stream), title.request_words(Button::Request)), ("Stream".to_string(), "Download".to_string()));
+        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
+        assert!(page.pages[0].busy);
+        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), true, Ok(())));
+        assert!(page.note.as_ref().is_some_and(|(text, _, _)| text == "Salt Road will be ready to play in a minute or so"));
+        // A show's page opened after: no streaming there.
+        page.open_title(unknown(MediaType::Tv, 606));
+        let id = page.pages[1].id;
+        page.update(Update::Info(id, Ok(info("tv"))));
+        assert!(!page.title().unwrap().buttons().contains(&Button::Stream));
+        // With a tag for shows, by the seasons ticked.
+        page.update(Update::Streaming(StreamTags { movie: Some(7), tv: Some(3) }));
+        let title = page.title().unwrap();
+        assert_eq!(title.buttons()[..3], [Button::Open, Button::Stream, Button::Request]);
+        assert_eq!((title.request_words(Button::Stream), title.request_words(Button::Request)), ("Stream season 4".to_string(), "Download season 4".to_string()));
     }
 
     #[test]
