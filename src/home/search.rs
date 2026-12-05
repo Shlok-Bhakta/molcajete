@@ -191,6 +191,17 @@ impl Search {
         }
     }
 
+    /// Leaves out the results `gone` picks (put in the trash meanwhile);
+    /// focus stays where it was, or on the last that is left.
+    pub(super) fn drop_results(&mut self, gone: impl Fn(&Item) -> bool) {
+        let before = self.results.len();
+        self.results.retain(|item| !gone(item));
+        if self.results.len() != before {
+            self.changed = Instant::now();
+            self.focus = self.focus.map(|at| at.min(self.results.len().saturating_sub(1))).filter(|_| !self.results.is_empty());
+        }
+    }
+
     /// Moves focus, remembering where it was for the animations.
     fn move_to(&mut self, focus: Option<usize>) {
         if focus == self.focus {

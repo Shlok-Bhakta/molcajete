@@ -89,6 +89,8 @@ fn downloads_are_told_apart_by_title() {
         speed: Some(10.),
         time_left: None,
         status: "Downloading".into(),
+        queued: Vec::new(),
+        nzo: None,
     };
     page.update(Update::Downloads(
         vec![download("a", Some((MediaType::Tv, 606)), 500), download("b", Some((MediaType::Tv, 606)), 100), download("c", Some((MediaType::Movie, 707)), 900), download("d", None, 0)],

@@ -119,6 +119,17 @@ impl Requests {
             Update::Checked(service, result) => {
                 self.checks.insert(service, result);
             }
+            Update::Trash(entries) => {
+                // Row 0 empties the trash; the last thing is row `len`.
+                self.trash_row = self.trash_row.min(entries.len());
+                self.trash = Some(entries);
+            }
+            Update::TrashDone(text, error) => {
+                if !error {
+                    sound::play(Sound::Select);
+                }
+                self.say(text, error);
+            }
         }
         Outcome::Stay
     }

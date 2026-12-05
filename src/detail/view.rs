@@ -40,7 +40,9 @@ impl Detail {
             || self.ring.moving_at(now)
             || self.lift.moving()
             || self.tiles_scroll.moving()
-            || self.tabs_scroll.moving();
+            || self.tabs_scroll.moving()
+            || self.asking_moving()
+            || self.overlays_moving();
         if animating {
             window.request_animation_frame();
         }
@@ -94,6 +96,7 @@ impl Detail {
             .child(art)
             .child(self.header(k, dx, dy, lift, arrived));
         let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
+        let page = page.children(self.trash_hint(k, dx, dy)).children(self.asking_view(k)).children(self.menu_view(k)).children(self.versions_view(k));
         // The page fades up out of black (and back into it) under one even
         // layer of black, so nothing on it shows through anything else.
         let page = page.when(over > 0., |page| {
@@ -213,6 +216,8 @@ impl Detail {
             Button::Play => ("Play", code),
             Button::FromStart => ("Play from the start", None),
             Button::Episodes => ("Episodes", None),
+            Button::Trash => ("Trash", None),
+            Button::Versions => ("Other versions", None),
         };
         let lavender: gpui::Hsla = rgb(LAVENDER).into();
         let rest: gpui::Hsla = rgb(SURFACE).into();
@@ -231,6 +236,7 @@ impl Detail {
             .children(matches!(button, Button::Resume | Button::Play | Button::FromStart).then(|| {
                 img(icon("play")).size(u(26.)).flex_none()
             }))
+            .children((button == Button::Trash).then(|| crate::icons::icon(crate::icons::Icon::Trash, u(28.), rgb(TEXT))))
             .child(div().text_size(u(32.)).text_color(rgb(TEXT)).whitespace_nowrap().child(label))
             .children(note.map(|note| div().text_size(u(25.)).text_color(rgb(SUBTEXT)).whitespace_nowrap().child(note)))
             .into_any_element()
@@ -310,6 +316,12 @@ impl Detail {
                 line.push(format!("{} left", jellyfin::duration(left)));
             } else if episode.played {
                 line.push("Watched".into());
+            }
+            match episode.audio.as_slice() {
+                [] => {}
+                [one] => line.push(format!("{one} sound")),
+                [first, second] => line.push(format!("{first} and {second} sound")),
+                [first, second, rest @ ..] => line.push(format!("{first}, {second} and {} more", rest.len())),
             }
             div()
                 .absolute()
@@ -426,6 +438,7 @@ impl Detail {
                     .bg(hsla(0., 0., 0., 0.7))
                     .child(div().h_full().w(gpui::relative(done.max(0.03))).rounded_full().bg(rgb(LAVENDER)))
             }))
+            .children(self.coming_overlay(episode, k))
             .children(episode.played.then(|| {
                 div()
                     .absolute()

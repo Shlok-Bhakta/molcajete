@@ -371,13 +371,22 @@ fn failure(server: &Server, status: u16, body: &Value) -> String {
 
 /// Calls the service with its key in the `X-Api-Key` header.
 pub fn call(server: &Server, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    call_within(server, method, path, body, Duration::from_secs(8))
+}
+
+/// `call`, waiting up to `limit` for the answer: a search of the indexers
+/// for releases takes a minute.
+pub fn call_within(server: &Server, method: &str, path: &str, body: Option<Value>, limit: Duration) -> Result<Value> {
     if server.key.is_empty() {
         return Err("No API key yet: add it under Servers".into());
     }
     let url = format!("{}{path}", server.url);
+    let agent = agent();
     let response = match (method, body) {
-        ("POST", Some(body)) => agent().post(&url).header("X-Api-Key", &server.key).send_json(body),
-        _ => agent().get(&url).header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
+        ("POST", Some(body)) => agent.post(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).send_json(body),
+        ("PUT", Some(body)) => agent.put(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).send_json(body),
+        ("DELETE", _) => agent.delete(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).call(),
+        _ => agent.get(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
     };
     let mut response = response.map_err(|error| redact(&format!("Could not reach {}: {error}", server.url), &server.key))?;
     let status = response.status().as_u16();
@@ -389,8 +398,31 @@ pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
 
-pub fn request(server: &Server, details: &Details, tag: Option<u64>) -> Result<()> {
-    call(server, "POST", "/api/v1/request", Some(request_body(details, tag))).map(|_| ())
+/// The sizes a request can ask for: what is shown, what it means, and the
+/// Sonarr and Radarr quality profile it stands for.
+pub const QUALITIES: [(&str, &str, &str); 3] = [
+    ("1080p", "The usual: about 1-3 GB an episode, 2-10 GB a movie", "HD-1080p"),
+    ("4K", "About four times that; only worth it on a 4K TV", "Ultra-HD"),
+    ("720p", "Smaller and quicker", "HD-720p"),
+];
+
+/// The id Jellyseerr's default Sonarr or Radarr gives the profile `name`.
+fn profile_id(server: &Server, kind: MediaType, name: &str) -> Option<u64> {
+    let service = if kind == MediaType::Movie { "radarr" } else { "sonarr" };
+    let servers = call(server, "GET", &format!("/api/v1/service/{service}"), None).ok()?;
+    let id = servers.as_array()?.iter().find(|one| one["is4k"].as_bool() != Some(true) && one["isDefault"].as_bool() == Some(true)).or_else(|| servers.as_array()?.first())?["id"].as_u64()?;
+    let one = call(server, "GET", &format!("/api/v1/service/{service}/{id}"), None).ok()?;
+    one["profiles"].as_array()?.iter().find(|profile| profile["name"].as_str() == Some(name))?["id"].as_u64()
+}
+
+/// Asks for it, with the quality profile `quality` names when there is one
+/// by that name (else the server's default).
+pub fn request(server: &Server, details: &Details, tag: Option<u64>, quality: Option<&str>) -> Result<()> {
+    let mut body = request_body(details, tag);
+    if let Some(profile) = quality.and_then(|name| profile_id(server, details.kind, name)) {
+        body["profileId"] = json!(profile);
+    }
+    call(server, "POST", "/api/v1/request", Some(body)).map(|_| ())
 }
 
 pub fn counts(server: &Server) -> Result<Counts> {

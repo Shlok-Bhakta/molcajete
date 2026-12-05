@@ -317,6 +317,9 @@ adult category, and an adult title's page does not open.
   when they have a key, which adds what was not requested through Jellyseerr,
   fresher numbers and SABnzbd's speed. Items are matched by download id.
   Where no service gives a speed, it is worked out from two reads in a row.
+- **Trash:** what was put in the trash (below), the newest first, each with
+  its size and the days it has left. A on one puts it back or deletes it
+  now; the first row empties the whole trash.
 - **Servers:** each service's address and API key. A changes one on the
   on-screen keyboard. Keys are never shown again, only replaced. They are kept
   in `~/.config/molcajete/media-servers.json`, readable by this user only, and
@@ -324,6 +327,69 @@ adult category, and an adult title's page does not open.
   `MOLCAJETE_JELLYSEERR_URL` / `_KEY` (likewise `SONARR`, `RADARR`,
   `SABNZBD`), then to the service's usual port on this machine. "Check the
   connections" tries each one.
+
+### Other versions
+
+**X** on an episode, a season's tab or a movie (or a movie's **Other
+versions** button) brings up a menu: *Other versions* or *Move to the trash*.
+Other versions lists what the indexers have for it in about a second
+(Prowlarr asked directly, by the show's or movie's id and by name at once;
+without Prowlarr, Sonarr's or Radarr's own search, which takes a minute):
+each release's sound, read from its name (*English + Japanese* for Dual
+Audio, *English* for a dub, *Several languages* for MULTi), its quality,
+size and age, English first, disc images and posts too small to be whole
+left out. A on one, then **Stream it** (in a minute, nothing kept on the
+drive) or **Download it**. What was there goes in the trash (Sonarr or
+Radarr still watching for it), the release is handed to them to fetch, and
+the episode stays on its page, dimmed, *On its way* with how far it has got,
+until the new one is in. Each episode's line says what languages its sound
+is in.
+
+**Asking for something** (Stream or Request on a title's page) asks which
+size first: 1080p (the usual), 4K or 720p, sent as Sonarr's or Radarr's
+profile of that name. On the server, requests default to HD-1080p, and its
+Remux and disc releases are turned off: the streaming client cannot open a
+disc image, and a remux is 20-60 GB.
+
+**A on a download**, on the Downloads tab: *Stop and forget it* (out of the
+queue and the client; a movie with nothing on the drive leaves Radarr and
+Jellyseerr, so it can be asked for again; an episode is no longer watched
+for) or *Get a different version* (the one stopped is never taken again).
+
+### The trash
+
+Anything in the libraries can be put in the trash from its details page: the
+**Trash** button takes the whole show or movie, and *Move to the trash* in
+X's menu takes a season or an episode. A question comes up first. Its files leave the
+library at once and Jellyfin is told, so it is gone from every shelf in a few
+seconds; Requests > Trash puts it back exactly where it was (watch history
+and all: Jellyfin knows it by its path) for 30 days, after which it is
+deleted for good. Delete now, or Empty the trash, frees the space at once.
+
+- Nothing is copied: the files are moved into a hidden `.trash` folder in
+  the library folder they were in, on the same drive, so a whole show goes
+  in instantly. A `.ignore` file in it keeps Jellyfin out. Each thing has a
+  folder of its own with `entry.json` saying where every file came from,
+  written before anything moves, so a move cut short can still be put back.
+- A movie in a folder of its own, a season with its own folder, and a show
+  go folder and all; otherwise the files go with those named after them
+  (subtitles, `.nfo`, thumbnails). A library's own folder never goes.
+- Sonarr and Radarr stop watching for what went in (it is unmonitored), or
+  they would download it again; putting it back watches for it again,
+  exactly as before. They match their folders by the folder itself, not its
+  name, since Jellyfin may see a library through a bind mount. If one has a
+  key but cannot be reached, nothing moves. Something deleted from the trash
+  stays unmonitored: asking for it again on this page brings it back.
+- Put back over something downloaded again meanwhile, what is already there
+  stays, and the copy in the trash stays in the trash.
+- The trash is looked through at start-up and every hour. The trash folders
+  are remembered in `~/.local/state/molcajete/trash-places.json`.
+- The home screen needs to be able to change the library folders: on this
+  setup it is in the `media` group with the services (a session started
+  before it joined needs a new login first; until then it says it cannot
+  change that folder and moves nothing).
+- Steam games have no trash: Steam keeps no copy to put back, and moving a
+  game's files would break it. Uninstall them in Steam.
 
 `MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `discover`; `search:fog`, which
 searches and focuses the first result; `title:tv:1396` or `title:movie:603`,
@@ -413,6 +479,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
 | `JELLYSEERR_URL`, `JELLYSEERR_KEY`, `SONARR_URL`, `SONARR_KEY`, `RADARR_URL`, `RADARR_KEY`, `SABNZBD_URL`, `SABNZBD_KEY` | Media servers for the Requests page: each field one was not typed in for (a typed address can go with a key from here) |
 | `MEDIA_SERVERS` | Another servers file for the Requests page |
+| `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr, for Other versions' quick searches |
 | `TMDB_IMAGES` | A stand-in for TMDB's poster server |
 | `STEAM_ROOT` | Another Steam folder than `~/.local/share/Steam` (a made-up one, for tests) |
 | `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a dry copy runs it only with one); another name |

@@ -106,6 +106,7 @@ impl Requests {
                 Tab::Search => Some(self.search_view(k, hue)),
                 Tab::Requests => Some(self.requests_view(k, hue)),
                 Tab::Downloads => Some(self.downloads_view(k, hue)),
+                Tab::Trash => Some(self.trash_view(k, hue)),
                 Tab::Servers => Some(self.servers_view(k, hue)),
             };
             page = match body {
@@ -158,6 +159,7 @@ impl Requests {
             let badge = match tab {
                 Tab::Requests => self.counts.filter(|counts| counts.pending > 0).map(|counts| counts.pending.to_string()),
                 Tab::Downloads => self.downloads.as_ref().filter(|items| !items.is_empty()).map(|items| items.len().to_string()),
+                Tab::Trash => self.trash.as_ref().filter(|items| !items.is_empty()).map(|items| items.len().to_string()),
                 _ => None,
             };
             list = list.child(
@@ -433,6 +435,7 @@ impl Requests {
         let u = |x: f32| px(x * k);
         let hint = match (&self.popup, self.in_tab, self.tab()) {
             (Some(Popup::Text { .. }), _, _) => "Start or A saves    B cancels",
+            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => "A choose    B cancel",
             (None, false, _) => "A open    B close",
             (None, true, Tab::Discover) => "A open its page    B back",
             (None, true, Tab::Search) => match self.search_focus {
@@ -442,7 +445,10 @@ impl Requests {
             },
             (None, true, Tab::Requests) if self.request_row == 0 => "Left and right change it    B back",
             (None, true, Tab::Requests) => "A open its page    B back",
+            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => "A stop it    B back",
             (None, true, Tab::Downloads) => "B back",
+            (None, true, Tab::Trash) if self.trash_rows() == 0 => "B back",
+            (None, true, Tab::Trash) => "A choose    B back",
             (None, true, Tab::Servers) => "A change    B back",
         };
         let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(32.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
@@ -481,7 +487,21 @@ impl Requests {
             .gap(u(14.));
         let title = |text: String| div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).child(text);
         let line = |text: String, tone: u32| div().text_size(u(30.)).text_color(rgb(tone)).child(text);
-        let Popup::Text { purpose, text } = popup;
+        let (purpose, text) = match popup {
+            Popup::Text { purpose, text } => (purpose, text),
+            Popup::Trash { what, choice } => {
+                let card = self.trash_card(card, what, *choice, k, hue);
+                return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
+            }
+            Popup::Quality { details, stream, choice } => {
+                let card = self.quality_card(card, details, *stream, *choice, k, hue);
+                return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
+            }
+            Popup::Download { id, choice } => {
+                let card = self.download_card(card, id, *choice, k, hue);
+                return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
+            }
+        };
         let (words, secret, help) = match purpose {
             TextFor::Query => ("Search".to_string(), false, "Type a name. Start on the keyboard searches.".to_string()),
             TextFor::Url(service) => (
@@ -520,7 +540,7 @@ impl Requests {
     }
 }
 
-fn message(text: &str, k: f32) -> AnyElement {
+pub(super) fn message(text: &str, k: f32) -> AnyElement {
     div().text_size(px(32. * k)).text_color(rgb(OVERLAY)).child(text.to_string()).into_any_element()
 }
 
@@ -537,14 +557,14 @@ fn seasons_words(seasons: &[u64]) -> String {
     }
 }
 
-enum Right {
+pub(super) enum Right {
     Choose(String),
     Value(String),
     Arrow,
 }
 
 /// A row like Settings': a mark and words on the left, a value on the right.
-fn row(label: String, sub: Option<String>, right: Right, focused: bool, hue: u32, k: f32) -> Div {
+pub(super) fn row(label: String, sub: Option<String>, right: Right, focused: bool, hue: u32, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     let tall = if sub.is_some() { 104. } else { 80. };
     let right: AnyElement = match right {

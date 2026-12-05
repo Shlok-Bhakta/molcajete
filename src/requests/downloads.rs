@@ -33,6 +33,20 @@ pub struct Download {
     /// Seconds left, as the service says.
     pub time_left: Option<u64>,
     pub status: String,
+    /// Where Sonarr or Radarr have it in their queues, to stop it there.
+    pub queued: Vec<Queued>,
+    /// SABnzbd's job, for one no service knows.
+    pub nzo: Option<String>,
+}
+
+/// A download in Sonarr's or Radarr's queue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Queued {
+    /// "Sonarr" or "Radarr".
+    pub service: &'static str,
+    pub id: u64,
+    pub movie: Option<u64>,
+    pub episode: Option<u64>,
 }
 
 impl Download {
@@ -120,6 +134,8 @@ pub fn from_jellyseerr(title: &str, key: (MediaType, u64), entries: &[Value]) ->
                 speed: None,
                 time_left: entry["timeLeft"].as_str().and_then(parse_time_left),
                 status: status_word(entry["status"].as_str().unwrap_or("")),
+                queued: Vec::new(),
+                nzo: None,
             }
         })
         .collect()
@@ -165,6 +181,12 @@ pub fn from_arr(source: &'static str, body: &Value) -> Vec<Download> {
                 speed: None,
                 time_left: record["timeleft"].as_str().and_then(parse_time_left),
                 status: status_word(state.or(record["status"].as_str()).unwrap_or("")),
+                queued: record["id"]
+                    .as_u64()
+                    .map(|id| Queued { service: source, id, movie: record["movieId"].as_u64(), episode: record["episodeId"].as_u64() })
+                    .into_iter()
+                    .collect(),
+                nzo: None,
             }
         })
         .collect()
@@ -196,6 +218,8 @@ pub fn from_sabnzbd(body: &Value) -> Vec<Download> {
                 speed: speed.filter(|_| status == "Downloading" && !paused),
                 time_left: slot["timeleft"].as_str().and_then(parse_time_left),
                 status: if paused { "Paused".into() } else { status.to_string() },
+                queued: Vec::new(),
+                nzo: slot["nzo_id"].as_str().filter(|id| !id.is_empty()).map(str::to_string),
             }
         })
         .collect()
@@ -232,6 +256,12 @@ pub fn merge(sources: Vec<Vec<Download>>) -> Vec<Download> {
                     if known.detail.is_empty() {
                         known.detail = item.detail;
                     }
+                    for queued in item.queued {
+                        if !known.queued.contains(&queued) {
+                            known.queued.push(queued);
+                        }
+                    }
+                    known.nzo = known.nzo.take().or(item.nzo);
                 }
                 None => merged.push(item),
             }

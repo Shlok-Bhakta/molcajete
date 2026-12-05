@@ -30,7 +30,9 @@ mod steam;
 mod timing;
 mod tools;
 mod toplevel;
+mod trash;
 mod update;
+mod versions;
 mod windows;
 mod youtube;
 

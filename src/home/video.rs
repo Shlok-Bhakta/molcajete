@@ -382,6 +382,7 @@ impl Home {
             runtime_ticks: 0,
             played: false,
             still,
+            audio: Vec::new(),
         };
         let track = |id: i64, audio: bool, lang: &str, title: Option<&str>, channels: Option<u64>, forced: bool, selected: bool| {
             jellyfin::Track { id, audio, title: title.map(String::from), lang: Some(lang.into()), channels, forced, selected }
