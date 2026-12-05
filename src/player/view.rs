@@ -329,8 +329,8 @@ impl PlayerView {
                 .gap(u(12.))
                 .rounded(u(22.))
                 .border_2()
-                .border_color(rgb(OVERLAY))
-                .bg(hsla(0., 0., 0., 0.85))
+                .border_color(hsla(0., 0., 1., 0.16))
+                .bg(hsla(0., 0., 0., 1.))
                 .child(picture)
                 .child(div().text_size(u(30.)).text_color(rgb(TEXT)).line_clamp(2).child(name))
                 .child(crate::icons::hints([(&[crate::icons::Button::A][..], "play now"), (&[crate::icons::Button::B][..], "not now")], u(24.), rgb(SUBTEXT)))
@@ -481,14 +481,22 @@ impl PlayerView {
                     linear_color_stop(hsla(0., 0., 0., 0.9), 0.45),
                 ))
                 .child(
+                    // The quick settings panel's look: true black with a
+                    // thin line around it, over the dimmed video.
                     div()
                         .absolute()
-                        .top(u(140.))
+                        .top(u(120.))
                         // Slides in a little from the right as it fades in.
-                        .right(u(120. - 40. * (1. - alpha)))
+                        .right(u(96. - 40. * (1. - alpha)))
+                        .px(u(48.))
+                        .py(u(40.))
+                        .rounded(u(28.))
+                        .bg(hsla(0., 0., 0., 1.))
+                        .border_2()
+                        .border_color(hsla(0., 0., 1., 0.16))
                         .flex()
                         .flex_col()
-                        .gap(u(40.))
+                        .gap(u(36.))
                         .child(div().flex().gap(u(40.)).child(column(0, "Audio")).child(column(1, "Subtitles")))
                         .child(crate::icons::hints([(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B][..], "close")], u(24.), rgb(SUBTEXT))),
                 )
