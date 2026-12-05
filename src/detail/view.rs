@@ -432,6 +432,7 @@ impl Detail {
                     .bg(hsla(0., 0., 0., 0.7))
                     .child(div().h_full().w(gpui::relative(done.max(0.03))).rounded_full().bg(rgb(LAVENDER)))
             }))
+            .children(self.coming_overlay(episode, k))
             .children(episode.played.then(|| {
                 div()
                     .absolute()

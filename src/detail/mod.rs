@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod ahead;
+mod coming;
 mod trashing;
 mod versions;
 mod view;
@@ -92,6 +93,8 @@ pub enum Update {
     SeasonFailed(u64, String, String),
     /// The other versions of the item with this id, or why not.
     Versions(u64, String, Result<Box<crate::versions::Found>, String>),
+    /// How the version on its way for this episode is doing.
+    Coming(u64, String, crate::versions::Coming),
 }
 
 /// What the home screen should do after a press on the page.
@@ -192,6 +195,19 @@ pub struct Detail {
     /// X's menu, and the list of other versions, while up.
     menu: Option<versions::Menu>,
     versions: Option<versions::Panel>,
+    /// Episodes swapped for another version, until it is in (coming.rs);
+    /// what the watcher asks about; whether it is running; and whether the
+    /// page is still there, for the watcher to stop.
+    coming: Vec<coming::OnTheWay>,
+    watched: Arc<std::sync::Mutex<Vec<(String, crate::versions::Place)>>>,
+    watching: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Detail {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Detail {
@@ -232,6 +248,10 @@ impl Detail {
             asking: None,
             menu: None,
             versions: None,
+            coming: Vec::new(),
+            watched: Arc::default(),
+            watching: Arc::default(),
+            alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         match cached {
             // Opened before: shown at once as it was, and read again behind it.
@@ -403,6 +423,7 @@ impl Detail {
                 Update::Failed(_, error) => format!("failed {error}"),
                 Update::SeasonFailed(_, season, error) => format!("season {season} failed {error}"),
                 Update::Versions(_, id, found) => format!("versions {id} {}", if found.is_ok() { "found" } else { "failed" }),
+                Update::Coming(_, id, state) => format!("coming {id} {state:?}"),
             };
             format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
         });
@@ -459,6 +480,7 @@ impl Detail {
                 self.early_season = Some(season);
             }
             Update::Episodes(page, season, mut list) if page == self.page => {
+                self.keep_coming(&season, &mut list);
                 // Keep pictures already fetched for these episodes.
                 if let Some(old) = self.episodes.get(&season) {
                     for episode in &mut list {
@@ -492,6 +514,7 @@ impl Detail {
                 self.season_failed.borrow_mut().insert(season);
             }
             Update::Versions(page, id, found) if page == self.page => self.versions_arrived(&id, found),
+            Update::Coming(page, id, state) if page == self.page => self.coming_news(&id, state),
             _ => {}
         }
     }
@@ -663,6 +686,10 @@ impl Detail {
                 }
                 Row::Episodes => {
                     if let Some(episode) = self.current_episodes().get(self.episode) {
+                        if self.on_the_way(&episode.media.id).is_some() {
+                            sound::play(Sound::Bump);
+                            return Action::Say("Still on its way: it plays here once it is in");
+                        }
                         return Action::Play(Box::new(episode.media.clone()));
                     }
                 }

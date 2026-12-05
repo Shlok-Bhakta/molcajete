@@ -58,7 +58,8 @@ impl Home {
         match result {
             Ok(words) => {
                 self.notify(words, "The version before is in Requests > Trash", LAVENDER);
-                if let Some(page) = self.detail.as_mut().filter(|page| page.is_open()) {
+                // An episode stays on its page, on its way (coming.rs).
+                if let Some(page) = self.detail.as_mut().filter(|page| page.is_open() && ask.kind != trash::Kind::Episode) {
                     page.trashed(&ask);
                 }
                 self.reload_watch_data();
@@ -70,7 +71,12 @@ impl Home {
                 })
                 .detach();
             }
-            Err(why) => self.notify("Could not get the other version", why, RED),
+            Err(why) => {
+                if let Some(page) = self.detail.as_mut() {
+                    page.swap_failed(&ask.id);
+                }
+                self.notify("Could not get the other version", why, RED)
+            }
         }
     }
 }

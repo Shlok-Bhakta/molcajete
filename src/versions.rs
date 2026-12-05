@@ -532,6 +532,35 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
     Ok(if stream { format!("Streaming {}: ready in a minute or two", version.sound.words()) } else { format!("Downloading {}", version.sound.words()) })
 }
 
+/// How a version on its way is getting on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Coming {
+    /// Not in the queue yet (just handed over, or between steps).
+    Waiting,
+    /// Downloading or streaming in: how far, 0 to 1.
+    Along(f32),
+    /// In the library.
+    Arrived,
+}
+
+/// Where the version on its way to `place` has got to.
+pub fn coming(place: &Place) -> Result<Coming, String> {
+    let service = server(place.service);
+    let (queue, item) = match (place.service, place.episode) {
+        (Service::Radarr, _) => (format!("/api/v3/queue/details?movieId={}", place.id), format!("/api/v3/movie/{}", place.id)),
+        (_, Some(episode)) => (format!("/api/v3/queue/details?episodeIds={episode}"), format!("/api/v3/episode/{episode}")),
+        _ => return Ok(Coming::Waiting),
+    };
+    let queued = api::call(&service, "GET", &queue, None)?;
+    if let Some(entry) = queued.as_array().and_then(|list| list.first()) {
+        let size = entry["size"].as_f64().unwrap_or(0.);
+        let left = entry["sizeleft"].as_f64().unwrap_or(size);
+        return Ok(Coming::Along(if size > 0. { (1. - left / size).clamp(0., 1.) as f32 } else { 0. }));
+    }
+    let item = api::call(&service, "GET", &item, None)?;
+    Ok(if item["hasFile"].as_bool() == Some(true) { Coming::Arrived } else { Coming::Waiting })
+}
+
 /// Why Sonarr or Radarr turned a handed-over release down, if they did.
 fn turned_down(answer: &Value) -> Option<String> {
     let decisions: Vec<&Value> = match answer {
@@ -668,5 +697,19 @@ mod tests {
         for version in &found.versions {
             println!("{:<22} {:<14} {:>8} {:>4}d  {}", version.sound.words(), version.quality, size_words(version.size), version.age_days, version.title);
         }
+    }
+
+    /// Against the real servers: swaps `MOLCAJETE_LIVE_ITEM` (an episode)
+    /// for its first English version, streamed. Changes the library.
+    #[test]
+    #[ignore]
+    fn live_take_stream() {
+        let session = Session::load().expect("signed in");
+        let id = std::env::var("MOLCAJETE_LIVE_ITEM").expect("MOLCAJETE_LIVE_ITEM");
+        let ask = Ask { id, kind: Kind::Episode, title: "live test".into(), part: String::new(), picture: None };
+        let found = find(&session, &ask).unwrap();
+        let version = found.versions.iter().find(|version| version.sound.has_english()).expect("an English version").clone();
+        println!("taking {}", version.title);
+        println!("{:?}", take(&session, &ask, &found, &version, true));
     }
 }

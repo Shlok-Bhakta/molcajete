@@ -155,6 +155,9 @@ impl Detail {
                 let swap = Swap { ask: panel.ask.clone(), found: (**found).clone(), version, stream: choice == 0 };
                 self.versions = None;
                 sound::play(Sound::Select);
+                if swap.ask.kind == Kind::Episode {
+                    self.expect(&swap.ask, swap.found.place.clone(), swap.version.sound.words());
+                }
                 return Action::Swap(Box::new(swap));
             }
             (None, Nav::Up) if panel.focus > 0 => panel.focus -= 1,
