@@ -297,6 +297,9 @@ pub struct Requests {
     /// Opened for one title only (from the home screen's search): no tabs
     /// under it, and the page goes when its last title page does.
     alone: bool,
+    /// The press being handled is a held direction repeating (set by the
+    /// home screen): a filter stops at its end instead of going round.
+    pub repeating: bool,
     pub id: u64,
 }
 
@@ -350,6 +353,7 @@ impl Requests {
             alive: Arc::new(AtomicBool::new(true)),
             poll_now: Arc::new(AtomicBool::new(false)),
             alone: false,
+            repeating: false,
             id: Self::next_id(),
         }
     }

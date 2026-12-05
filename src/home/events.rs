@@ -186,7 +186,10 @@ impl Home {
                     page.update(*update);
                 }
             }
-            Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
+            Event::Games(shelves, finished) => {
+                self.set_game_shelves(shelves, finished);
+                self.on_games();
+            }
             Event::Trashed(ask, result) => self.on_trashed(*ask, result, cx),
             Event::Swapped(ask, result) => self.on_swapped(*ask, result, cx),
             Event::Settings(page, update) => self.on_settings_update(page, *update),

@@ -27,22 +27,6 @@ fn wall_clock(from_now: f64) -> String {
     format!("{hour}:{:02} {}", tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
 }
 
-/// A controller button drawn as an outlined circle with its letter.
-fn button(letter: &str, k: f32) -> impl IntoElement {
-    let u = |x: f32| px(x * k);
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(u(36.))
-        .rounded_full()
-        .border_2()
-        .border_color(rgb(TEXT))
-        .text_size(u(22.))
-        .text_color(rgb(TEXT))
-        .child(letter.to_string())
-}
-
 /// A ring on a dim track: the bright part runs clockwise from `from` (in
 /// turns, 0 at the top) for `share` of a turn, `stroke` thick in 1080p units.
 fn arc_ring(diameter: f32, stroke: f32, from: f32, share: f32, color: u32, k: f32) -> impl IntoElement {
@@ -280,7 +264,7 @@ impl PlayerView {
                 .border_color(rgb(TEXT))
                 .bg(hsla(0., 0., 0., 0.6))
                 .child(div().text_size(u(30.)).text_color(rgb(TEXT)).child("Skip opening"))
-                .child(button("A", k))
+                .child(crate::icons::line([crate::icons::Button::A.into()], u(30.), rgb(TEXT)))
                 .into_any_element(),
         )
     }
@@ -349,19 +333,7 @@ impl PlayerView {
                 .bg(hsla(0., 0., 0., 0.85))
                 .child(picture)
                 .child(div().text_size(u(30.)).text_color(rgb(TEXT)).line_clamp(2).child(name))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(10.))
-                        .text_size(u(24.))
-                        .text_color(rgb(SUBTEXT))
-                        .child(button("A", k))
-                        .child("Play now")
-                        .child(div().w(u(18.)))
-                        .child(button("B", k))
-                        .child("Dismiss"),
-                )
+                .child(crate::icons::hints([(&[crate::icons::Button::A][..], "play now"), (&[crate::icons::Button::B][..], "not now")], u(24.), rgb(SUBTEXT)))
                 .into_any_element(),
         )
     }
@@ -388,16 +360,7 @@ impl PlayerView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(10.))
-                        .text_size(u(24.))
-                        .text_color(rgb(SUBTEXT))
-                        .child(button("B", k))
-                        .child("Cancel"),
-                )
+                .child(crate::icons::hints([(&[crate::icons::Button::B][..], "cancel")], u(24.), rgb(SUBTEXT)))
         });
         Some(
             div()
@@ -527,19 +490,7 @@ impl PlayerView {
                         .flex_col()
                         .gap(u(40.))
                         .child(div().flex().gap(u(40.)).child(column(0, "Audio")).child(column(1, "Subtitles")))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(u(10.))
-                                .text_size(u(24.))
-                                .text_color(rgb(SUBTEXT))
-                                .child(button("A", k))
-                                .child("Choose")
-                                .child(div().w(u(18.)))
-                                .child(button("B", k))
-                                .child("Close"),
-                        ),
+                        .child(crate::icons::hints([(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B][..], "close")], u(24.), rgb(SUBTEXT))),
                 )
                 .into_any_element(),
         )

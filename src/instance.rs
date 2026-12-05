@@ -238,6 +238,12 @@ mod tests {
         // does not keep it after: it is closed on exec.
         let mut started = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         drop(lock_now);
+        // Between its fork and its exec the child still has the lock's file
+        // open (close-on-exec only acts at the exec): a moment to get there.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while lock(&path, &tv, Duration::ZERO).is_err() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         lock(&path, &tv, Duration::ZERO).expect("not held by what it started");
         started.kill().unwrap();
         started.wait().unwrap();

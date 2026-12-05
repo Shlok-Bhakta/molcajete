@@ -432,7 +432,7 @@ pub(super) fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
     Some(Episode {
         season_number: if episode { item["ParentIndexNumber"].as_u64() } else { None },
         number: if episode { item["IndexNumber"].as_u64() } else { None },
-        name: item["Name"].as_str().unwrap_or("").to_string(),
+        name: episode_name(item["Name"].as_str().unwrap_or(""), if episode { item["IndexNumber"].as_u64() } else { None }),
         overview: plain(item["Overview"].as_str().unwrap_or("")),
         runtime_ticks: item["RunTimeTicks"].as_u64().unwrap_or(0),
         played: item["UserData"]["Played"].as_bool().unwrap_or(false),
@@ -440,6 +440,28 @@ pub(super) fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
         audio: audio_languages(item),
         media,
     })
+}
+
+/// An episode's name, or "Episode 7" where Jellyfin has only the file's
+/// name for it ("The.Apothecary.Diaries.S03E07.1080p...", before its own
+/// details arrive).
+pub(crate) fn episode_name(name: &str, number: Option<u64>) -> String {
+    let name = name.trim();
+    if !looks_like_a_file(name) {
+        return name.to_string();
+    }
+    number.map_or_else(|| name.to_string(), |number| format!("Episode {number}"))
+}
+
+/// A release's file name rather than a title: words joined by dots or
+/// underscores, or an S01E02 code in it.
+fn looks_like_a_file(name: &str) -> bool {
+    // Two or more real words joined, not initials ("S.O.S.").
+    let joined = !name.contains(' ') && name.split(['.', '_']).filter(|word| word.chars().filter(|c| c.is_alphabetic()).count() >= 2).count() >= 2;
+    let lower = name.to_lowercase();
+    let bytes = lower.as_bytes();
+    let code = bytes.windows(6).any(|w| w[0] == b's' && w[1].is_ascii_digit() && w[2].is_ascii_digit() && w[3] == b'e' && w[4].is_ascii_digit() && w[5].is_ascii_digit());
+    joined || code
 }
 
 /// The languages of an item's sound tracks, by name, each once (read with
@@ -508,6 +530,24 @@ pub(super) fn clock(ticks: u64) -> String {
     let seconds = ticks / 10_000_000;
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::episode_name;
+
+    #[test]
+    fn a_file_name_is_not_shown_as_an_episode_name() {
+        assert_eq!(episode_name("The.Apothecary.Diaries.S03E07.1080p.WEB-DL", Some(7)), "Episode 7");
+        assert_eq!(episode_name("The Apothecary Diaries S03E08 1080p", Some(8)), "Episode 8");
+        assert_eq!(episode_name("Show_Name_Episode_3", Some(3)), "Episode 3");
+        // Real names stay, dots and all.
+        assert_eq!(episode_name("Hakuja Sen'nyo", Some(5)), "Hakuja Sen'nyo");
+        assert_eq!(episode_name("Mr. Robot's Day Off", Some(2)), "Mr. Robot's Day Off");
+        assert_eq!(episode_name("S.O.S.", Some(1)), "S.O.S.");
+        // Without a number it is kept as it is.
+        assert_eq!(episode_name("The.Show.S01E02", None), "The.Show.S01E02");
+    }
 }
 
 #[cfg(test)]

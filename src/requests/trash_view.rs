@@ -77,7 +77,7 @@ impl Requests {
     }
 
     /// The question about one thing, or all of it, in the page's card.
-    pub(super) fn trash_card(&self, card: Div, what: &TrashWhat, choice: usize, k: f32, hue: u32) -> Div {
+    pub(super) fn trash_card(&self, card: Div, what: &TrashWhat, choice: usize, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let (heading, about) = match what {
             TrashWhat::All => {
@@ -95,7 +95,7 @@ impl Requests {
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(choices.iter().enumerate().map(|(index, label)| {
                 let focused = index == choice;
                 // Deleting is the one that cannot be undone: it is red.
-                let tone = if label.starts_with("Delete") { RED } else { hue };
+                let tone = if label.starts_with("Delete") { RED } else { 0xb4befe };
                 div()
                     .h(u(76.))
                     .px(u(30.))

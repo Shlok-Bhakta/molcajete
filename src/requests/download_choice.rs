@@ -79,7 +79,7 @@ impl Requests {
     }
 
     /// The question, in the page's card.
-    pub(super) fn download_card(&self, card: Div, id: &str, choice: usize, k: f32, hue: u32) -> Div {
+    pub(super) fn download_card(&self, card: Div, id: &str, choice: usize, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let item = self.downloads.iter().flatten().find(|item| item.id == id);
         let title = item.map_or("Gone from the queue".to_string(), |item| item.title.clone());
@@ -88,7 +88,7 @@ impl Requests {
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(detail))
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(self.download_choices(id).into_iter().enumerate().map(|(index, (label, how))| {
                 let focused = index == choice.min(self.download_choices(id).len() - 1);
-                let tone = if how == Some(Stop::Forget) { RED } else { hue };
+                let tone = if how == Some(Stop::Forget) { RED } else { 0xb4befe };
                 div()
                     .h(u(76.))
                     .px(u(30.))

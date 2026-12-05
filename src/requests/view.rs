@@ -94,7 +94,9 @@ impl Requests {
             None => ease(self.opened, OPEN_TIME),
         };
         let tab = self.tab();
-        let hue = tab.color();
+        // Focus marks, rings and bars are lavender, as on every page; each
+        // tab's colour stays on its badge.
+        let hue = 0xb4befe;
         let changed = ease(self.tab_at, MOVE_TIME);
         let mut page = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(gpui::black()).opacity(shown);
         // Under a title's page that has finished arriving, the tabs are
@@ -156,7 +158,7 @@ impl Requests {
         let mut list = div().absolute().left(u(LIST_LEFT + dx)).top(u(dy)).w(u(440.)).h_full();
         for (index, tab) in TABS.iter().enumerate() {
             let focused = index == self.tab;
-            let words = if focused { color(TEXT, if self.in_tab { 0.78 } else { 1. }) } else { color(TEXT, 0.55) };
+            let words = if focused { color(TEXT, if self.in_tab { 0.6 } else { 1. }) } else { color(TEXT, 0.55) };
             let badge = match tab {
                 Tab::Requests => self.counts.filter(|counts| counts.pending > 0).map(|counts| counts.pending.to_string()),
                 Tab::Downloads => self.downloads.as_ref().filter(|items| !items.is_empty()).map(|items| items.len().to_string()),
@@ -172,7 +174,7 @@ impl Requests {
                     .flex()
                     .items_center()
                     .gap(u(16.))
-                    .child(div().w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(color(tab.color(), if self.in_tab { 0.6 } else { 0.9 })))
+                    .child(div().w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(color(0xb4befe, if self.in_tab { 0.3 } else { 0.9 })))
                     .child(div().text_size(u(if focused { 44. } else { 36. })).text_color(words).child(tab.name()))
                     .children(badge.map(|badge| div().text_size(u(28.)).text_color(color(tab.color(), 0.8)).child(badge))),
             );
@@ -183,7 +185,7 @@ impl Requests {
     fn search_view(&self, k: f32, hue: u32) -> AnyElement {
         let u = |x: f32| px(x * k);
         let focus = self.in_tab.then_some(self.search_focus);
-        let ring = |on: bool| if on { color(hue, 0.9) } else { color(TEXT, 0.14) };
+        let ring = |on: bool| if on { color(0xb4befe, 0.9) } else { color(TEXT, 0.14) };
         let field = div()
             .h(u(80.))
             .px(u(26.))
@@ -337,7 +339,7 @@ impl Requests {
                     .rounded(u(10.))
                     .overflow_hidden()
                     .border_2()
-                    .border_color(if focused { color(TEXT, 0.9) } else { color(TEXT, 0.12) })
+                    .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
                     .opacity(if focused { 1. } else { 0.7 })
                     .child(face),
             )
@@ -422,35 +424,51 @@ impl Requests {
             };
             list = list.child(element);
         }
+        // What is out of sight, as the trash and other versions say it.
+        let below = rows.len().saturating_sub(first + 7);
+        let more = match (first, below) {
+            (0, 0) => String::new(),
+            (0, below) => format!("{below} more below"),
+            (above, 0) => format!("{above} more above"),
+            (above, below) => format!("{above} more above, {below} below"),
+        };
         list = list.child(
             div()
                 .mt(u(10.))
                 .text_size(u(24.))
                 .text_color(rgb(OVERLAY))
-                .child("Kept on this machine only, readable by you alone. Keys are never shown again."),
+                .child(if more.is_empty() {
+                    "Kept on this machine only, readable by you alone. Keys are never shown again.".to_string()
+                } else {
+                    format!("{more}  ·  Kept on this machine only, readable by you alone")
+                }),
         );
         list.into_any_element()
     }
 
     fn foot_view(&self, k: f32, dx: f32, dy: f32) -> Div {
         let u = |x: f32| px(x * k);
-        let hint = match (&self.popup, self.in_tab, self.tab()) {
-            (Some(Popup::Text { .. }), _, _) => "Start or A saves    B cancels",
-            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => "A choose    B cancel",
-            (None, false, _) => "A open    B close",
-            (None, true, Tab::Discover) => "A open its page    B back",
+        use crate::icons::Button;
+        const BACK: (&[Button], &str) = (&[Button::B], "back");
+        const OPEN: (&[Button], &str) = (&[Button::A], "open");
+        const CHANGE: (&[Button], &str) = (&[Button::LeftRight], "change");
+        let hint: Vec<(&[Button], &str)> = match (&self.popup, self.in_tab, self.tab()) {
+            (Some(Popup::Text { .. }), _, _) => vec![(&[Button::A], "save"), (&[Button::B], "cancel")],
+            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => vec![(&[Button::A], "choose"), (&[Button::B], "cancel")],
+            (None, false, _) => vec![OPEN, (&[Button::B], "close")],
+            (None, true, Tab::Discover) => vec![OPEN, BACK],
             (None, true, Tab::Search) => match self.search_focus {
-                SearchFocus::Field => "A type    B back",
-                SearchFocus::Kind | SearchFocus::Genre => "Left and right change it    B back",
-                SearchFocus::Result(_) => "A open its page    B back",
+                SearchFocus::Field => vec![(&[Button::A], "type"), BACK],
+                SearchFocus::Kind | SearchFocus::Genre => vec![CHANGE, BACK],
+                SearchFocus::Result(_) => vec![OPEN, BACK],
             },
-            (None, true, Tab::Requests) if self.request_row == 0 => "Left and right change it    B back",
-            (None, true, Tab::Requests) => "A open its page    B back",
-            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => "A stop it    B back",
-            (None, true, Tab::Downloads) => "B back",
-            (None, true, Tab::Trash) if self.trash_rows() == 0 => "B back",
-            (None, true, Tab::Trash) => "A choose    B back",
-            (None, true, Tab::Servers) => "A change    B back",
+            (None, true, Tab::Requests) if self.request_row == 0 => vec![CHANGE, BACK],
+            (None, true, Tab::Requests) => vec![OPEN, BACK],
+            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => vec![(&[Button::A], "stop or swap"), BACK],
+            (None, true, Tab::Downloads) => vec![BACK],
+            (None, true, Tab::Trash) if self.trash_rows() == 0 => vec![BACK],
+            (None, true, Tab::Trash) => vec![(&[Button::A], "choose"), BACK],
+            (None, true, Tab::Servers) => vec![(&[Button::A], "change"), BACK],
         };
         let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(32.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
         div()
@@ -462,7 +480,7 @@ impl Requests {
             .justify_between()
             .items_center()
             .child(note.unwrap_or_else(div))
-            .child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child(hint))
+            .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)))
     }
 
     fn popup_view(&self, k: f32, dx: f32, dy: f32, hue: u32) -> Option<AnyElement> {
@@ -481,7 +499,7 @@ impl Requests {
             .rounded(u(32.))
             .bg(gpui::black())
             .border_2()
-            .border_color(color(hue, 0.55))
+            .border_color(gpui::hsla(0., 0., 1., 0.16))
             .opacity(shown)
             .flex()
             .flex_col()
@@ -491,15 +509,15 @@ impl Requests {
         let (purpose, text) = match popup {
             Popup::Text { purpose, text } => (purpose, text),
             Popup::Trash { what, choice } => {
-                let card = self.trash_card(card, what, *choice, k, hue);
+                let card = self.trash_card(card, what, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Quality { details, stream, choice } => {
-                let card = self.quality_card(card, details, *stream, *choice, k, hue);
+                let card = self.quality_card(card, details, *stream, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Download { id, choice } => {
-                let card = self.download_card(card, id, *choice, k, hue);
+                let card = self.download_card(card, id, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
         };
@@ -631,7 +649,7 @@ fn poster_card(found: &api::Found, picture: Option<std::path::PathBuf>, focused:
                 .rounded(u(14.))
                 .overflow_hidden()
                 .border_2()
-                .border_color(if focused { color(TEXT, 0.95) } else { color(TEXT, 0.12) })
+                .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
                 .child(picture),
         )
         .child(div().text_size(u(22.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.7) }).truncate().child(found.title.clone()))

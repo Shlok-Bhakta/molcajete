@@ -153,8 +153,15 @@ impl Render for Home {
         let leaving = self.ribbon.leaving(now);
         // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
         // focused one in the middle.
-        let shown = NAMES_SHOWN.min(self.shelves.len());
-        let first = self.shelf.saturating_sub(NAMES_SHOWN / 2).min(self.shelves.len() - shown);
+        // A game's logo or a title on two lines stands taller than one line
+        // of title: a name fewer, so the last is not under it.
+        let tall = {
+            let focused = self.focused();
+            focused.game.as_ref().is_some_and(|game| logo::shown(&game.id).is_some()) || text_width(&focused.title) > 22
+        };
+        let room = if tall { NAMES_SHOWN - 1 } else { NAMES_SHOWN };
+        let shown = room.min(self.shelves.len());
+        let first = self.shelf.saturating_sub(room / 2).min(self.shelves.len() - shown);
         self.names_scroll.set(first as f32 * NAME_ROW);
         match dimmed_for {
             Some(dimmed_for) => self.dim.jump(idle::dimmed(dimmed_for)),

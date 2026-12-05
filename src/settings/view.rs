@@ -98,7 +98,7 @@ impl Settings {
             let edge = (top - 64.).min(1016. - (top + SECTION_ROW));
             let fade = (edge / SECTION_ROW).clamp(0., 1.) * if distance > 3. { 0.4 } else { 1. };
             let size = 36. + 8. * focus;
-            let words = if focus > 0.5 { if self.in_rows { color(TEXT, 0.78) } else { color(TEXT, 1.) } } else { color(TEXT, 0.55) };
+            let words = if focus > 0.5 { if self.in_rows { color(TEXT, 0.6) } else { color(TEXT, 1.) } } else { color(TEXT, 0.55) };
             list = list.child(
                 div()
                     .absolute()
@@ -109,7 +109,8 @@ impl Settings {
                     .items_center()
                     .gap(u(16.))
                     .opacity(fade)
-                    .child(div().w(u(24. * focus)).h(u(10.)).rounded(u(5.)).bg(color(section.color(), 0.9 - 0.3 * entered)))
+                    // Dimmed while focus is in the rows: one mark is where it is.
+                    .child(div().w(u(24. * focus)).h(u(10.)).rounded(u(5.)).bg(color(ACCENT, 0.9 - 0.6 * entered)))
                     .child(icon(section.icon(), u(30. + 6. * focus), color(section.color(), 0.5 + 0.4 * focus)))
                     .child(div().text_size(u(size)).text_color(words).child(section.name())),
             );
@@ -333,7 +334,7 @@ impl Settings {
             .rounded(u(32.))
             .bg(gpui::black())
             .border_2()
-            .border_color(color(hue, 0.55))
+            .border_color(gpui::hsla(0., 0., 1., 0.16))
             .opacity(shown)
             .flex()
             .flex_col()
@@ -350,7 +351,7 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .children(buttons.iter().enumerate().map(|(index, (label, _))| button(label, index == *at, hue, k))),
+                        .children(buttons.iter().enumerate().map(|(index, (label, _))| button(label, index == *at, k))),
                 ),
             Popup::List { title: words, options, at, current, .. } => {
                 // Seven at a time, the focused one kept in view.
@@ -358,7 +359,7 @@ impl Settings {
                 card.child(title(words.clone())).child(div().mt(u(10.)).flex().flex_col().gap(u(4.)).children(
                     options.iter().enumerate().skip(start).take(7).map(|(index, option)| {
                         let label = if index == *current { format!("{option}   (in use)") } else { option.clone() };
-                        button(&label, index == *at, hue, k)
+                        button(&label, index == *at, k)
                     }),
                 ))
             }
@@ -407,7 +408,7 @@ impl Settings {
                                 .iter()
                                 .enumerate()
                                 .filter(|(index, _)| *index != 1 || show_button)
-                                .map(|(index, name)| button(name, *focus == TextFocus::Button(index), hue, k).px(u(28.))),
+                                .map(|(index, name)| button(name, *focus == TextFocus::Button(index), k).px(u(28.))),
                         ),
                     )
                     .child(icons::line(
@@ -435,8 +436,8 @@ impl Settings {
                             .mt(u(18.))
                             .flex()
                             .gap(u(18.))
-                            .child(button("Keep it", *at == 0, hue, k).px(u(28.)))
-                            .child(button("Go back", *at == 1, hue, k).px(u(28.))),
+                            .child(button("Keep it", *at == 0, k).px(u(28.)))
+                            .child(button("Go back", *at == 1, k).px(u(28.))),
                     )
             }
         };
@@ -445,7 +446,7 @@ impl Settings {
 }
 
 /// A button: words, and a thin ring when focused.
-fn button(label: &str, focused: bool, hue: u32, k: f32) -> Div {
+fn button(label: &str, focused: bool, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     div()
         .h(u(68.))
@@ -454,7 +455,7 @@ fn button(label: &str, focused: bool, hue: u32, k: f32) -> Div {
         .items_center()
         .rounded(u(20.))
         .border_2()
-        .border_color(if focused { color(hue, 0.9) } else { color(TEXT, 0.) })
+        .border_color(if focused { color(ACCENT, 0.9) } else { color(TEXT, 0.) })
         .text_size(u(38.))
         .text_color(if focused { rgb(TEXT) } else { rgb(SUBTEXT) })
         .child(label.to_string())
@@ -463,6 +464,9 @@ fn button(label: &str, focused: bool, hue: u32, k: f32) -> Div {
 /// One row: the mark, its icon and the words on the left, the control and
 /// quieter facts on the right. Rows that belong to the one above sit in
 /// under it, joined to it by a thin line.
+/// Focus, values and switches: lavender, as on every page.
+const ACCENT: u32 = 0xb4befe;
+
 fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32) -> Div {
     let u = |x: f32| px(x * k);
     let words = if focused { rgb(TEXT).into() } else { color(TEXT, 0.66) };
@@ -504,15 +508,18 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
         Kind::Graphs => return div(),
         _ => {}
     }
-    let right_tone = if focused { rgb(hue).into() } else { color(TEXT, 0.6) };
+    // Focus and values are lavender, as everywhere; the section's own
+    // colour stays on its icons and headings.
+    let accent = ACCENT;
+    let right_tone = if focused { rgb(accent).into() } else { color(TEXT, 0.6) };
     let right: AnyElement = if let Some(busy) = &row.busy {
         // A slow breath while it works.
         let pulse = 0.65 + 0.35 * (seconds * 4.).sin();
-        div().text_size(u(34.)).text_color(rgb(hue)).opacity(pulse).child(busy.clone()).into_any_element()
+        div().text_size(u(34.)).text_color(rgb(accent)).opacity(pulse).child(busy.clone()).into_any_element()
     } else {
         match &row.kind {
             Kind::Info(value) => div().text_size(u(34.)).text_color(color(TEXT, 0.55)).child(value.clone()).into_any_element(),
-            Kind::Toggle(on) => switch(*on, hue, k).into_any_element(),
+            Kind::Toggle(on) => switch(*on, accent, k).into_any_element(),
             Kind::Choose { options, at } => {
                 let value = options.get(*at).cloned().unwrap_or_default();
                 let text = if focused { format!("‹  {value}  ›") } else { value };
@@ -526,7 +533,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
                 .flex()
                 .items_center()
                 .gap(u(22.))
-                .child(meter(*value, hue, focused, k))
+                .child(meter(*value, accent, focused, k))
                 .child(div().w(u(64.)).flex().justify_end().text_size(u(34.)).text_color(right_tone).child(format!("{:.0}", value * 100.)))
                 .into_any_element(),
             Kind::Radio(on) => div()
@@ -568,7 +575,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
                 .items_center()
                 .gap(u(24.))
                 .child(div().text_size(u(30.)).text_color(color(TEXT, 0.6)).child(value.clone()))
-                .child(if parts.is_empty() { meter(*used, hue, focused, k) } else { split_meter(parts, focused, k) })
+                .child(if parts.is_empty() { meter(*used, accent, focused, k) } else { split_meter(parts, focused, k) })
                 .into_any_element(),
             Kind::Swatch { value, color: hue } => div()
                 .flex()
@@ -605,7 +612,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
         .items_center()
         .justify_between()
         .gap(u(30.))
-        .child(div().absolute().left(u(-46.)).top(u(height / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
+        .child(div().absolute().left(u(-46.)).top(u(height / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(accent)))
         .children(tree)
         .child(div().flex().items_center().gap(u(ICON_GAP)).pl(u(indent)).min_w_0().flex_1().children(lead).child(label))
         .child(div().flex_none().child(right))
