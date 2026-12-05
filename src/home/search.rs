@@ -538,13 +538,11 @@ impl Home {
             let pool = self.pool(&scope);
             if let Some(search) = self.search.as_mut() {
                 search.pool = pool;
-                if search.query.trim().is_empty() {
-                    let before = search.results.len();
+                // Only into an empty grid: one being browsed is not swapped
+                // under the focus (the next opening shows what is new).
+                if search.query.trim().is_empty() && search.results.is_empty() {
                     search.show_everything();
-                    if search.results.len() != before {
-                        search.changed = Instant::now();
-                    }
-                    search.focus = search.focus.filter(|focus| *focus < search.results.len());
+                    search.changed = Instant::now();
                 }
             }
         }
@@ -945,6 +943,10 @@ impl Home {
             let tile = found.backdrop.as_deref().and_then(cached_backdrop);
             library::request_item(found, tile)
         }));
+        // Jellyfin failed but these came: they are results, not a failure.
+        if search.results.len() > at && matches!(search.looking, Looking::Failed(_)) {
+            search.looking = Looking::Found;
+        }
         if !search.results.is_empty() && matches!(search.looking, Looking::Waiting) && at == 0 {
             // Before Jellyfin's answer: shown, and Jellyfin's go in front.
             search.changed = Instant::now();

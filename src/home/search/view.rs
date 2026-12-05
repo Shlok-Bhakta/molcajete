@@ -245,7 +245,8 @@ impl Home {
             }
             // Rows well above the screen are not drawn: a whole library is
             // hundreds of rows. Those just above stay while they scroll away.
-            let first = start.saturating_sub(2).min(count);
+            // As far back as a glide can trail (`move_to` jumps beyond it).
+            let first = start.saturating_sub(4).min(count);
             let skipped = if first == 0 { 0. } else { height(&lines[..first]) + ROW_GAP };
             let rows = lines[first..count].iter().enumerate().map(|(index, line)| {
                 let index = index + first;

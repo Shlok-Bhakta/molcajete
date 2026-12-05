@@ -481,8 +481,10 @@ impl Requests {
                         });
                     }
                     // Its downloads: the tab, with every page over it closed.
+                    // Opened for one title, the page stays for its tabs.
                     Button::Downloads => {
                         sound::play(Sound::Select);
+                        self.alone = false;
                         let now = Instant::now();
                         for page in &mut self.pages {
                             page.closing.get_or_insert(now);

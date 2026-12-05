@@ -131,6 +131,13 @@ impl Requests {
                 self.say(text, error);
             }
         }
+        // Opened for one title that is gone (not offered here): the page
+        // goes too, rather than stay as black with hidden tabs.
+        if self.alone && self.title().is_none() && self.closing.is_none() && self.pages.iter().all(|page| page.closing.is_some()) {
+            self.closing = Some(Instant::now());
+            self.stop();
+            return Outcome::Close;
+        }
         Outcome::Stay
     }
 }
