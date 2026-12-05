@@ -20,10 +20,30 @@ fn is_video(path: &Path) -> bool {
     path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| VIDEO.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
-/// The files next to `file` named after it: `<stem>.<anything>` and
-/// `<stem>-<anything>` (`Film.en.srt`, `Film.nfo`, `Film-thumb.jpg`).
-/// `S01E1` is not the stem of `S01E10`: the stem must be followed by a dot
-/// or a dash.
+/// What Jellyfin calls a film's or episode's own extras when named
+/// `<stem>-<kind>.<video>`.
+const EXTRAS: [&str; 12] = ["trailer", "sample", "featurette", "behindthescenes", "deleted", "deletedscene", "interview", "scene", "short", "clip", "extra", "other"];
+
+/// Folders inside a film's folder that hold its own extras.
+const EXTRA_FOLDERS: [&str; 12] = [
+    "extras", "trailers", "featurettes", "behind the scenes", "deleted scenes", "interviews", "scenes", "shorts", "samples", "clips", "other", "subs",
+];
+
+/// Whether `rest`, what follows a file's stem in a name beside it, makes
+/// that file the first's own: any file but a video (`.en.srt`, `.nfo`,
+/// `-thumb.jpg`), and a video only as one of its extras (`-trailer.mkv`).
+/// `Film-Other Film.mkv` is another film.
+fn own_rest(rest: &str, video: bool) -> bool {
+    if !video {
+        return rest.starts_with('.') || rest.starts_with('-');
+    }
+    let Some(tail) = rest.strip_prefix('-') else { return false };
+    let kind = tail.rsplit_once('.').map_or(tail, |(kind, _)| kind).to_ascii_lowercase();
+    EXTRAS.contains(&kind.as_str())
+}
+
+/// The files next to `file` named after it (`own_rest`). `S01E1` is not the
+/// stem of `S01E10`: the stem must be followed by a dot or a dash.
 pub fn sidecars(file: &Path) -> Vec<PathBuf> {
     let (Some(folder), Some(stem)) = (file.parent(), file.file_stem().and_then(|stem| stem.to_str())) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
@@ -32,21 +52,31 @@ pub fn sidecars(file: &Path) -> Vec<PathBuf> {
         .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()))
         .map(|entry| entry.path())
         .filter(|path| path != file)
-        .filter(|path| {
-            path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(stem)).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-'))
-        })
+        .filter(|path| path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(stem)).is_some_and(|rest| own_rest(rest, is_video(path))))
         .collect();
     found.sort();
     found
 }
 
 /// Whether `file`'s folder holds no other film: no video beside it but its
-/// own (versions of it and its extras are named after it).
+/// own extras, and none in folders inside it but its extras folders.
 fn alone_in_folder(file: &Path) -> bool {
+    fn no_videos(folder: &Path) -> bool {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).all(|path| {
+            let meta = std::fs::symlink_metadata(&path);
+            if meta.as_ref().is_ok_and(|meta| meta.is_dir()) { no_videos(&path) } else { !is_video(&path) }
+        })
+    }
     let Some(folder) = file.parent() else { return false };
     let Ok(entries) = std::fs::read_dir(folder) else { return false };
     let own = sidecars(file);
-    entries.flatten().map(|entry| entry.path()).filter(|path| path != file && path.is_file() && is_video(path)).all(|path| own.contains(&path))
+    entries.flatten().map(|entry| entry.path()).filter(|path| path != file).all(|path| {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_ascii_lowercase();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => EXTRA_FOLDERS.contains(&name.as_str()) || no_videos(&path),
+            _ => !is_video(&path) || own.contains(&path),
+        }
+    })
 }
 
 /// Files with the files named after them, each once.
@@ -94,6 +124,11 @@ pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], episodes: &[P
     let chosen = outermost(chosen);
     if chosen.is_empty() {
         return Err("There are no files for it on this machine".into());
+    }
+    // Never a library's folder, nor a folder with one inside it (libraries
+    // can nest).
+    if let Some(root) = chosen.iter().find(|path| libraries.iter().any(|library| library.starts_with(path))) {
+        return Err(format!("{} holds a whole library", root.display()));
     }
     if let Some(stray) = chosen.iter().find(|path| library_of(path, std::slice::from_ref(&library)).is_none() || super::in_trash(path)) {
         return Err(format!("{} is not in the library folder", stray.display()));
@@ -149,6 +184,7 @@ mod tests {
         touch(&film);
         touch(&lib.join("Pixar/Brave.nfo"));
         touch(&lib.join("Pixar/Bolt.mkv"));
+        touch(&lib.join("Pixar/Brave-Other Story.mkv"));
         let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![lib.join("Pixar/Brave.mkv"), lib.join("Pixar/Brave.nfo")]);
         // Loose in the library folder: never the library folder itself.
@@ -156,6 +192,27 @@ mod tests {
         touch(&loose);
         let (_, chosen) = pick(Kind::Movie, Some(&loose), std::slice::from_ref(&loose), &[], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![loose]);
+        // A film whose folder has another film further in goes alone.
+        let deep = lib.join("Deep/Deep.mkv");
+        touch(&deep);
+        touch(&lib.join("Deep/Extras/Deep-making of.mkv"));
+        touch(&lib.join("Deep/Sequel/Sequel.mkv"));
+        let (_, chosen) = pick(Kind::Movie, Some(&deep), std::slice::from_ref(&deep), &[], None, std::slice::from_ref(&lib)).unwrap();
+        assert_eq!(chosen, vec![deep]);
+        let _ = std::fs::remove_dir_all(lib);
+    }
+
+    #[test]
+    fn extras_folders_and_named_extras_belong_to_the_film() {
+        let lib = place("extras");
+        let film = lib.join("Film (2001)/Film.mkv");
+        touch(&film);
+        touch(&lib.join("Film (2001)/Film-trailer.mp4"));
+        touch(&lib.join("Film (2001)/Extras/Making of.mkv"));
+        let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
+        assert_eq!(chosen, vec![lib.join("Film (2001)")]);
+        assert!(own_rest("-trailer.mp4", true) && own_rest(".en.srt", false) && own_rest("-thumb.jpg", false));
+        assert!(!own_rest("-Other Story.mkv", true) && !own_rest(" 2.mkv", true));
         let _ = std::fs::remove_dir_all(lib);
     }
 
@@ -200,7 +257,10 @@ mod tests {
         assert!(pick(Kind::Movie, Some(Path::new("/etc/passwd")), &[], &[], None, std::slice::from_ref(&lib)).is_err());
         assert!(pick(Kind::Episode, None, &[], &[], None, std::slice::from_ref(&lib)).is_err());
         let show = lib.join("Show");
-        assert_eq!(pick(Kind::Show, Some(&show), &[], &[], None, std::slice::from_ref(&lib)).unwrap().1, vec![show]);
+        assert_eq!(pick(Kind::Show, Some(&show), &[], &[], None, std::slice::from_ref(&lib)).unwrap().1, vec![show.clone()]);
+        // A library inside another: neither it nor a folder holding it goes.
+        let nested = [lib.clone(), show.clone()];
+        assert!(pick(Kind::Show, Some(&show), &[], &[], None, &nested).is_err());
         let _ = std::fs::remove_dir_all(lib);
     }
 

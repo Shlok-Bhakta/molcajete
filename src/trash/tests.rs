@@ -84,6 +84,19 @@ fn answer(state: &mut Value, method: &str, path: &str, body: Value) -> Value {
         }
         ("PUT", route) if route.starts_with("/api/v3/series/") => {
             let id = body["id"].as_u64();
+            // As Sonarr does: a season turned on or off takes all its episodes with it.
+            let before = state["series"].as_array().unwrap().iter().find(|show| show["id"].as_u64() == id).cloned().unwrap_or(Value::Null);
+            for season in body["seasons"].as_array().into_iter().flatten() {
+                let number = season["seasonNumber"].as_u64();
+                let was = before["seasons"].as_array().into_iter().flatten().find(|old| old["seasonNumber"].as_u64() == number).map(|old| old["monitored"].clone());
+                if was.is_some_and(|was| was != season["monitored"]) {
+                    for episode in state["episode"].as_array_mut().unwrap() {
+                        if episode["seasonNumber"].as_u64() == number {
+                            episode["monitored"] = season["monitored"].clone();
+                        }
+                    }
+                }
+            }
             for show in state["series"].as_array_mut().unwrap() {
                 if show["id"].as_u64() == id {
                     *show = body.clone();
@@ -186,7 +199,7 @@ fn an_episode_goes_in_unwatched_for_and_comes_back_as_it_was() {
     assert!(!episode.exists() && !subs.exists());
     assert!(lib.join(".trash/.ignore").exists());
     assert_eq!(std::fs::read_to_string(entry.folder.join(&entry.files[0].stored)).unwrap(), "video");
-    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![], episodes: vec![101] });
+    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![], episodes: vec![101], quiet: vec![] });
     assert!(!monitored(&sonarr.state, "episode", 101));
     assert!(monitored(&sonarr.state, "episode", 102), "only its own episode");
     assert!(sonarr.asked.lock().unwrap().iter().any(|asked| asked == "POST /api/v3/command"));
@@ -210,8 +223,9 @@ fn a_season_and_its_watched_episodes_are_let_go_and_only_those_come_back() {
     let season = show.join("Season 2");
     let entry = put(&target(Kind::Season, &lib, vec![season.clone()], Some(2)), &sonarr.server, &Server::default()).unwrap();
     assert!(!season.exists() && show.join("Season 1").exists());
-    // Episode 202 was not watched for, so it is not on the list to put back.
-    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![2], episodes: vec![201] });
+    // Episode 202 was not watched for: not on the list to put back, and
+    // turned off again once its season comes back on.
+    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![2], episodes: vec![201], quiet: vec![202] });
     let seasons = |state: &Mutex<Value>| state.lock().unwrap()["series"][0]["seasons"].clone();
     assert_eq!(seasons(&sonarr.state), json!([{ "seasonNumber": 1, "monitored": true }, { "seasonNumber": 2, "monitored": false }]));
     restore(&entry, &sonarr.server, &Server::default()).unwrap();
@@ -227,7 +241,7 @@ fn a_show_no_one_watched_for_is_not_watched_for_after_either() {
     let (show, sonarr) = show_with_sonarr(&lib);
     sonarr.state.lock().unwrap()["series"][0]["monitored"] = json!(false);
     let entry = put(&target(Kind::Show, &lib, vec![show.clone()], None), &sonarr.server, &Server::default()).unwrap();
-    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![], episodes: vec![] });
+    assert_eq!(entry.held, Held::Show { id: 3, show: false, seasons: vec![], episodes: vec![], quiet: vec![] });
     restore(&entry, &sonarr.server, &Server::default()).unwrap();
     assert!(!monitored(&sonarr.state, "series", 3));
     assert!(show.join("Season 2/Show S02E01.mkv").exists());
@@ -374,4 +388,47 @@ fn a_season_or_show_takes_its_episodes_with_it() {
     assert!(ask(Kind::Season, "s1").covers(&one) && !ask(Kind::Season, "s1").covers(&other));
     assert!(ask(Kind::Show, "show").covers(&one) && ask(Kind::Show, "show").covers(&other));
     assert!(!ask(Kind::Movie, "show").covers(&one));
+}
+
+#[test]
+fn nothing_is_ever_moved_over_something_already_there() {
+    let lib = library("noreplace");
+    touch(&lib.join("a"), "mine");
+    touch(&lib.join("b"), "arrived");
+    let error = rename_new(&lib.join("a"), &lib.join("b")).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(lib.join("b")).unwrap(), "arrived");
+    assert_eq!(std::fs::read_to_string(lib.join("a")).unwrap(), "mine");
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
+#[test]
+fn a_trash_folder_that_is_a_link_is_never_used() {
+    let lib = library("linked");
+    let elsewhere = library("linked-elsewhere");
+    touch(&elsewhere.join("keep/entry.json"), "{}");
+    std::os::unix::fs::symlink(&elsewhere, lib.join(FOLDER)).unwrap();
+    touch(&lib.join("Film/Film.mkv"), "video");
+    let none = Server::default();
+    assert!(put(&target(Kind::Movie, &lib, vec![lib.join("Film")], None), &none, &none).is_err());
+    assert!(lib.join("Film/Film.mkv").exists());
+    assert!(list_in(&[lib.join(FOLDER)]).is_empty());
+    let fake = Entry { kind: Kind::Movie, title: "x".into(), part: String::new(), trashed: 0, bytes: 0, files: vec![], held: Held::Nothing, picture: None, refresh: None, folder: lib.join(FOLDER).join("keep") };
+    assert!(delete(&fake).is_err());
+    assert!(elsewhere.join("keep/entry.json").exists());
+    let _ = std::fs::remove_dir_all(&lib);
+    let _ = std::fs::remove_dir_all(&elsewhere);
+}
+
+#[test]
+fn what_is_no_longer_in_the_trash_cannot_be_put_back() {
+    let lib = library("gone");
+    touch(&lib.join("Film/Film.mkv"), "video");
+    let none = Server::default();
+    let entry = put(&target(Kind::Movie, &lib, vec![lib.join("Film")], None), &none, &none).unwrap();
+    // Deleted meanwhile (the sweep, or another press).
+    delete(&entry).unwrap();
+    assert_eq!(restore(&entry, &none, &none).unwrap_err(), "It is no longer in the trash");
+    assert!(!lib.join("Film").exists());
+    let _ = std::fs::remove_dir_all(&lib);
 }

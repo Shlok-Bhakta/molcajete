@@ -161,10 +161,19 @@ fn remember_place(place: &Path) -> Result<(), String> {
     crate::library::write_atomic(&file, |temp| std::fs::write(temp, text.as_bytes())).map_err(|error| error.to_string())
 }
 
+/// Whether `path` is a folder itself, not a link to one: a trash folder or
+/// entry that is a link could point anywhere, and is never used.
+fn real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
 /// The trash folder in `library`, made (with its `.ignore`) when missing.
 fn trash_in(library: &Path) -> Result<PathBuf, String> {
     let place = library.join(FOLDER);
     std::fs::create_dir_all(&place).map_err(|error| format!("Could not make the trash folder: {error}"))?;
+    if !real_folder(&place) {
+        return Err(format!("{} is not a folder", place.display()));
+    }
     let ignore = place.join(".ignore");
     if !ignore.exists() {
         std::fs::write(&ignore, b"").map_err(|error| format!("Could not make the trash folder: {error}"))?;
@@ -183,8 +192,14 @@ fn read_entry(folder: &Path) -> Option<Entry> {
 
 /// Everything in these trash folders, the newest first.
 pub fn list_in(places: &[PathBuf]) -> Vec<Entry> {
-    let mut entries: Vec<Entry> =
-        places.iter().flat_map(|place| std::fs::read_dir(place).into_iter().flatten().flatten()).filter_map(|item| read_entry(&item.path())).collect();
+    let mut entries: Vec<Entry> = places
+        .iter()
+        .filter(|place| real_folder(place))
+        .flat_map(|place| std::fs::read_dir(place).into_iter().flatten().flatten())
+        .map(|item| item.path())
+        .filter(|folder| real_folder(folder))
+        .filter_map(|folder| read_entry(&folder))
+        .collect();
     entries.sort_by(|a, b| b.trashed.cmp(&a.trashed).then_with(|| a.folder.cmp(&b.folder)));
     entries
 }
@@ -235,21 +250,58 @@ fn blocked(path: &Path) -> Option<PathBuf> {
     check.into_iter().find(|folder| !writable(folder))
 }
 
-/// Moves `from` to `to`; where `to` is already a folder, moves what is in
-/// `from` into it, one by one. What is already there stays, and what could
-/// not be moved for that is returned (left where it was).
-fn merge(from: &Path, to: &Path, left: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// One change to the trash at a time (putting in, taking out, deleting, the
+/// sweep), so none acts on an entry another is halfway through.
+fn busy() -> std::sync::MutexGuard<'static, ()> {
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Renames `from` to `to`, failing (`AlreadyExists`) rather than replacing
+/// anything that is there, even something that arrived a moment ago.
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: two valid C strings, read only.
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// Whether any folder between `library` and `path` is a link: putting a
+/// file back through one would put it somewhere else entirely.
+fn through_link(path: &Path, library: &Path) -> bool {
+    path.ancestors().skip(1).take_while(|folder| folder.starts_with(library) && *folder != library).any(|folder| {
+        std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
+    })
+}
+
+/// Moves `from` to `to` (in `library`); where `to` is already a folder,
+/// moves what is in `from` into it, one by one. What is already there stays,
+/// and what could not be moved for that is returned (left where it was).
+fn merge(from: &Path, to: &Path, library: &Path, left: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if through_link(to, library) {
+        left.push(from.to_path_buf());
+        return Ok(());
+    }
     match std::fs::symlink_metadata(to) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::rename(from, to)
+            match rename_new(from, to) {
+                // Something arrived there just now: it stays.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    left.push(from.to_path_buf());
+                    Ok(())
+                }
+                other => other,
+            }
         }
         Err(error) => Err(error),
         Ok(there) if there.is_dir() && std::fs::symlink_metadata(from)?.is_dir() => {
             for entry in std::fs::read_dir(from)?.flatten() {
-                merge(&entry.path(), &to.join(entry.file_name()), left)?;
+                merge(&entry.path(), &to.join(entry.file_name()), library, left)?;
             }
             // Gone only if all of it went.
             let _ = std::fs::remove_dir(from);
@@ -274,6 +326,7 @@ pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &
     if target.paths.is_empty() {
         return Err("There are no files for it on this machine".into());
     }
+    let _busy = busy();
     for path in &target.paths {
         if !path.starts_with(&target.library) || path == &target.library || in_trash(path) || std::fs::symlink_metadata(path).is_err() {
             return Err(format!("{} is not in the library folder", path.display()));
@@ -313,25 +366,31 @@ pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &
         let _ = std::fs::remove_dir_all(&entry.folder);
         Err(error)
     };
+    // What Sonarr or Radarr is watching for, asked before anything changes.
+    entry.held = match arr::plan(target.kind, target.season, &target.paths, sonarr, radarr) {
+        Ok(held) => held,
+        Err(error) => return give_up(&entry, format!("{error}. Nothing was moved")),
+    };
     // Written before anything changes, so whatever happens next can be undone.
     if let Err(error) = save(&entry) {
         return give_up(&entry, error);
     }
-    entry.held = match arr::hold(target.kind, target.season, &target.paths, sonarr, radarr) {
-        Ok(held) => held,
-        Err(error) => return give_up(&entry, format!("{error}. Nothing was moved")),
-    };
-    if let Err(error) = save(&entry) {
+    if let Err(error) = arr::hold(&entry.held, sonarr, radarr) {
+        // Turning back on what was on is harmless for what never went off.
         let _ = arr::release(&entry.held, sonarr, radarr);
-        return give_up(&entry, error);
+        return give_up(&entry, format!("{error}. Nothing was moved"));
     }
     for (done, moved) in entry.files.iter().enumerate() {
         let to = entry.folder.join(&moved.stored);
-        let result = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(&moved.from, &to));
+        let result = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| rename_new(&moved.from, &to));
         if let Err(error) = result {
-            // Back where they were, as if it never happened.
-            for earlier in &entry.files[..done] {
-                let _ = std::fs::rename(entry.folder.join(&earlier.stored), &earlier.from);
+            // Back where they were, as if it never happened, but never over
+            // something that has appeared in their place meanwhile.
+            let stuck = entry.files[..done].iter().filter(|earlier| rename_new(&entry.folder.join(&earlier.stored), &earlier.from).is_err()).count();
+            if stuck > 0 {
+                // Those stay in the trash, with the entry that says where they go.
+                arr::rescan(&entry.held, sonarr, radarr);
+                return Err(format!("Could not move {}: {error}. Part of it is in the trash; put it back from there", moved.from.display()));
             }
             let _ = arr::release(&entry.held, sonarr, radarr);
             return give_up(&entry, format!("Could not move {}: {error}", moved.from.display()));
@@ -354,6 +413,10 @@ pub struct Restored {
 /// since, and has Sonarr or Radarr watch for it again. Files whose place
 /// has been taken (downloaded again since) stay in the trash.
 pub fn restore(entry: &Entry, sonarr: &crate::requests::servers::Server, radarr: &crate::requests::servers::Server) -> Result<Restored, String> {
+    let _busy = busy();
+    // As it is now: the sweep or another job may have changed it.
+    let entry = &current(entry)?;
+    let library = entry.folder.parent().and_then(Path::parent).ok_or("That is not in the trash")?.to_path_buf();
     let mut left = Vec::new();
     let mut paths = Vec::new();
     for moved in &entry.files {
@@ -361,8 +424,12 @@ pub fn restore(entry: &Entry, sonarr: &crate::requests::servers::Server, radarr:
         if std::fs::symlink_metadata(&stored).is_err() {
             continue;
         }
+        if !moved.from.starts_with(&library) {
+            left.push(stored);
+            continue;
+        }
         let before = left.len();
-        merge(&stored, &moved.from, &mut left).map_err(|error| format!("Could not put back {}: {error}", moved.from.display()))?;
+        merge(&stored, &moved.from, &library, &mut left).map_err(|error| format!("Could not put back {}: {error}", moved.from.display()))?;
         if left.len() == before || moved.from.is_dir() {
             paths.push(moved.from.clone());
         }
@@ -382,18 +449,36 @@ pub fn restore(entry: &Entry, sonarr: &crate::requests::servers::Server, radarr:
     Ok(Restored { paths, left: left.len() })
 }
 
+/// The entry as it is on the disk now, if it is still a real entry in a
+/// real trash folder.
+fn current(entry: &Entry) -> Result<Entry, String> {
+    let place = entry.folder.parent().filter(|place| place.file_name().is_some_and(|name| name == FOLDER));
+    match place {
+        Some(place) if real_folder(place) => match std::fs::symlink_metadata(&entry.folder) {
+            Ok(meta) if meta.is_dir() => read_entry(&entry.folder).ok_or_else(|| "It is no longer in the trash".to_string()),
+            Ok(_) => Err("That is not in the trash".into()),
+            Err(_) => Err("It is no longer in the trash".into()),
+        },
+        _ => Err("That is not in the trash".into()),
+    }
+}
+
+fn delete_now_locked(entry: &Entry) -> Result<(), String> {
+    let entry = current(entry)?;
+    std::fs::remove_dir_all(&entry.folder).map_err(|error| format!("Could not delete {}: {error}", entry.name()))
+}
+
 /// Deletes an entry and its files for good.
 pub fn delete(entry: &Entry) -> Result<(), String> {
-    if !in_trash(&entry.folder) {
-        return Err("That is not in the trash".into());
-    }
-    std::fs::remove_dir_all(&entry.folder).map_err(|error| format!("Could not delete {}: {error}", entry.name()))
+    let _busy = busy();
+    delete_now_locked(entry)
 }
 
 /// Deletes what has been in the trash for `KEEP`, as of `now`; what it
 /// deleted.
 pub fn sweep(places: &[PathBuf], now: u64) -> Vec<Entry> {
-    list_in(places).into_iter().filter(|entry| entry.deleted_at() <= now).filter(|entry| delete(entry).is_ok()).collect()
+    let _busy = busy();
+    list_in(places).into_iter().filter(|entry| entry.deleted_at() <= now).filter(|entry| delete_now_locked(entry).is_ok()).collect()
 }
 
 /// Sweeps the trash now and every hour, on a thread of its own. Not in a
