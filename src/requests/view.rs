@@ -94,7 +94,9 @@ impl Requests {
             None => ease(self.opened, OPEN_TIME),
         };
         let tab = self.tab();
-        let hue = tab.color();
+        // Focus marks, rings and bars are lavender, as on every page; each
+        // tab's colour stays on its badge.
+        let hue = 0xb4befe;
         let changed = ease(self.tab_at, MOVE_TIME);
         let mut page = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(gpui::black()).opacity(shown);
         // Under a title's page that has finished arriving, the tabs are
@@ -156,7 +158,7 @@ impl Requests {
         let mut list = div().absolute().left(u(LIST_LEFT + dx)).top(u(dy)).w(u(440.)).h_full();
         for (index, tab) in TABS.iter().enumerate() {
             let focused = index == self.tab;
-            let words = if focused { color(TEXT, if self.in_tab { 0.78 } else { 1. }) } else { color(TEXT, 0.55) };
+            let words = if focused { color(TEXT, if self.in_tab { 0.6 } else { 1. }) } else { color(TEXT, 0.55) };
             let badge = match tab {
                 Tab::Requests => self.counts.filter(|counts| counts.pending > 0).map(|counts| counts.pending.to_string()),
                 Tab::Downloads => self.downloads.as_ref().filter(|items| !items.is_empty()).map(|items| items.len().to_string()),
@@ -172,7 +174,7 @@ impl Requests {
                     .flex()
                     .items_center()
                     .gap(u(16.))
-                    .child(div().w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(color(tab.color(), if self.in_tab { 0.6 } else { 0.9 })))
+                    .child(div().w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(color(0xb4befe, if self.in_tab { 0.3 } else { 0.9 })))
                     .child(div().text_size(u(if focused { 44. } else { 36. })).text_color(words).child(tab.name()))
                     .children(badge.map(|badge| div().text_size(u(28.)).text_color(color(tab.color(), 0.8)).child(badge))),
             );
@@ -183,7 +185,7 @@ impl Requests {
     fn search_view(&self, k: f32, hue: u32) -> AnyElement {
         let u = |x: f32| px(x * k);
         let focus = self.in_tab.then_some(self.search_focus);
-        let ring = |on: bool| if on { color(hue, 0.9) } else { color(TEXT, 0.14) };
+        let ring = |on: bool| if on { color(0xb4befe, 0.9) } else { color(TEXT, 0.14) };
         let field = div()
             .h(u(80.))
             .px(u(26.))
@@ -337,7 +339,7 @@ impl Requests {
                     .rounded(u(10.))
                     .overflow_hidden()
                     .border_2()
-                    .border_color(if focused { color(TEXT, 0.9) } else { color(TEXT, 0.12) })
+                    .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
                     .opacity(if focused { 1. } else { 0.7 })
                     .child(face),
             )
@@ -485,7 +487,7 @@ impl Requests {
             .rounded(u(32.))
             .bg(gpui::black())
             .border_2()
-            .border_color(color(hue, 0.55))
+            .border_color(gpui::hsla(0., 0., 1., 0.16))
             .opacity(shown)
             .flex()
             .flex_col()
@@ -495,15 +497,15 @@ impl Requests {
         let (purpose, text) = match popup {
             Popup::Text { purpose, text } => (purpose, text),
             Popup::Trash { what, choice } => {
-                let card = self.trash_card(card, what, *choice, k, hue);
+                let card = self.trash_card(card, what, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Quality { details, stream, choice } => {
-                let card = self.quality_card(card, details, *stream, *choice, k, hue);
+                let card = self.quality_card(card, details, *stream, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Download { id, choice } => {
-                let card = self.download_card(card, id, *choice, k, hue);
+                let card = self.download_card(card, id, *choice, k);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
         };
@@ -635,7 +637,7 @@ fn poster_card(found: &api::Found, picture: Option<std::path::PathBuf>, focused:
                 .rounded(u(14.))
                 .overflow_hidden()
                 .border_2()
-                .border_color(if focused { color(TEXT, 0.95) } else { color(TEXT, 0.12) })
+                .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
                 .child(picture),
         )
         .child(div().text_size(u(22.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.7) }).truncate().child(found.title.clone()))

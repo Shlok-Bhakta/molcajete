@@ -40,7 +40,7 @@ impl Requests {
         Outcome::Stay
     }
 
-    pub(super) fn quality_card(&self, card: Div, details: &api::Details, stream: bool, choice: usize, k: f32, hue: u32) -> Div {
+    pub(super) fn quality_card(&self, card: Div, details: &api::Details, stream: bool, choice: usize, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let how = if stream { "Stream" } else { "Download" };
         let rows = QUALITIES.iter().map(|(name, about, _)| (name.to_string(), about.to_string())).chain([("Cancel".to_string(), String::new())]);
@@ -53,7 +53,7 @@ impl Requests {
                     .py(u(12.))
                     .rounded(u(32.))
                     .border_4()
-                    .border_color(if focused { rgb(hue).into() } else { color(TEXT, 0.12) })
+                    .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
                     .flex()
                     .flex_col()
                     .child(div().text_size(u(34.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.6) }).child(name))
