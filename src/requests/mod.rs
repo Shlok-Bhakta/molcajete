@@ -29,11 +29,14 @@ pub mod downloads;
 pub mod servers;
 mod browse;
 mod browse_view;
+mod download_choice;
 mod fetch;
 pub mod giving_way;
 mod moving;
 mod news;
 mod poll;
+mod quality;
+mod stopping;
 mod title;
 mod title_view;
 mod trash_tab;
@@ -166,6 +169,10 @@ pub enum Popup {
     /// What to do with something in the trash (or all of it): the choice
     /// focused, from `TrashWhat::choices`.
     Trash { what: TrashWhat, choice: usize },
+    /// What to do with the download with this id.
+    Download { id: String, choice: usize },
+    /// Which size to ask for this in (`api::QUALITIES`), streamed or not.
+    Quality { details: Box<Details>, stream: bool, choice: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -526,12 +533,12 @@ impl Requests {
 
     /// Asks for it: to be downloaded, or with `stream` to be streamed
     /// (which only a server with the stream tag can do).
-    pub(super) fn request(&mut self, details: Details, stream: bool) {
+    pub(super) fn request(&mut self, details: Details, stream: bool, quality: Option<&'static str>) {
         let tag = self.stream.of(details.kind).filter(|_| stream);
         let (server, send) = (self.jellyseerr(), self.send.clone());
         self.say(format!("Asking for {}…", details.title), false);
         std::thread::spawn(move || {
-            let result = api::request(&server, &details, tag);
+            let result = api::request(&server, &details, tag, quality);
             send(Update::Requested((details.kind, details.tmdb_id), details.title.clone(), tag.is_some(), result));
         });
     }

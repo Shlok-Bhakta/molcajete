@@ -52,6 +52,7 @@ impl Requests {
                     match nav {
                         Nav::Up if self.download_row > 0 => self.download_row -= 1,
                         Nav::Down if self.download_row + 1 < count => self.download_row += 1,
+                        Nav::Select if self.download_row < count => self.open_download_choice(),
                         Nav::Back | Nav::Left => self.in_tab = false,
                         _ => {}
                     }
@@ -189,6 +190,8 @@ impl Requests {
                 _ => Outcome::Stay,
             },
             Popup::Trash { .. } => self.trash_popup_nav(nav),
+            Popup::Download { .. } => self.download_popup_nav(nav),
+            Popup::Quality { .. } => self.quality_popup_nav(nav),
         }
     }
 

@@ -235,7 +235,7 @@ impl Requests {
         self.pages.iter().rev().find(|page| page.closing.is_none())
     }
 
-    fn title_mut(&mut self) -> Option<&mut TitlePage> {
+    pub(super) fn title_mut(&mut self) -> Option<&mut TitlePage> {
         self.pages.iter_mut().rev().find(|page| page.closing.is_none())
     }
 
@@ -455,13 +455,8 @@ impl Requests {
                 }
                 match button {
                     Button::Stream | Button::Request => match page.request() {
-                        Some(details) => {
-                            sound::play(Sound::Select);
-                            if let Some(page) = self.title_mut() {
-                                page.busy = true;
-                            }
-                            self.request(details, button == Button::Stream);
-                        }
+                        // Which size first (quality.rs).
+                        Some(details) => self.open_popup(Popup::Quality { details: Box::new(details), stream: button == Button::Stream, choice: 0 }),
                         None => self.say("Tick the seasons to ask for first", false),
                     },
                     Button::Open => {
@@ -531,7 +526,11 @@ mod tests {
         page.update(Update::Info(id, Ok(info("movie"))));
         let title = page.title().unwrap();
         assert_eq!((title.buttons(), title.request_words(Button::Request).as_str(), title.title()), (vec![Button::Request], "Request", "Salt Road"));
+        // A asks which size, already on 1080p; A again asks for it.
         assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
+        assert!(matches!(page.popup, Some(Popup::Quality { stream: false, choice: 0, .. })));
+        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
+        assert!(page.popup.is_none());
         assert!(page.pages[0].busy);
         // A second press while it is being sent does nothing.
         page.nav(Nav::Select, false);
@@ -592,6 +591,8 @@ mod tests {
         let title = page.title().unwrap();
         assert_eq!(title.buttons(), [Button::Stream, Button::Request]);
         assert_eq!((title.request_words(Button::Stream), title.request_words(Button::Request)), ("Stream".to_string(), "Download".to_string()));
+        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
+        assert!(matches!(page.popup, Some(Popup::Quality { stream: true, .. })));
         assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
         assert!(page.pages[0].busy);
         page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), true, Ok(())));

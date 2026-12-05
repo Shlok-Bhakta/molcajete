@@ -435,7 +435,7 @@ impl Requests {
         let u = |x: f32| px(x * k);
         let hint = match (&self.popup, self.in_tab, self.tab()) {
             (Some(Popup::Text { .. }), _, _) => "Start or A saves    B cancels",
-            (Some(Popup::Trash { .. }), _, _) => "A choose    B cancel",
+            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => "A choose    B cancel",
             (None, false, _) => "A open    B close",
             (None, true, Tab::Discover) => "A open its page    B back",
             (None, true, Tab::Search) => match self.search_focus {
@@ -445,6 +445,7 @@ impl Requests {
             },
             (None, true, Tab::Requests) if self.request_row == 0 => "Left and right change it    B back",
             (None, true, Tab::Requests) => "A open its page    B back",
+            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => "A stop it    B back",
             (None, true, Tab::Downloads) => "B back",
             (None, true, Tab::Trash) if self.trash_rows() == 0 => "B back",
             (None, true, Tab::Trash) => "A choose    B back",
@@ -490,6 +491,14 @@ impl Requests {
             Popup::Text { purpose, text } => (purpose, text),
             Popup::Trash { what, choice } => {
                 let card = self.trash_card(card, what, *choice, k, hue);
+                return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
+            }
+            Popup::Quality { details, stream, choice } => {
+                let card = self.quality_card(card, details, *stream, *choice, k, hue);
+                return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
+            }
+            Popup::Download { id, choice } => {
+                let card = self.download_card(card, id, *choice, k, hue);
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
         };

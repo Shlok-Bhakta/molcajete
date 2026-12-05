@@ -706,7 +706,8 @@ mod tests {
     fn live_take_stream() {
         let session = Session::load().expect("signed in");
         let id = std::env::var("MOLCAJETE_LIVE_ITEM").expect("MOLCAJETE_LIVE_ITEM");
-        let ask = Ask { id, kind: Kind::Episode, title: "live test".into(), part: String::new(), picture: None };
+        let kind = if std::env::var("MOLCAJETE_LIVE_KIND").as_deref() == Ok("movie") { Kind::Movie } else { Kind::Episode };
+        let ask = Ask { id, kind, title: "live test".into(), part: String::new(), picture: None };
         let found = find(&session, &ask).unwrap();
         let version = found.versions.iter().find(|version| version.sound.has_english()).expect("an English version").clone();
         println!("taking {}", version.title);

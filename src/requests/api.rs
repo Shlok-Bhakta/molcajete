@@ -398,8 +398,31 @@ pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
 
-pub fn request(server: &Server, details: &Details, tag: Option<u64>) -> Result<()> {
-    call(server, "POST", "/api/v1/request", Some(request_body(details, tag))).map(|_| ())
+/// The sizes a request can ask for: what is shown, what it means, and the
+/// Sonarr and Radarr quality profile it stands for.
+pub const QUALITIES: [(&str, &str, &str); 3] = [
+    ("1080p", "The usual: about 1-3 GB an episode, 2-10 GB a movie", "HD-1080p"),
+    ("4K", "About four times that; only worth it on a 4K TV", "Ultra-HD"),
+    ("720p", "Smaller and quicker", "HD-720p"),
+];
+
+/// The id Jellyseerr's default Sonarr or Radarr gives the profile `name`.
+fn profile_id(server: &Server, kind: MediaType, name: &str) -> Option<u64> {
+    let service = if kind == MediaType::Movie { "radarr" } else { "sonarr" };
+    let servers = call(server, "GET", &format!("/api/v1/service/{service}"), None).ok()?;
+    let id = servers.as_array()?.iter().find(|one| one["is4k"].as_bool() != Some(true) && one["isDefault"].as_bool() == Some(true)).or_else(|| servers.as_array()?.first())?["id"].as_u64()?;
+    let one = call(server, "GET", &format!("/api/v1/service/{service}/{id}"), None).ok()?;
+    one["profiles"].as_array()?.iter().find(|profile| profile["name"].as_str() == Some(name))?["id"].as_u64()
+}
+
+/// Asks for it, with the quality profile `quality` names when there is one
+/// by that name (else the server's default).
+pub fn request(server: &Server, details: &Details, tag: Option<u64>, quality: Option<&str>) -> Result<()> {
+    let mut body = request_body(details, tag);
+    if let Some(profile) = quality.and_then(|name| profile_id(server, details.kind, name)) {
+        body["profileId"] = json!(profile);
+    }
+    call(server, "POST", "/api/v1/request", Some(body)).map(|_| ())
 }
 
 pub fn counts(server: &Server) -> Result<Counts> {
