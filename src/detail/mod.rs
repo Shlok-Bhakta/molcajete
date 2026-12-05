@@ -761,6 +761,9 @@ impl Detail {
         let after = (self.row, self.index());
         if after != before && nav != Nav::Back {
             sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
+        } else if after == before && matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down) {
+            // An end: it says so, as everywhere else.
+            sound::play(Sound::Bump);
         }
         self.lift.set(if self.row == Row::Buttons { 0. } else { 1. });
         self.tiles_scroll.set(self.tiles_offset());

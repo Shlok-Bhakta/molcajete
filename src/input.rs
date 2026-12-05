@@ -204,6 +204,23 @@ const REPEAT: Duration = Duration::from_millis(150);
 const FAST_AFTER: Duration = Duration::from_millis(1500);
 const REPEAT_FAST: Duration = Duration::from_millis(70);
 
+/// The choice after `at` of `count`, one step forward or back: a fresh
+/// press goes round from the last to the first, a held direction stops at
+/// the end (as the home screen's shelves do), so holding never spins.
+pub fn cycle(at: usize, count: usize, forward: bool, held: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let last = count - 1;
+    match (forward, held) {
+        (true, _) if at < last => at + 1,
+        (true, false) => 0,
+        (false, _) if at > 0 => at - 1,
+        (false, false) => last,
+        (_, true) => at.min(last),
+    }
+}
+
 /// The wait before the next repeat of something held for `held` so far.
 pub fn repeat_gap(held: Duration) -> Duration {
     if held >= FAST_AFTER { REPEAT_FAST } else { REPEAT }
@@ -726,6 +743,17 @@ mod tests {
         let start = Instant::now();
         let mut held = Held::new((), start);
         (0..=for_ms).filter(|&ms| held.repeat(start + Duration::from_millis(ms)).is_some()).collect()
+    }
+
+    #[test]
+    fn a_fresh_press_goes_round_and_a_held_one_stops() {
+        assert_eq!(cycle(0, 3, true, false), 1);
+        assert_eq!(cycle(2, 3, true, false), 0);
+        assert_eq!(cycle(0, 3, false, false), 2);
+        assert_eq!(cycle(2, 3, true, true), 2);
+        assert_eq!(cycle(0, 3, false, true), 0);
+        assert_eq!(cycle(1, 3, false, true), 0);
+        assert_eq!(cycle(0, 0, true, false), 0);
     }
 
     #[test]

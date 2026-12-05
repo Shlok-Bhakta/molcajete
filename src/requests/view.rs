@@ -424,12 +424,24 @@ impl Requests {
             };
             list = list.child(element);
         }
+        // What is out of sight, as the trash and other versions say it.
+        let below = rows.len().saturating_sub(first + 7);
+        let more = match (first, below) {
+            (0, 0) => String::new(),
+            (0, below) => format!("{below} more below"),
+            (above, 0) => format!("{above} more above"),
+            (above, below) => format!("{above} more above, {below} below"),
+        };
         list = list.child(
             div()
                 .mt(u(10.))
                 .text_size(u(24.))
                 .text_color(rgb(OVERLAY))
-                .child("Kept on this machine only, readable by you alone. Keys are never shown again."),
+                .child(if more.is_empty() {
+                    "Kept on this machine only, readable by you alone. Keys are never shown again.".to_string()
+                } else {
+                    format!("{more}  ·  Kept on this machine only, readable by you alone")
+                }),
         );
         list.into_any_element()
     }

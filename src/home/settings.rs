@@ -72,6 +72,7 @@ impl Home {
             self.settings = None;
             return;
         }
+        page.repeating = self.repeating;
         match page.nav(nav, keyboard) {
             Outcome::Stay => {}
             Outcome::Close => self.close_keyboard(cx),

@@ -529,6 +529,25 @@ impl Home {
         self.open_search(scope, typing, cx);
     }
 
+    /// The games were read (again): an open game search matches against
+    /// what is installed now. Opened before they were first read, it had
+    /// nothing to match.
+    pub(super) fn on_games(&mut self) {
+        if self.search.as_ref().is_none_or(|search| search.scope != Scope::Games) {
+            return;
+        }
+        let pool = self.pool(&Scope::Games);
+        let Some(search) = self.search.as_mut() else { return };
+        if search.pool.len() == pool.len() {
+            return;
+        }
+        search.pool = pool;
+        let focus = search.focus;
+        search.match_here();
+        search.focus = focus.filter(|focus| *focus < search.results.len());
+        search.changed = Instant::now();
+    }
+
     /// The Jellyfin libraries arrived: opens the library search a preview
     /// is waiting for.
     pub(super) fn on_libraries(&mut self, cx: &mut Context<Self>) {
@@ -688,6 +707,9 @@ impl Home {
             // B puts the keyboard away first, then goes from the results back
             // to the field (the text and results stay), then leaves the page.
             (_, Nav::Back) if keyboard => self.close_keyboard(cx),
+            // All apps is for picking an app, its field only for narrowing
+            // them down: B from the apps leaves, unless something is typed.
+            (Some(_), Nav::Back) if search.scope == Scope::Apps && search.query.is_empty() => self.close_search(cx),
             (Some(_), Nav::Back) => {
                 sound::play(Sound::Back);
                 search.move_to(None);

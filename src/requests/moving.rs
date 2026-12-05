@@ -74,6 +74,9 @@ impl Requests {
         if after != before {
             self.moved_at = Instant::now();
             sound::play(if after.0 != before.0 || after.1 != before.1 { Sound::Shelf } else { Sound::Move });
+        } else if bumped(nav, self.in_tab, self.tab()) {
+            // An end of a list: it says so, as everywhere else.
+            sound::play(Sound::Bump);
         }
         outcome
     }
@@ -94,11 +97,11 @@ impl Requests {
                 self.top_row = 0;
             }
             (SearchFocus::Kind, Nav::Left | Nav::Right | Nav::Select) => {
-                self.kind = step(self.kind, api::KINDS.len(), nav);
+                self.kind = step(self.kind, api::KINDS.len(), nav, self.repeating);
                 sound::play(Sound::Move);
             }
             (SearchFocus::Genre, Nav::Left | Nav::Right | Nav::Select) => {
-                self.genre = step(self.genre, api::GENRES.len(), nav);
+                self.genre = step(self.genre, api::GENRES.len(), nav, self.repeating);
                 sound::play(Sound::Move);
             }
             (SearchFocus::Result(at), Nav::Left) if at % COLUMNS > 0 => self.search_focus = SearchFocus::Result(at - 1),
@@ -140,7 +143,7 @@ impl Requests {
             Nav::Up if self.request_row > 0 => self.request_row -= 1,
             Nav::Down if self.request_row < count => self.request_row += 1,
             Nav::Left | Nav::Right if self.request_row == 0 => {
-                let filter = step(self.filter.load(Ordering::Relaxed), api::FILTERS.len(), nav);
+                let filter = step(self.filter.load(Ordering::Relaxed), api::FILTERS.len(), nav, self.repeating);
                 self.filter.store(filter, Ordering::Relaxed);
                 self.tracked = None;
                 self.poll_now.store(true, Ordering::Relaxed);
@@ -261,6 +264,19 @@ impl Requests {
 }
 
 /// The next or previous of `count` choices, going round.
-pub(super) fn step(at: usize, count: usize, nav: Nav) -> usize {
-    if nav == Nav::Left { (at + count - 1) % count } else { (at + 1) % count }
+/// The next filter: A and a fresh press go round, a held one stops at the
+/// end (`input::cycle`).
+pub(super) fn step(at: usize, count: usize, nav: Nav, held: bool) -> usize {
+    crate::input::cycle(at, count, nav != Nav::Left, held && nav != Nav::Select)
+}
+
+/// Whether a press that moved nothing hit an end: up and down in the lists
+/// of a tab (Discover's shelves say so themselves; left and right there
+/// change filters), and left on the list of tabs, where nothing is.
+fn bumped(nav: Nav, in_tab: bool, tab: Tab) -> bool {
+    match nav {
+        Nav::Up | Nav::Down => in_tab && tab != Tab::Discover,
+        Nav::Left => !in_tab,
+        _ => false,
+    }
 }

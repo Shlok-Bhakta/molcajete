@@ -131,6 +131,9 @@ pub struct Settings {
     picture_read_after: Option<u64>,
     /// Which page this is: news for a page that was closed is dropped.
     pub id: u64,
+    /// The press being handled is a held direction repeating (set by the
+    /// home screen): a choice stops at its end instead of going round.
+    pub repeating: bool,
 }
 
 impl Settings {
@@ -166,6 +169,7 @@ impl Settings {
             preview_row: None,
             picture_read_after: None,
             id: PAGES.fetch_add(1, Ordering::Relaxed),
+            repeating: false,
         }
     }
 

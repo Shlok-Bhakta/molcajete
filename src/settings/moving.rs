@@ -78,8 +78,12 @@ impl Settings {
                 match &row.kind {
                     Kind::Slider(value) => self.slide(&row.key, *value, by),
                     Kind::Choose { options, at } => {
-                        let to = (*at as i32 + by).rem_euclid(options.len() as i32) as usize;
-                        self.choose(&row.key, to);
+                        let to = crate::input::cycle(*at, options.len(), by > 0, self.repeating);
+                        if to == *at {
+                            sound::play(Sound::Bump);
+                        } else {
+                            self.choose(&row.key, to);
+                        }
                     }
                     _ if nav == Nav::Left => {
                         sound::play(Sound::Shelf);

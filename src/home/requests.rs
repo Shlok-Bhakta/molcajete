@@ -81,6 +81,7 @@ impl Home {
             self.requests = None;
             return;
         }
+        page.repeating = self.repeating;
         let outcome = page.nav(nav, keyboard);
         self.requests_outcome(outcome, cx);
         if self.keyboard.is_some() && !self.requests_typing() {

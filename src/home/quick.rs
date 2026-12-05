@@ -101,6 +101,8 @@ pub(super) struct Quick {
     sleep: Arc<AtomicU8>,
     /// A TV is paired and run from here: "Turn off TV" has a row.
     tv: bool,
+    /// Opened over the Settings page.
+    over_settings: bool,
 }
 
 impl Quick {
@@ -111,7 +113,12 @@ impl Quick {
         if outputs > 1 {
             rows.push(Row::Output);
         }
-        rows.extend([Row::Timer, Row::Settings]);
+        rows.push(Row::Timer);
+        // Opened over the Settings page, "All settings" would only close
+        // it and open it again.
+        if !self.over_settings {
+            rows.push(Row::Settings);
+        }
         if self.tv {
             rows.push(Row::TurnOffTv);
         }
@@ -195,6 +202,7 @@ impl Home {
             alive,
             sleep,
             tv: crate::tv::paired(),
+            over_settings: self.settings.is_some(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
@@ -267,6 +275,11 @@ impl Home {
         self.last_input = Instant::now();
         let Some(quick) = self.quick.as_mut() else { return };
         let rows = quick.rows();
+        // Focus on a row that is not shown (Sound to, before the outputs
+        // are read) is on the first one: where its mark is drawn.
+        if !rows.contains(&quick.row) {
+            quick.row = rows[0];
+        }
         let at = rows.iter().position(|row| *row == quick.row).unwrap_or(0);
         let now = Instant::now();
         match nav {
@@ -340,7 +353,8 @@ impl Home {
                         let count = sleep::CHOICES.len() as i32;
                         let current = self.sleep.choice() as i32;
                         // A goes round; left and right stop at the ends.
-                        let next = if nav == Nav::Select { (current + 1).rem_euclid(count) } else { (current + step).clamp(0, count - 1) };
+                        // A and a fresh press go round; a held one stops at the end.
+                        let next = crate::input::cycle(current as usize, count as usize, nav != Nav::Left, self.repeating && nav != Nav::Select) as i32;
                         // On a machine that may not sleep, a timer would only
                         // stop the video and then fail: any press turns a
                         // running one off, and none turns one on.
@@ -412,7 +426,8 @@ impl Home {
         let u = |x: f32| px(x * k);
         let moved = ease(quick.moved_at, MOVE_TIME);
         let rows = quick.rows();
-        let row_views: Vec<Div> = rows.iter().map(|row| self.quick_row(*row, *row == quick.row, moved, k)).collect();
+        let focus = if rows.contains(&quick.row) { quick.row } else { rows[0] };
+        let row_views: Vec<Div> = rows.iter().map(|row| self.quick_row(*row, *row == focus, moved, k)).collect();
 
         let status = &self.status;
         let header = div()
