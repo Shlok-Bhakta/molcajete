@@ -30,7 +30,14 @@ impl Requests {
 
     pub(super) fn download_popup_nav(&mut self, nav: Nav) -> Outcome {
         let Some(Popup::Download { id, choice }) = self.popup.clone() else { return Outcome::Stay };
+        // Gone from the queue meanwhile: nothing to do.
+        if !self.downloads.iter().flatten().any(|item| item.id == id) {
+            self.popup = None;
+            sound::play(Sound::Back);
+            return Outcome::Stay;
+        }
         let choices = self.download_choices(&id);
+        let choice = choice.min(choices.len() - 1);
         match nav {
             Nav::Up | Nav::Left if choice > 0 => {
                 self.popup = Some(Popup::Download { id, choice: choice - 1 });
@@ -80,7 +87,7 @@ impl Requests {
         card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).child(title))
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(detail))
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(self.download_choices(id).into_iter().enumerate().map(|(index, (label, how))| {
-                let focused = index == choice;
+                let focused = index == choice.min(self.download_choices(id).len() - 1);
                 let tone = if how == Some(Stop::Forget) { RED } else { hue };
                 div()
                     .h(u(76.))

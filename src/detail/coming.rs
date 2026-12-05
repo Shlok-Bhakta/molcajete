@@ -28,9 +28,18 @@ impl Detail {
         let Some(episode) = self.current_episodes().iter().find(|episode| episode.media.id == ask.id).cloned() else { return };
         self.coming.retain(|coming| coming.episode.media.id != ask.id);
         self.coming.push(OnTheWay { episode, season, words, state: State::Waiting });
+        self.places.push((ask.id.clone(), place));
+    }
+
+    /// The swap has started (the old file is gone, the new one handed
+    /// over): now its progress can be asked about. Not before, when the old
+    /// file would still answer "in the library".
+    pub fn swap_started(&mut self, id: &str) {
+        let Some(at) = self.places.iter().position(|(watched, _)| watched == id) else { return };
+        let place = self.places.remove(at);
         if let Ok(mut watched) = self.watched.lock() {
-            watched.retain(|(id, _)| id != &ask.id);
-            watched.push((ask.id.clone(), place));
+            watched.retain(|(id, _)| id != &place.0);
+            watched.push(place);
         }
         self.start_watching();
     }
@@ -38,17 +47,27 @@ impl Detail {
     /// Asks how each version on its way is doing, every few seconds, until
     /// none is or the page is gone.
     fn start_watching(&self) {
-        if self.watching.swap(true, Ordering::Relaxed) {
+        // Checked after the place went on the list, and cleared by the
+        // watcher only under the list's lock: a place added as it stops
+        // always finds the flag down and starts another.
+        if self.watching.swap(true, Ordering::SeqCst) {
             return;
         }
         let (page, send, watched, alive, watching) = (self.page, self.send.clone(), self.watched.clone(), self.alive.clone(), self.watching.clone());
-        let _ = std::thread::Builder::new().name("on-its-way".into()).spawn(move || {
+        let flag = self.watching.clone();
+        let started = std::thread::Builder::new().name("on-its-way".into()).spawn(move || {
             loop {
-                let list = watched.lock().map(|list| list.clone()).unwrap_or_default();
-                if list.is_empty() || !alive.load(Ordering::Relaxed) {
-                    watching.store(false, Ordering::Relaxed);
-                    return;
-                }
+                let list = {
+                    let Ok(list) = watched.lock() else {
+                        watching.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    if list.is_empty() || !alive.load(Ordering::Relaxed) {
+                        watching.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    list.clone()
+                };
                 for (id, place) in list {
                     if let Ok(state) = versions::coming(&place) {
                         send(Update::Coming(page, id, state));
@@ -57,6 +76,9 @@ impl Detail {
                 std::thread::sleep(ASK_EVERY);
             }
         });
+        if started.is_err() {
+            flag.store(false, Ordering::SeqCst);
+        }
     }
 
     pub(super) fn coming_news(&mut self, id: &str, state: State) {
@@ -78,6 +100,7 @@ impl Detail {
     /// The swap could not start: the episode is what it was.
     pub fn swap_failed(&mut self, id: &str) {
         self.coming.retain(|coming| coming.episode.media.id != id);
+        self.places.retain(|(watched, _)| watched != id);
         if let Ok(mut watched) = self.watched.lock() {
             watched.retain(|(watched, _)| watched != id);
         }

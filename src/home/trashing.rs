@@ -59,8 +59,12 @@ impl Home {
             Ok(words) => {
                 self.notify(words, "The version before is in Requests > Trash", LAVENDER);
                 // An episode stays on its page, on its way (coming.rs).
-                if let Some(page) = self.detail.as_mut().filter(|page| page.is_open() && ask.kind != trash::Kind::Episode) {
-                    page.trashed(&ask);
+                if let Some(page) = self.detail.as_mut().filter(|page| page.is_open()) {
+                    if ask.kind == trash::Kind::Episode {
+                        page.swap_started(&ask.id);
+                    } else {
+                        page.trashed(&ask);
+                    }
                 }
                 self.reload_watch_data();
                 cx.spawn(async move |this, cx| {

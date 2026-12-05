@@ -199,6 +199,8 @@ pub struct Detail {
     /// what the watcher asks about; whether it is running; and whether the
     /// page is still there, for the watcher to stop.
     coming: Vec<coming::OnTheWay>,
+    /// Where each swap's version is, until the swap has started.
+    places: Vec<(String, crate::versions::Place)>,
     watched: Arc<std::sync::Mutex<Vec<(String, crate::versions::Place)>>>,
     watching: Arc<std::sync::atomic::AtomicBool>,
     alive: Arc<std::sync::atomic::AtomicBool>,
@@ -249,6 +251,7 @@ impl Detail {
             menu: None,
             versions: None,
             coming: Vec::new(),
+            places: Vec::new(),
             watched: Arc::default(),
             watching: Arc::default(),
             alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),

@@ -486,6 +486,13 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
     let clients = api::call(&service, "GET", "/api/v3/downloadclient", None).map_err(|error| format!("{name}: {error}"))?;
     let tags = api::call(&service, "GET", "/api/v3/tag", None).map_err(|error| format!("{name}: {error}"))?;
     let client = client(&clients, &tags, stream).ok_or(if stream { "Streaming is not set up for this" } else { "No download client is set up" })?;
+    // Before anything moves: the release must be for this very thing, as
+    // Sonarr or Radarr read its name (an indexer's name search can bring
+    // another show's S03E01, or another episode numbered 1).
+    let parsed = api::call(&service, "GET", &format!("/api/v3/parse?title={}", api::encode(&version.title)), None).map_err(|error| format!("{name}: {error}"))?;
+    if !is_for(&found.place, &parsed) {
+        return Err(format!("{name} reads that release as something else; nothing was changed"));
+    }
     let has_files = !found.files.versions.is_empty() || !found.files.episodes.is_empty() || found.files.path.as_ref().is_some_and(|path| path.is_file());
     let entry = if has_files {
         let mut aside = ask.clone();
@@ -512,6 +519,7 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
             std::thread::sleep(Duration::from_millis(500));
         }
     }
+    let prowlarr_key = server(Service::Prowlarr).key;
     let sent = match &version.download_url {
         // Found through Prowlarr: handed over to fetch as its own.
         Some(url) => {
@@ -523,11 +531,27 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
             api::call_within(&service, "POST", "/api/v3/release", Some(grab), Duration::from_secs(60)).map(|_| ())
         }
     };
-    if let Err(error) = sent {
-        if let Some(entry) = &entry {
-            let _ = trash::take_out(entry);
+    // Handed over is not started: it counts once it is in the queue (or,
+    // streamed, already in the library).
+    let sent = sent.and_then(|_| {
+        for _ in 0..15 {
+            if matches!(coming(&found.place), Ok(Coming::Along(_) | Coming::Arrived)) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(2));
         }
-        return Err(format!("{name} could not get it: {error}"));
+        Err("it did not start".to_string())
+    });
+    if let Err(error) = sent {
+        let error = servers::redact(&error, &prowlarr_key);
+        let back = match &entry {
+            Some(entry) => match trash::take_out(entry) {
+                Ok(_) => "; the version before is back".to_string(),
+                Err(why) => format!("; the version before is still in Requests > Trash ({why})"),
+            },
+            None => String::new(),
+        };
+        return Err(format!("{name} could not get it: {error}{back}"));
     }
     Ok(if stream { format!("Streaming {}: ready in a minute or two", version.sound.words()) } else { format!("Downloading {}", version.sound.words()) })
 }
@@ -561,13 +585,33 @@ pub fn coming(place: &Place) -> Result<Coming, String> {
     Ok(if item["hasFile"].as_bool() == Some(true) { Coming::Arrived } else { Coming::Waiting })
 }
 
+/// Whether Sonarr's or Radarr's reading of a release's name (`/parse`) is
+/// `place`: the same show and episode (any episode of the season, for a
+/// season), or the same movie.
+pub fn is_for(place: &Place, parsed: &Value) -> bool {
+    match place.service {
+        Service::Radarr => parsed["movie"]["id"].as_u64() == Some(place.id),
+        _ => {
+            let episodes = parsed["episodes"].as_array().cloned().unwrap_or_default();
+            parsed["series"]["id"].as_u64() == Some(place.id)
+                && match (place.episode, place.season) {
+                    (Some(episode), _) => episodes.iter().any(|one| one["id"].as_u64() == Some(episode)),
+                    (None, Some(season)) => !episodes.is_empty() && episodes.iter().all(|one| one["seasonNumber"].as_u64() == Some(season)),
+                    _ => true,
+                }
+        }
+    }
+}
+
 /// Why Sonarr or Radarr turned a handed-over release down, if they did.
 fn turned_down(answer: &Value) -> Option<String> {
     let decisions: Vec<&Value> = match answer {
         Value::Array(list) => list.iter().collect(),
         one => vec![one],
     };
-    let approved = decisions.iter().any(|decision| decision["approved"].as_bool() == Some(true) || decision["rejected"].as_bool() == Some(false));
+    // Only an explicit yes: one put off for now is neither approved nor
+    // rejected, and is not being fetched.
+    let approved = decisions.iter().any(|decision| decision["approved"].as_bool() == Some(true));
     if approved || decisions.is_empty() {
         return None;
     }
@@ -663,6 +707,15 @@ mod tests {
     #[test]
     fn a_hand_over_turned_down_says_why() {
         assert_eq!(turned_down(&json!([{ "approved": true }])), None);
+        // Put off for now is not taken.
+        assert!(turned_down(&json!([{ "approved": false, "rejected": false, "temporarilyRejected": true }])).is_some());
+        let place = episode_place();
+        assert!(is_for(&place, &json!({ "series": { "id": 2 }, "episodes": [{ "id": 79, "seasonNumber": 3 }] })));
+        assert!(!is_for(&place, &json!({ "series": { "id": 2 }, "episodes": [{ "id": 31, "seasonNumber": 1 }] })), "another episode 1");
+        assert!(!is_for(&place, &json!({ "series": { "id": 9 }, "episodes": [{ "id": 79 }] })), "another show");
+        let season = Place { episode: None, number: None, ..episode_place() };
+        assert!(is_for(&season, &json!({ "series": { "id": 2 }, "episodes": [{ "id": 79, "seasonNumber": 3 }, { "id": 80, "seasonNumber": 3 }] })));
+        assert!(!is_for(&season, &json!({ "series": { "id": 2 }, "episodes": [] })));
         assert_eq!(turned_down(&json!([{ "approved": false, "rejected": true, "rejections": ["Not wanted in profile"] }])), Some("Not wanted in profile".into()));
     }
 

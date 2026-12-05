@@ -34,45 +34,58 @@ pub fn stop(download: &Download, servers: &Servers, how: Stop) -> Result<String,
         poll::sabnzbd(&server, &format!("queue&name=delete&value={}&del_files=1", api::encode(nzo)))?;
         return Ok(format!("Stopped {}", download.title));
     }
-    for queued in &download.queued {
-        let service = if queued.service == "Radarr" { Service::Radarr } else { Service::Sonarr };
+    let mut warnings = Vec::new();
+    for service in [Service::Sonarr, Service::Radarr] {
+        let rows: Vec<_> = download.queued.iter().filter(|queued| queued.service == service.name()).collect();
+        let Some(first) = rows.first() else { continue };
         let server = servers.resolve(service);
         let fail = |error: String| format!("{}: {error}", service.name());
-        api::call(&server, "DELETE", &format!("/api/v3/queue/{}?removeFromClient=true&blocklist={another}&skipRedownload={}", queued.id, !another), None).map_err(fail)?;
+        // One download, however many rows (a season pack has one per
+        // episode): removed once, by its first row.
+        api::call(&server, "DELETE", &format!("/api/v3/queue/{}?removeFromClient=true&blocklist={another}&skipRedownload={}", first.id, !another), None).map_err(fail)?;
         if another {
             continue;
         }
-        match (service, queued.movie, queued.episode) {
-            (Service::Radarr, Some(movie), _) => forget_movie(servers, movie)?,
-            (_, _, Some(episode)) => {
-                api::call(&server, "PUT", "/api/v3/episode/monitor", Some(json!({ "episodeIds": [episode], "monitored": false }))).map_err(fail)?;
+        let episodes: Vec<u64> = rows.iter().filter_map(|row| row.episode).collect();
+        if !episodes.is_empty() {
+            api::call(&server, "PUT", "/api/v3/episode/monitor", Some(json!({ "episodeIds": episodes, "monitored": false }))).map_err(fail)?;
+        }
+        let mut movies: Vec<u64> = rows.iter().filter_map(|row| row.movie).collect();
+        movies.dedup();
+        for movie in movies {
+            if let Some(warning) = forget_movie(servers, movie)? {
+                warnings.push(warning);
             }
-            _ => {}
         }
     }
-    Ok(if another { format!("Looking for another version of {}", download.title) } else { format!("Stopped {}", download.title) })
+    let done = if another { format!("Looking for another version of {}", download.title) } else { format!("Stopped {}", download.title) };
+    Ok(if warnings.is_empty() { done } else { format!("{done}, but {}", warnings.join("; ")) })
 }
 
 /// A movie no longer wanted: not watched for; and with nothing of it on the
-/// drive, out of Radarr and Jellyseerr altogether.
-fn forget_movie(servers: &Servers, movie: u64) -> Result<(), String> {
+/// drive, out of Radarr and Jellyseerr altogether. What could not be
+/// cleared up, if anything.
+fn forget_movie(servers: &Servers, movie: u64) -> Result<Option<String>, String> {
     let radarr = servers.resolve(Service::Radarr);
     let fail = |error: String| format!("Radarr: {error}");
     let item = api::call(&radarr, "GET", &format!("/api/v3/movie/{movie}"), None).map_err(fail)?;
     if item["hasFile"].as_bool() == Some(true) {
         api::call(&radarr, "PUT", "/api/v3/movie/editor", Some(json!({ "movieIds": [movie], "monitored": false }))).map_err(fail)?;
-        return Ok(());
+        return Ok(None);
     }
     api::call(&radarr, "DELETE", &format!("/api/v3/movie/{movie}?deleteFiles=false&addImportExclusion=false"), None).map_err(fail)?;
-    if let Some(tmdb) = item["tmdbId"].as_u64() {
-        let jellyseerr = servers.resolve(Service::Jellyseerr);
-        if let Ok(found) = api::call(&jellyseerr, "GET", &format!("/api/v1/movie/{tmdb}"), None)
-            && let Some(media) = found["mediaInfo"]["id"].as_u64()
-        {
-            let _ = api::call(&jellyseerr, "DELETE", &format!("/api/v1/media/{media}"), None);
-        }
+    let Some(tmdb) = item["tmdbId"].as_u64() else { return Ok(None) };
+    let jellyseerr = servers.resolve(Service::Jellyseerr);
+    let Ok(found) = api::call(&jellyseerr, "GET", &format!("/api/v1/movie/{tmdb}"), None) else {
+        return Ok(Some("Jellyseerr could not be asked about it".into()));
+    };
+    let info = &found["mediaInfo"];
+    let Some(media) = info["id"].as_u64() else { return Ok(None) };
+    // Its record is shared with a 4K copy, which this does not touch.
+    if info["status4k"].as_u64().is_some_and(|status| status > 1) {
+        return Ok(None);
     }
-    Ok(())
+    Ok(api::call(&jellyseerr, "DELETE", &format!("/api/v1/media/{media}"), None).err().map(|_| "Jellyseerr still lists it as asked for".to_string()))
 }
 
 #[cfg(test)]
