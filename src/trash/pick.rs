@@ -9,7 +9,10 @@ use super::Kind;
 
 /// Endings of the files Jellyfin plays, to tell whether a movie's folder
 /// holds another movie too.
-const VIDEO: [&str; 14] = ["mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "webm", "wmv", "mpg", "mpeg", "flv", "iso", "strm"];
+const VIDEO: [&str; 28] = [
+    "mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "mts", "webm", "wmv", "mpg", "mpeg", "m2v", "flv", "f4v", "iso", "strm", "ogv", "ogm", "ogg", "3gp", "vob",
+    "divx", "rmvb", "rm", "mk3d", "wtv", "dvr-ms",
+];
 
 /// The library folder `path` is in, when it is strictly inside one.
 pub fn library_of<'a>(path: &Path, libraries: &'a [PathBuf]) -> Option<&'a PathBuf> {
@@ -31,13 +34,14 @@ const EXTRA_FOLDERS: [&str; 12] = [
 
 /// Whether `rest`, what follows a file's stem in a name beside it, makes
 /// that file the first's own: any file but a video (`.en.srt`, `.nfo`,
-/// `-thumb.jpg`), and a video only as one of its extras (`-trailer.mkv`).
-/// `Film-Other Film.mkv` is another film.
+/// `-thumb.jpg`), and a video only as one of its extras, in any of
+/// Jellyfin's spellings (`-trailer.mkv`, `.trailer.mkv`, `_sample.mkv`,
+/// ` trailer.mkv`). `Film-Other Film.mkv` is another film.
 fn own_rest(rest: &str, video: bool) -> bool {
     if !video {
         return rest.starts_with('.') || rest.starts_with('-');
     }
-    let Some(tail) = rest.strip_prefix('-') else { return false };
+    let Some(tail) = rest.strip_prefix(['-', '.', '_', ' ']) else { return false };
     let kind = tail.rsplit_once('.').map_or(tail, |(kind, _)| kind).to_ascii_lowercase();
     EXTRAS.contains(&kind.as_str())
 }
@@ -61,10 +65,16 @@ pub fn sidecars(file: &Path) -> Vec<PathBuf> {
 /// Whether `file`'s folder holds no other film: no video beside it but its
 /// own extras, and none in folders inside it but its extras folders.
 fn alone_in_folder(file: &Path) -> bool {
+    // A folder that cannot be read may hold another film: not alone.
     fn no_videos(folder: &Path) -> bool {
-        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).all(|path| {
-            let meta = std::fs::symlink_metadata(&path);
-            if meta.as_ref().is_ok_and(|meta| meta.is_dir()) { no_videos(&path) } else { !is_video(&path) }
+        let Ok(entries) = std::fs::read_dir(folder) else { return false };
+        entries.map(|entry| entry.map(|entry| entry.path())).all(|path| {
+            let Ok(path) = path else { return false };
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => no_videos(&path),
+                Ok(_) => !is_video(&path),
+                Err(_) => false,
+            }
         })
     }
     let Some(folder) = file.parent() else { return false };
@@ -127,7 +137,10 @@ pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], episodes: &[P
     }
     // Never a library's folder, nor a folder with one inside it (libraries
     // can nest).
-    if let Some(root) = chosen.iter().find(|path| libraries.iter().any(|library| library.starts_with(path))) {
+    // Compared as written and as resolved, for a library reached by a link.
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let holds = |path: &Path, library: &Path| library.starts_with(path) || resolved(library).starts_with(resolved(path));
+    if let Some(root) = chosen.iter().find(|path| libraries.iter().any(|library| holds(path, library))) {
         return Err(format!("{} holds a whole library", root.display()));
     }
     if let Some(stray) = chosen.iter().find(|path| library_of(path, std::slice::from_ref(&library)).is_none() || super::in_trash(path)) {
@@ -212,6 +225,7 @@ mod tests {
         let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![lib.join("Film (2001)")]);
         assert!(own_rest("-trailer.mp4", true) && own_rest(".en.srt", false) && own_rest("-thumb.jpg", false));
+        assert!(own_rest(".trailer.mp4", true) && own_rest("_sample.mkv", true) && own_rest(" trailer.mkv", true));
         assert!(!own_rest("-Other Story.mkv", true) && !own_rest(" 2.mkv", true));
         let _ = std::fs::remove_dir_all(lib);
     }

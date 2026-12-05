@@ -377,7 +377,10 @@ pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &
     }
     if let Err(error) = arr::hold(&entry.held, sonarr, radarr) {
         // Turning back on what was on is harmless for what never went off.
-        let _ = arr::release(&entry.held, sonarr, radarr);
+        // If even that fails, the entry stays: "Put it back" tries again.
+        if arr::release(&entry.held, sonarr, radarr).is_err() {
+            return Err(format!("{error}. Nothing was moved; Put it back in Requests > Trash once it answers"));
+        }
         return give_up(&entry, format!("{error}. Nothing was moved"));
     }
     for (done, moved) in entry.files.iter().enumerate() {

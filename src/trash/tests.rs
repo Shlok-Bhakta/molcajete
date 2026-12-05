@@ -432,3 +432,20 @@ fn what_is_no_longer_in_the_trash_cannot_be_put_back() {
     assert!(!lib.join("Film").exists());
     let _ = std::fs::remove_dir_all(&lib);
 }
+
+#[test]
+fn what_sonarr_was_watching_for_is_kept_when_it_stops_answering_halfway() {
+    let lib = library("halfway");
+    let (show, sonarr) = show_with_sonarr(&lib);
+    let held = arr::plan(Kind::Show, None, std::slice::from_ref(&show), &sonarr.server, &Server::default()).unwrap();
+    assert_eq!(held, Held::Show { id: 3, show: true, seasons: vec![], episodes: vec![], quiet: vec![] });
+    // Asked fine, then gone before the change: the entry stays to put back later.
+    let mut gone = sonarr.server.clone();
+    let entry_count = || std::fs::read_dir(lib.join(FOLDER)).map_or(0, |entries| entries.count());
+    gone.url = "http://127.0.0.1:9".into();
+    assert!(arr::hold(&held, &gone, &Server::default()).is_err());
+    assert!(arr::release(&held, &gone, &Server::default()).is_err());
+    assert_eq!(entry_count(), 0);
+    assert!(show.join("Season 1/Show S01E01.mkv").exists());
+    let _ = std::fs::remove_dir_all(&lib);
+}
