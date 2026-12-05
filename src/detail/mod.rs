@@ -869,6 +869,7 @@ mod tests {
             runtime_ticks: 0,
             played,
             still: None,
+            audio: Vec::new(),
         }
     }
 

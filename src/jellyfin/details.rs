@@ -43,6 +43,8 @@ pub struct Episode {
     /// The episode's own picture, cut to 16:9. Fetched separately with
     /// `still`, since a season can have dozens.
     pub still: Option<PathBuf>,
+    /// The languages of its sound, where read ("English", "Japanese").
+    pub audio: Vec<String>,
 }
 
 impl Episode {
@@ -382,7 +384,7 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     let generation = episodes_cache().generation;
     let user = &session.user_id;
     let token = Some(session.token.as_str());
-    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&isMissing=false&{DETAIL_FIELDS}"), token)?;
+    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&seasonId={season_id}&isMissing=false&{DETAIL_FIELDS},MediaStreams"), token)?;
     let mut episodes: Vec<Episode> = list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect();
     for episode in &mut episodes {
         episode.still = kept_still(&episode.media);
@@ -435,8 +437,43 @@ pub(super) fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
         runtime_ticks: item["RunTimeTicks"].as_u64().unwrap_or(0),
         played: item["UserData"]["Played"].as_bool().unwrap_or(false),
         still: None,
+        audio: audio_languages(item),
         media,
     })
+}
+
+/// The languages of an item's sound tracks, by name, each once (read with
+/// `MediaStreams`; empty without).
+pub(super) fn audio_languages(item: &Value) -> Vec<String> {
+    let mut languages: Vec<String> = Vec::new();
+    for stream in list(&item["MediaStreams"]).iter().filter(|stream| stream["Type"].as_str() == Some("Audio")) {
+        let name = language_name(stream["Language"].as_str().unwrap_or(""));
+        if !name.is_empty() && !languages.contains(&name) {
+            languages.push(name);
+        }
+    }
+    languages
+}
+
+/// A language's name from its ISO 639 code (`jpn`, `en`).
+pub fn language_name(code: &str) -> String {
+    let name = match code.to_ascii_lowercase().as_str() {
+        "eng" | "en" => "English",
+        "jpn" | "ja" => "Japanese",
+        "spa" | "es" => "Spanish",
+        "fre" | "fra" | "fr" => "French",
+        "ger" | "deu" | "de" => "German",
+        "ita" | "it" => "Italian",
+        "por" | "pt" => "Portuguese",
+        "kor" | "ko" => "Korean",
+        "chi" | "zho" | "zh" => "Chinese",
+        "hin" | "hi" => "Hindi",
+        "rus" | "ru" => "Russian",
+        "ara" | "ar" => "Arabic",
+        "" | "und" => "",
+        other => return other.to_uppercase(),
+    };
+    name.to_string()
 }
 
 /// `1h 52m` or `24m`.
@@ -476,6 +513,16 @@ pub(super) fn clock(ticks: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_languages_are_named_once_each() {
+        let item = json!({ "MediaStreams": [
+            { "Type": "Video" }, { "Type": "Audio", "Language": "jpn" }, { "Type": "Audio", "Language": "eng" },
+            { "Type": "Audio", "Language": "jpn" }, { "Type": "Subtitle", "Language": "fre" }, { "Type": "Audio", "Language": "tam" },
+        ] });
+        assert_eq!(audio_languages(&item), vec!["Japanese", "English", "TAM"]);
+        assert!(audio_languages(&json!({})).is_empty());
+    }
 
     /// An item as a tile reads it, without pictures or the server.
     fn from_tile(item: Value) -> Media {

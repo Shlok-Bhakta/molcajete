@@ -328,11 +328,39 @@ adult category, and an adult title's page does not open.
   `SABNZBD`), then to the service's usual port on this machine. "Check the
   connections" tries each one.
 
+### Other versions
+
+**X** on an episode, a season's tab or a movie (or a movie's **Other
+versions** button) brings up a menu: *Other versions* or *Move to the trash*.
+Other versions lists what the indexers have for it in about a second
+(Prowlarr asked directly, by the show's or movie's id and by name at once;
+without Prowlarr, Sonarr's or Radarr's own search, which takes a minute):
+each release's sound, read from its name (*English + Japanese* for Dual
+Audio, *English* for a dub, *Several languages* for MULTi), its quality,
+size and age, English first, disc images and posts too small to be whole
+left out. A on one, then **Stream it** (in a minute, nothing kept on the
+drive) or **Download it**. What was there goes in the trash (Sonarr or
+Radarr still watching for it), the release is handed to them to fetch, and
+the episode stays on its page, dimmed, *On its way* with how far it has got,
+until the new one is in. Each episode's line says what languages its sound
+is in.
+
+**Asking for something** (Stream or Request on a title's page) asks which
+size first: 1080p (the usual), 4K or 720p, sent as Sonarr's or Radarr's
+profile of that name. On the server, requests default to HD-1080p, and its
+Remux and disc releases are turned off: the streaming client cannot open a
+disc image, and a remux is 20-60 GB.
+
+**A on a download**, on the Downloads tab: *Stop and forget it* (out of the
+queue and the client; a movie with nothing on the drive leaves Radarr and
+Jellyseerr, so it can be asked for again; an episode is no longer watched
+for) or *Get a different version* (the one stopped is never taken again).
+
 ### The trash
 
 Anything in the libraries can be put in the trash from its details page: the
-**Trash** button takes the whole show or movie, and **X** on a season's tab or
-an episode takes just that. A question comes up first. Its files leave the
+**Trash** button takes the whole show or movie, and *Move to the trash* in
+X's menu takes a season or an episode. A question comes up first. Its files leave the
 library at once and Jellyfin is told, so it is gone from every shelf in a few
 seconds; Requests > Trash puts it back exactly where it was (watch history
 and all: Jellyfin knows it by its path) for 30 days, after which it is
@@ -451,6 +479,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
 | `JELLYSEERR_URL`, `JELLYSEERR_KEY`, `SONARR_URL`, `SONARR_KEY`, `RADARR_URL`, `RADARR_KEY`, `SABNZBD_URL`, `SABNZBD_KEY` | Media servers for the Requests page: each field one was not typed in for (a typed address can go with a key from here) |
 | `MEDIA_SERVERS` | Another servers file for the Requests page |
+| `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr, for Other versions' quick searches |
 | `TMDB_IMAGES` | A stand-in for TMDB's poster server |
 | `STEAM_ROOT` | Another Steam folder than `~/.local/share/Steam` (a made-up one, for tests) |
 | `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a dry copy runs it only with one); another name |

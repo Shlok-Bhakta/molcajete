@@ -317,6 +317,12 @@ impl Detail {
             } else if episode.played {
                 line.push("Watched".into());
             }
+            match episode.audio.as_slice() {
+                [] => {}
+                [one] => line.push(format!("{one} sound")),
+                [first, second] => line.push(format!("{first} and {second} sound")),
+                [first, second, rest @ ..] => line.push(format!("{first}, {second} and {} more", rest.len())),
+            }
             div()
                 .absolute()
                 .top(u(76.))
