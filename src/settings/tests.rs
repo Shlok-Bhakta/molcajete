@@ -687,3 +687,87 @@ fn the_update_line_follows_the_updater_while_about_is_open() {
     page.update(Update::Updater(None));
     assert_eq!(updates(&page).as_deref(), Some("Version 1111111"));
 }
+
+fn tv(power: crate::tv::Power, volume: Option<(u8, bool)>) -> crate::tv::Status {
+    crate::tv::Status { running: true, paired: Some(("65\" OLED".into(), "QN65S84HAEXZA".into())), power, volume, busy: None }
+}
+
+fn tv_keys(page: &Settings) -> Vec<Key> {
+    page.rows().into_iter().map(|row| row.key).filter(|key| !matches!(key, Key::Heading(_))).collect()
+}
+
+#[test]
+fn the_tv_section_says_when_a_test_copy_leaves_the_tv_alone() {
+    let mut page = page();
+    go_to(&mut page, Section::Tv);
+    assert_eq!(page.rows()[0].key, Key::Reading);
+    page.update(Update::Tv(crate::tv::Status::default()));
+    let rows = page.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, Kind::Info("Not run from here".into()));
+}
+
+#[test]
+fn an_unpaired_tv_offers_to_connect_and_says_what_to_do_meanwhile() {
+    let mut page = page();
+    go_to(&mut page, Section::Tv);
+    page.update(Update::Tv(crate::tv::Status { running: true, ..Default::default() }));
+    assert_eq!(tv_keys(&page), [Key::TvPair]);
+    page.update(Update::Tv(crate::tv::Status { running: true, busy: Some("Choose Allow on the TV, with its remote".into()), ..Default::default() }));
+    assert_eq!(page.rows()[0].sub.as_deref(), Some("Choose Allow on the TV, with its remote"));
+}
+
+#[test]
+fn the_tv_volume_shows_only_while_it_is_on() {
+    let mut page = page();
+    go_to(&mut page, Section::Tv);
+    page.update(Update::Tv(tv(crate::tv::Power::On, Some((17, false)))));
+    assert_eq!(
+        tv_keys(&page),
+        [Key::TvState, Key::TvVolume, Key::TvMute, Key::TvWake, Key::TvWithSleep, Key::TvOff, Key::TvForget]
+    );
+    page.update(Update::Tv(tv(crate::tv::Power::Standby, None)));
+    assert_eq!(tv_keys(&page), [Key::TvState, Key::TvWake, Key::TvWithSleep, Key::TvOff, Key::TvForget]);
+    // Off and not listening: the row says which setting on the TV fixes it.
+    page.update(Update::Tv(tv(crate::tv::Power::Away, None)));
+    let state = &page.rows()[0];
+    assert_eq!(state.kind, Kind::Info("Not answering".into()));
+    assert!(state.sub.as_deref().is_some_and(|sub| sub.contains("Power On with Mobile")));
+}
+
+#[test]
+fn the_tv_volume_steps_by_one_and_a_stale_read_does_not_move_it_back() {
+    let mut page = page();
+    go_to(&mut page, Section::Tv);
+    page.update(Update::Tv(tv(crate::tv::Power::On, Some((17, false)))));
+    press(&mut page, &[Nav::Right]);
+    assert_eq!(focused(&page), Some(Key::TvState));
+    press(&mut page, &[Nav::Down]);
+    assert_eq!(focused(&page), Some(Key::TvVolume));
+    press(&mut page, &[Nav::Right, Nav::Right]);
+    assert_eq!(page.tv_volume.map(|(level, _)| level), Some(19));
+    page.update(Update::Tv(tv(crate::tv::Power::On, Some((17, false)))));
+    let row = page.rows().into_iter().find(|row| row.key == Key::TvVolume).unwrap();
+    assert_eq!(row.kind, Kind::Slider(0.19));
+    assert!(page.in_rows);
+    // The ends change nothing.
+    page.tv_volume = None;
+    page.update(Update::Tv(tv(crate::tv::Power::On, Some((0, false)))));
+    press(&mut page, &[Nav::Left]);
+    assert_eq!(page.tv_volume, None);
+}
+
+#[test]
+fn forgetting_the_tv_asks_first_with_close_chosen() {
+    let mut page = page();
+    go_to(&mut page, Section::Tv);
+    page.update(Update::Tv(tv(crate::tv::Power::On, Some((17, false)))));
+    press(&mut page, &[Nav::Right]);
+    for _ in 0..10 {
+        page.nav(Nav::Down, false);
+    }
+    assert_eq!(focused(&page), Some(Key::TvForget));
+    press(&mut page, &[Nav::Select]);
+    let Some(Popup::Ask { buttons, at, .. }) = &page.popup else { panic!("asks") };
+    assert_eq!(buttons[*at].1, Act::Close);
+}

@@ -31,6 +31,7 @@ mod timing;
 mod tools;
 mod toplevel;
 mod trash;
+mod tv;
 mod update;
 mod versions;
 mod windows;

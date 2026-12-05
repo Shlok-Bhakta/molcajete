@@ -434,6 +434,8 @@ impl Home {
         // Downloads slow down while a game runs or a video streams.
         crate::requests::giving_way::start();
         crate::trash::start_sweeping();
+        // The TV over the network: on with a controller, off with sleep.
+        crate::tv::start();
 
         // Phones casting to YouTube.
         let (casts, mut cast_stream) = unbounded();

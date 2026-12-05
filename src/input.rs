@@ -174,6 +174,9 @@ fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Recei
     Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?))
 }
 
+/// Valve's USB vendor id: Steam's virtual controllers.
+const VALVE: u16 = 0x28de;
+
 /// How often the grab on the pads is brought in line with what is in front.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
 /// For this long after a pad's last event its thread wakes every 30 ms (a
@@ -549,6 +552,8 @@ fn read_pads(
                 Ev::Pressed(button) => {
                     pad.down.insert(button);
                     pad.pressed_at = Some(now);
+                    // Someone at a controller: an off TV comes on (tv.rs).
+                    crate::tv::ask(crate::tv::Ask::Pad(false));
                 }
                 Ev::Released(button) => {
                     pad.down.remove(&button);
@@ -558,6 +563,13 @@ fn read_pads(
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                         pad_files();
+                        // A controller turned on (its receiver shows it as a
+                        // new pad) turns the TV on; Steam's virtual pads
+                        // (Valve's, made as a game starts) do not.
+                        let virtual_pad = gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepad(id).vendor_id() == Some(VALVE));
+                        if event == Ev::Connected && !virtual_pad {
+                            crate::tv::ask(crate::tv::Ask::Pad(true));
+                        }
                     };
                     if debug {
                         eprintln!("molcajete: pad {id:?} {event:?}");

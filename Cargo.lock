@@ -2978,6 +2978,7 @@ dependencies = [
  "libc",
  "qrcode",
  "rodio",
+ "rustls",
  "serde",
  "serde_json",
  "ureq",
