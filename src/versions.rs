@@ -547,7 +547,7 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
         let back = match &entry {
             Some(entry) => match trash::take_out(entry) {
                 Ok(_) => "; the version before is back".to_string(),
-                Err(why) => format!("; the version before is still in Requests > Trash ({why})"),
+                Err(why) => format!("; the version before is still in Downloads > Trash ({why})"),
             },
             None => String::new(),
         };

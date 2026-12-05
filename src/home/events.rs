@@ -186,6 +186,8 @@ impl Home {
                     page.update(*update);
                 }
             }
+            Event::Discover(lists) => self.on_discover(lists),
+            Event::DiscoverPictures(pictures) => self.on_discover_pictures(pictures),
             Event::Games(shelves, finished) => {
                 self.set_game_shelves(shelves, finished);
                 self.on_games();

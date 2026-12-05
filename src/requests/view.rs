@@ -7,7 +7,7 @@
 use gpui::{AnyElement, Div, Hsla, ObjectFit, Window, div, img, prelude::*, px, relative, rgb};
 
 use super::{
-    CLOSE_TIME, COLUMNS, Looking, MOVE_TIME, OPEN_TIME, POPUP_TIME, Popup, ROWS_SHOWN, Requests, SearchFocus, ServerRow, TABS, Tab, TextFor,
+    CLOSE_TIME, MOVE_TIME, OPEN_TIME, POPUP_TIME, Popup, Requests, ServerRow, TABS, Tab, TextFor,
     api::{self, Size, State, Tracked},
     downloads, server_rows,
     servers::Service,
@@ -28,11 +28,6 @@ pub(super) const PANEL_LEFT: f32 = 600.;
 const PANEL_RIGHT: f32 = 1824.;
 pub(super) const TITLE_TOP: f32 = 80.;
 const BODY_TOP: f32 = 196.;
-/// A poster in the results grid, and the words under it.
-const POSTER_W: f32 = 130.;
-const POSTER_H: f32 = 195.;
-const POSTER_GAP: f32 = 22.;
-const CARD_H: f32 = POSTER_H + 64.;
 /// Requests on screen at once.
 const REQUESTS_SHOWN: usize = 5;
 
@@ -69,17 +64,6 @@ pub(super) fn state_tone(state: State) -> u32 {
     }
 }
 
-/// The word on a result's poster: what A would do.
-fn result_word(state: State) -> &'static str {
-    match state {
-        State::New | State::Declined | State::Failed => "Request",
-        State::Pending => "Requested",
-        State::Processing => "On its way",
-        State::Partial | State::Available => "In Jellyfin",
-        State::Blocked => "Blocked",
-    }
-}
-
 impl Requests {
     pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<AnyElement> {
         if self.is_gone() {
@@ -105,17 +89,13 @@ impl Requests {
         let covered = self.alone || self.pages.last().is_some_and(|page| page.closing.is_none() && page.opened.elapsed() >= title::OPEN);
         if !covered {
             let body = match tab {
-                Tab::Discover => None,
-                Tab::Search => Some(self.search_view(k, hue)),
-                Tab::Requests => Some(self.requests_view(k, hue)),
-                Tab::Downloads => Some(self.downloads_view(k, hue)),
-                Tab::Trash => Some(self.trash_view(k, hue)),
-                Tab::Servers => Some(self.servers_view(k, hue)),
+                Tab::Requests => self.requests_view(k, hue),
+                Tab::Downloads => self.downloads_view(k, hue),
+                Tab::Trash => self.trash_view(k, hue),
+                Tab::Servers => self.servers_view(k, hue),
             };
-            page = match body {
-                // Discover draws its own heading: the focused poster's name.
-                None => page.children(self.discover_view(window, k, dx, dy, shown, changed)),
-                Some(body) => page
+            page = {
+                page
                     .child(
                         div()
                             .absolute()
@@ -135,7 +115,7 @@ impl Requests {
                             .w(u(PANEL_RIGHT - PANEL_LEFT))
                             .opacity(0.3 + 0.7 * changed)
                             .child(body),
-                    ),
+                    )
             };
             page = page
                 .child(self.tabs_view(k, dx, dy))
@@ -180,82 +160,6 @@ impl Requests {
             );
         }
         list
-    }
-
-    fn search_view(&self, k: f32, hue: u32) -> AnyElement {
-        let u = |x: f32| px(x * k);
-        let focus = self.in_tab.then_some(self.search_focus);
-        let ring = |on: bool| if on { color(0xb4befe, 0.9) } else { color(TEXT, 0.14) };
-        let field = div()
-            .h(u(80.))
-            .px(u(26.))
-            .rounded(u(22.))
-            .border_2()
-            .border_color(ring(focus == Some(SearchFocus::Field)))
-            .flex()
-            .items_center()
-            .text_size(u(40.))
-            .child(if self.query.is_empty() {
-                div().text_color(color(TEXT, 0.4)).child("A to search for a show or a movie")
-            } else {
-                div().text_color(rgb(TEXT)).child(self.query.clone())
-            });
-        let chooser = |label: &str, value: &str, on: bool| {
-            div()
-                .h(u(56.))
-                .flex()
-                .items_center()
-                .gap(u(24.))
-                .child(div().w(u(24. * if on { 1. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
-                .child(div().w(u(120.)).text_size(u(32.)).text_color(color(TEXT, if on { 1. } else { 0.6 })).child(label.to_string()))
-                .child(div().text_size(u(32.)).text_color(if on { rgb(hue).into() } else { color(TEXT, 0.6) }).child(if on {
-                    format!("‹  {value}  ›")
-                } else {
-                    value.to_string()
-                }))
-        };
-        let filters = div()
-            .ml(u(-40.))
-            .flex()
-            .flex_col()
-            .child(chooser("Type", api::KINDS[self.kind].0, focus == Some(SearchFocus::Kind)))
-            .child(chooser("Genre", api::GENRES[self.genre].0, focus == Some(SearchFocus::Genre)));
-
-        let visible = self.visible();
-        let grid: AnyElement = match &self.looking {
-            Looking::Idle => message("Shows and movies that are not in the library yet can be asked for here.", k),
-            Looking::Waiting => message("Looking…", k),
-            Looking::Failed(error) => div().text_size(u(32.)).text_color(rgb(RED)).child(error.clone()).into_any_element(),
-            Looking::Found if self.results.is_empty() => message("Nothing found", k),
-            Looking::Found if visible.is_empty() => message("Nothing of that type and genre", k),
-            Looking::Found => {
-                let mut rows = div().flex().flex_col().gap(u(16.));
-                for row in self.top_row..(self.top_row + ROWS_SHOWN).min(visible.len().div_ceil(COLUMNS)) {
-                    let cards = visible.iter().enumerate().skip(row * COLUMNS).take(COLUMNS).map(|(at, index)| {
-                        let found = &self.results[*index];
-                        poster_card(found, self.picture(Size::Poster, found.poster.as_ref()), focus == Some(SearchFocus::Result(at)), k)
-                    });
-                    rows = rows.child(div().flex().gap(u(POSTER_GAP)).children(cards));
-                }
-                rows.into_any_element()
-            }
-        };
-        let summary = matches!(self.looking, Looking::Found).then(|| {
-            let words = if visible.len() == self.results.len() {
-                format!("{} found", self.results.len())
-            } else {
-                format!("{} of {} found", visible.len(), self.results.len())
-            };
-            div().text_size(u(26.)).text_color(rgb(OVERLAY)).child(words)
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(u(14.))
-            .child(field)
-            .child(div().flex().items_end().justify_between().child(filters).children(summary))
-            .child(div().mt(u(8.)).child(grid))
-            .into_any_element()
     }
 
     fn requests_view(&self, k: f32, hue: u32) -> AnyElement {
@@ -456,12 +360,6 @@ impl Requests {
             (Some(Popup::Text { .. }), _, _) => vec![(&[Button::A], "save"), (&[Button::B], "cancel")],
             (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => vec![(&[Button::A], "choose"), (&[Button::B], "cancel")],
             (None, false, _) => vec![OPEN, (&[Button::B], "close")],
-            (None, true, Tab::Discover) => vec![OPEN, BACK],
-            (None, true, Tab::Search) => match self.search_focus {
-                SearchFocus::Field => vec![(&[Button::A], "type"), BACK],
-                SearchFocus::Kind | SearchFocus::Genre => vec![CHANGE, BACK],
-                SearchFocus::Result(_) => vec![OPEN, BACK],
-            },
             (None, true, Tab::Requests) if self.request_row == 0 => vec![CHANGE, BACK],
             (None, true, Tab::Requests) => vec![OPEN, BACK],
             (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => vec![(&[Button::A], "stop or swap"), BACK],
@@ -522,7 +420,6 @@ impl Requests {
             }
         };
         let (words, secret, help) = match purpose {
-            TextFor::Query => ("Search".to_string(), false, "Type a name. Start on the keyboard searches.".to_string()),
             TextFor::Url(service) => (
                 format!("{} address", service.name()),
                 false,
@@ -615,54 +512,6 @@ pub(super) fn row(label: String, sub: Option<String>, right: Right, focused: boo
         .child(div().flex_none().child(right))
 }
 
-/// A result: its poster with a thin ring when focused, the title, and what
-/// A does with it.
-fn poster_card(found: &api::Found, picture: Option<std::path::PathBuf>, focused: bool, k: f32) -> Div {
-    let u = |x: f32| px(x * k);
-    let tone = state_tone(found.state);
-    let picture: AnyElement = match picture {
-        Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
-        // No poster: the title in thin type on black.
-        None => div()
-            .size_full()
-            .p(u(12.))
-            .flex()
-            .items_end()
-            .text_size(u(24.))
-            .line_height(relative(1.1))
-            .text_color(color(TEXT, 0.5))
-            .child(found.title.clone())
-            .into_any_element(),
-    };
-    // The year, or the kind when there is none: there is room for one beside the state.
-    let year = found.year.clone().unwrap_or_else(|| found.kind.word().to_string());
-    div()
-        .w(u(POSTER_W))
-        .h(u(CARD_H))
-        .flex()
-        .flex_col()
-        .gap(u(6.))
-        .child(
-            div()
-                .w(u(POSTER_W))
-                .h(u(POSTER_H))
-                .rounded(u(14.))
-                .overflow_hidden()
-                .border_2()
-                .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.12) })
-                .child(picture),
-        )
-        .child(div().text_size(u(22.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.7) }).truncate().child(found.title.clone()))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .text_size(u(18.))
-                .child(div().text_color(color(TEXT, 0.45)).truncate().child(year))
-                .child(div().flex_none().text_color(color(tone, 0.9)).child(result_word(found.state))),
-        )
-}
-
 /// A download: what it is, where, how far, how fast and how long to go.
 fn download_row(item: &downloads::Download, focused: bool, hue: u32, k: f32) -> Div {
     let u = |x: f32| px(x * k);
@@ -728,11 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn every_state_has_a_word_for_its_poster() {
-        assert_eq!(result_word(State::New), "Request");
-        assert_eq!(result_word(State::Available), "In Jellyfin");
-        // A corner word only for what is not simply there to be asked for.
+    fn a_corner_word_only_for_what_is_not_simply_there_to_be_asked_for() {
         assert_eq!((standing(State::New), standing(State::Processing)), (None, Some("On its way")));
-        assert_eq!(result_word(State::Processing), "On its way");
     }
 }

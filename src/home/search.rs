@@ -413,7 +413,7 @@ fn sort_name(title: &str) -> String {
 }
 
 /// A TMDB backdrop already in the picture cache, without downloading it.
-fn cached_backdrop(path: &str) -> Option<std::path::PathBuf> {
+pub(super) fn cached_backdrop(path: &str) -> Option<std::path::PathBuf> {
     use crate::requests::api::{Size, cache_dir};
     let name: String = path.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
     let file = cache_dir()?.join(format!("{}-{name}", Size::Backdrop.name()));
@@ -504,7 +504,9 @@ impl Home {
         match shelf.kind {
             Kind::Home => Some(Scope::Apps),
             Kind::Games | Kind::GameLibrary => Some(Scope::Games),
-            Kind::Lists => self.jellyfin.is_some().then_some(Scope::Jellyfin),
+            // The popular lists search everything, including what is not
+            // in the library.
+            Kind::Lists | Kind::Discover => self.jellyfin.is_some().then_some(Scope::Jellyfin),
             Kind::Library => match (&shelf.library, &self.jellyfin) {
                 (Some(id), Some(_)) => Some(Scope::Library { id: id.clone(), name: shelf.name.clone() }),
                 (None, Some(_)) => Some(Scope::Jellyfin),

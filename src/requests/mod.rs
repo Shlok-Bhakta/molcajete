@@ -1,24 +1,23 @@
-//! The Requests page: find a show or movie that is not in the library yet
-//! and ask for it, follow what was asked for, and watch it download.
+//! The Downloads page (once the Requests page): what is on its way, what
+//! was asked for, the trash and the servers. Finding something new and
+//! asking for it moved to where shows and movies are looked at: the search
+//! page finds what is not in the library, and shelves on the home screen
+//! show what is popular (home/discover.rs); both open a title's page here,
+//! alone (`open_alone`).
 //!
 //! A full-screen page like Settings, with its tabs down the left:
-//! - Discover: shelves of posters to browse (trending, popular, coming
-//!   soon, a few genres), with the focused one's picture and words above
-//!   them (browse.rs, discover.rs).
-//! - Search: a query, Type and Genre filters (shows and movies only), and
-//!   the results as posters.
+//! - Downloads: progress, speed and time left for each download, and the
+//!   services that know about it (downloads.rs).
 //! - Requests: what was asked for, each with its poster, where it stands
 //!   and how far its download is, read again every few seconds while the
 //!   page is open.
-//! - Downloads: progress, speed and time left for each download, and the
-//!   services that know about it (downloads.rs).
 //! - Trash: what was put in the trash from a details page, to put back or
 //!   delete now (trash_tab.rs, trash_view.rs; the trash itself is trash/).
 //! - Servers: each service's address and API key (servers.rs).
 //!
-//! A on any poster or request opens that title's own page over the tabs
-//! (title.rs): what it is, each season, asking for it, its download as it
-//! goes, and what is like it.
+//! A on a request opens that title's own page over the tabs (title.rs):
+//! what it is, each season, asking for it, its download as it goes, and
+//! what is like it.
 //!
 //! Everything talks to the services off the interface thread; news comes
 //! back as `Update`s through the home screen's event channel (news.rs).
@@ -27,8 +26,6 @@ pub mod api;
 pub mod discover;
 pub mod downloads;
 pub mod servers;
-mod browse;
-mod browse_view;
 mod download_choice;
 mod fetch;
 pub mod giving_way;
@@ -54,8 +51,7 @@ use std::{
 };
 
 use api::{Counts, Details, Found, MediaType, Size, State, Tracked};
-use browse::Shelf;
-use discover::{Info, Page, StreamTags};
+use discover::{Info, StreamTags};
 use downloads::Download;
 use fetch::Fetcher;
 use poll::poll_loop;
@@ -64,7 +60,6 @@ use title::TitlePage;
 pub use trash_tab::TrashWhat;
 
 use crate::{
-    home::backdrop::Backdrop,
     input::Nav,
     motion::{self, Tween},
     sound::{self, Sound},
@@ -82,29 +77,22 @@ const POLL_EVERY: Duration = Duration::from_secs(5);
 const NOTE_TIME: Duration = Duration::from_secs(4);
 /// Longer than any address or key.
 const MAX_TEXT: usize = 200;
-/// Posters in a row of results, and rows on screen at once.
-pub const COLUMNS: usize = 8;
-pub const ROWS_SHOWN: usize = 2;
 
 static PAGES: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
-    Discover,
-    Search,
-    Requests,
     Downloads,
+    Requests,
     Trash,
     Servers,
 }
 
-pub const TABS: [Tab; 6] = [Tab::Discover, Tab::Search, Tab::Requests, Tab::Downloads, Tab::Trash, Tab::Servers];
+pub const TABS: [Tab; 4] = [Tab::Downloads, Tab::Requests, Tab::Trash, Tab::Servers];
 
 impl Tab {
     pub fn name(self) -> &'static str {
         match self {
-            Tab::Discover => "Discover",
-            Tab::Search => "Search",
             Tab::Requests => "Requests",
             Tab::Downloads => "Downloads",
             Tab::Trash => "Trash",
@@ -114,8 +102,6 @@ impl Tab {
 
     pub fn color(self) -> u32 {
         match self {
-            Tab::Discover => 0xcba6f7,
-            Tab::Search => 0x89b4fa,
             Tab::Requests => 0xf9e2af,
             Tab::Downloads => 0xa6e3a1,
             Tab::Trash => 0xeba0ac,
@@ -130,16 +116,6 @@ impl Tab {
     fn index(self) -> usize {
         TABS.iter().position(|tab| *tab == self).unwrap_or(0)
     }
-}
-
-/// Where focus is on the Search tab.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SearchFocus {
-    Field,
-    Kind,
-    Genre,
-    /// A result, by its place among those the filters let through.
-    Result(usize),
 }
 
 /// The rows of the Servers tab, in order.
@@ -158,7 +134,6 @@ pub fn server_rows() -> Vec<ServerRow> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextFor {
-    Query,
     Url(Service),
     Key(Service),
 }
@@ -175,22 +150,10 @@ pub enum Popup {
     Quality { details: Box<Details>, stream: bool, choice: usize },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Looking {
-    Idle,
-    Waiting,
-    Found,
-    Failed(String),
-}
-
 /// News from the page's background threads.
 pub enum Update {
-    /// Results for search number `u64`.
-    Found(u64, Result<Vec<Found>, String>),
     /// A picture is in the cache: its key (`Size::key`) and file.
     Picture(String, PathBuf),
-    /// Page `u32` of Discover shelf `usize`.
-    Shelf(usize, u32, Result<Page, String>),
     /// Everything about the title on page number `u64`.
     Info(u64, Result<Box<Info>, String>),
     /// What is like the title on page number `u64`.
@@ -230,27 +193,6 @@ pub enum Outcome {
 pub struct Requests {
     tab: usize,
     in_tab: bool,
-    // Discover.
-    shelves: Vec<Shelf>,
-    shelf: usize,
-    /// How far the shelves are scrolled, in shelves.
-    shelves_scroll: Tween,
-    /// The wide picture behind the focused poster.
-    art: Backdrop,
-    /// When focus last moved on the shelves: its picture is fetched once
-    /// it has rested.
-    rested: Instant,
-    // Search.
-    query: String,
-    kind: usize,
-    genre: usize,
-    results: Vec<Found>,
-    looking: Looking,
-    search_focus: SearchFocus,
-    asked: Arc<AtomicU64>,
-    top_row: usize,
-    /// For screenshots: focus the first result when they come.
-    preview_focus: bool,
     // Requests.
     filter: Arc<AtomicUsize>,
     counts: Option<Counts>,
@@ -308,20 +250,6 @@ impl Requests {
         Requests {
             tab: 0,
             in_tab: false,
-            shelves: discover::SHELVES.iter().map(|_| Shelf::new()).collect(),
-            shelf: 0,
-            shelves_scroll: Tween::new(0., motion::SLIDE),
-            art: Backdrop::new(),
-            rested: Instant::now(),
-            query: String::new(),
-            kind: 0,
-            genre: 0,
-            results: Vec::new(),
-            looking: Looking::Idle,
-            search_focus: SearchFocus::Field,
-            asked: Arc::new(AtomicU64::new(0)),
-            top_row: 0,
-            preview_focus: false,
             filter: Arc::new(AtomicUsize::new(0)),
             counts: None,
             tracked: None,
@@ -370,14 +298,11 @@ impl Requests {
         let (send, alive, poll_now, servers, filter, known) =
             (page.send.clone(), page.alive.clone(), page.poll_now.clone(), page.servers.clone(), page.filter.clone(), page.known.clone());
         let _ = std::thread::Builder::new().name("requests-poll".into()).spawn(move || poll_loop(send, alive, poll_now, servers, filter, known));
-        // Straight onto the shelves when there is a server to ask.
-        if !page.jellyseerr().key.is_empty() {
-            page.in_tab = true;
-        }
+        // Straight into the downloads.
+        page.in_tab = true;
         let (server, send) = (page.jellyseerr(), page.send.clone());
         std::thread::spawn(move || send(Update::Streaming(discover::stream_tags(&server))));
         page.read_trash();
-        page.near_focus();
         page
     }
 
@@ -390,9 +315,8 @@ impl Requests {
         page
     }
 
-    /// For screenshots: "downloads", "search:fog" with that searched for
-    /// and the first result focused, or "title:tv:1396" with that title's
-    /// page open.
+    /// For screenshots: "downloads" (or another tab), or "title:tv:1396"
+    /// with that title's page open.
     pub fn preview(&mut self, what: &str) {
         let (name, rest) = what.split_once(':').unwrap_or((what, ""));
         if name == "title" {
@@ -407,11 +331,6 @@ impl Requests {
             self.tab = tab.index();
         }
         self.in_tab = true;
-        if !rest.is_empty() {
-            self.query = rest.to_string();
-            self.preview_focus = true;
-            self.search();
-        }
     }
 
     pub fn tab(&self) -> Tab {
@@ -432,14 +351,11 @@ impl Requests {
             || self.popup_at.elapsed() < POPUP_TIME
             || self.moved_at.elapsed() < MOVE_TIME
             || self.tab_at.elapsed() < MOVE_TIME
-            || self.shelves_scroll.moving()
-            || self.shelves.iter().any(|shelf| shelf.scroll.moving())
             || self.pages.iter().any(TitlePage::animating)
     }
 
     /// Returns true when the page should be drawn again (a note ran out, a
-    /// title's page has faded away). Also fetches the wide picture of a
-    /// poster focus has rested on.
+    /// title's page has faded away).
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
         if self.note.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= NOTE_TIME) {
@@ -449,7 +365,6 @@ impl Requests {
         let pages = self.pages.len();
         self.pages.retain(|page| !page.is_gone());
         changed |= self.pages.len() != pages;
-        self.rest_on_focus();
         changed || self.animating()
     }
 
@@ -460,7 +375,6 @@ impl Requests {
 
     pub fn stop(&self) {
         self.alive.store(false, Ordering::Relaxed);
-        self.asked.fetch_add(1, Ordering::Relaxed);
     }
 
     fn close(&mut self) -> Outcome {
@@ -481,11 +395,6 @@ impl Requests {
 
     fn jellyseerr(&self) -> servers::Server {
         self.servers.lock().map(|servers| servers.resolve(Service::Jellyseerr)).unwrap_or_default()
-    }
-
-    /// The results the filters let through, as indexes into `results`.
-    pub fn visible(&self) -> Vec<usize> {
-        api::filter(&self.results, self.kind, self.genre)
     }
 
     pub fn title_of(&self, kind: MediaType, tmdb_id: u64) -> Option<String> {
@@ -510,7 +419,7 @@ impl Requests {
 
     /// Puts what is now known of a title on every list that shows it.
     fn learn(&mut self, key: Key, state: State, jellyfin_id: Option<&String>) {
-        let lists = self.shelves.iter_mut().map(|shelf| &mut shelf.items).chain([&mut self.results]).chain(self.pages.iter_mut().map(|page| &mut page.similar));
+        let lists = self.pages.iter_mut().map(|page| &mut page.similar);
         for found in lists.flatten().filter(|found| found.key() == key) {
             found.state = state;
             if jellyfin_id.is_some() {
@@ -526,18 +435,6 @@ impl Requests {
     }
 
     // --- Background work -----------------------------------------------------
-
-    fn search(&mut self) {
-        let asked = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.query.trim().is_empty() {
-            self.results.clear();
-            self.looking = Looking::Idle;
-            return;
-        }
-        self.looking = Looking::Waiting;
-        let (server, query, send) = (self.jellyseerr(), self.query.clone(), self.send.clone());
-        std::thread::spawn(move || send(Update::Found(asked, api::search(&server, &query))));
-    }
 
     /// Asks for the posters of the requests on screen.
     fn want_request_posters(&mut self) {

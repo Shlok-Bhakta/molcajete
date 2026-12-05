@@ -1,5 +1,5 @@
 //! The trash for the Jellyfin libraries. A movie, a show, one of its
-//! seasons or one episode goes in from its details page; Requests > Trash
+//! seasons or one episode goes in from its details page; Downloads > Trash
 //! puts it back as it was or deletes it now, and anything left in for
 //! `KEEP` is deleted on its own.
 //!
@@ -383,7 +383,7 @@ pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &
         // Turning back on what was on is harmless for what never went off.
         // If even that fails, the entry stays: "Put it back" tries again.
         if arr::release(&entry.held, sonarr, radarr).is_err() {
-            return Err(format!("{error}. Nothing was moved; Put it back in Requests > Trash once it answers"));
+            return Err(format!("{error}. Nothing was moved; Put it back in Downloads > Trash once it answers"));
         }
         return give_up(&entry, format!("{error}. Nothing was moved"));
     }

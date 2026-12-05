@@ -1,5 +1,5 @@
-//! Jellyseerr's browsing side: the shelves of the Discover tab (trending,
-//! popular, coming soon, a few genres), everything a title's page shows
+//! Jellyseerr's browsing side: the lists of what is popular (shelved on the
+//! home screen, home/discover.rs), everything a title's page shows
 //! (facts, people, each season and where it stands), what is like it, and
 //! approving or declining a request that is waiting.
 //!
@@ -15,8 +15,8 @@ use super::{
 
 type Result<T> = std::result::Result<T, String>;
 
-/// A shelf of the Discover tab: its name and the list Jellyseerr is asked
-/// for (the page number is added).
+/// A list of what is popular, shelved on the home screen (home/discover.rs):
+/// its name and the list Jellyseerr is asked for (the page number is added).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShelfSpec {
     pub name: &'static str,
@@ -29,56 +29,11 @@ const fn shelf(name: &'static str, path: &'static str, kind: Option<MediaType>) 
     ShelfSpec { name, path, kind }
 }
 
-pub const SHELVES: [ShelfSpec; 12] = [
+pub const SHELVES: [ShelfSpec; 3] = [
     shelf("Trending", "/api/v1/discover/trending?language=en", None),
     shelf("Popular movies", "/api/v1/discover/movies?language=en", Some(MediaType::Movie)),
     shelf("Popular shows", "/api/v1/discover/tv?language=en", Some(MediaType::Tv)),
-    shelf("Movies coming soon", "/api/v1/discover/movies/upcoming?language=en", Some(MediaType::Movie)),
-    shelf("Shows coming soon", "/api/v1/discover/tv/upcoming?language=en", Some(MediaType::Tv)),
-    shelf("Animated shows", "/api/v1/discover/tv?language=en&genre=16", Some(MediaType::Tv)),
-    shelf("Action and adventure", "/api/v1/discover/movies?language=en&genre=28", Some(MediaType::Movie)),
-    shelf("Comedy", "/api/v1/discover/movies?language=en&genre=35", Some(MediaType::Movie)),
-    shelf("Sci-fi and fantasy shows", "/api/v1/discover/tv?language=en&genre=10765", Some(MediaType::Tv)),
-    shelf("Animated movies", "/api/v1/discover/movies?language=en&genre=16", Some(MediaType::Movie)),
-    shelf("Drama shows", "/api/v1/discover/tv?language=en&genre=18", Some(MediaType::Tv)),
-    shelf("Documentaries", "/api/v1/discover/movies?language=en&genre=99", Some(MediaType::Movie)),
 ];
-
-/// TMDB's genre ids (the movie and TV lists differ) in plain words.
-const GENRE_NAMES: [(u64, &str); 27] = [
-    (28, "Action"),
-    (12, "Adventure"),
-    (16, "Animation"),
-    (35, "Comedy"),
-    (80, "Crime"),
-    (99, "Documentary"),
-    (18, "Drama"),
-    (10751, "Family"),
-    (14, "Fantasy"),
-    (36, "History"),
-    (27, "Horror"),
-    (10402, "Music"),
-    (9648, "Mystery"),
-    (10749, "Romance"),
-    (878, "Science fiction"),
-    (10770, "TV movie"),
-    (53, "Thriller"),
-    (10752, "War"),
-    (37, "Western"),
-    (10759, "Action and adventure"),
-    (10762, "Kids"),
-    (10763, "News"),
-    (10764, "Reality"),
-    (10765, "Sci-fi and fantasy"),
-    (10766, "Soap"),
-    (10767, "Talk"),
-    (10768, "War and politics"),
-];
-
-/// The first few genres of a list's item, by name.
-pub fn genre_words(ids: &[u64], most: usize) -> Vec<&'static str> {
-    ids.iter().filter_map(|id| GENRE_NAMES.iter().find(|(known, _)| known == id).map(|(_, name)| *name)).take(most).collect()
-}
 
 /// No shelf goes on past this many pages (twenty posters each).
 pub const MAX_PAGES: u32 = 10;
@@ -513,6 +468,5 @@ mod tests {
         assert_eq!(listed(&["A".into(), "B".into(), "C".into()]), "A, B and C");
         assert_eq!((civil(0), civil(20_791)), ((1970, 1, 1), (2026, 12, 4)));
         assert_eq!(today().len(), 10);
-        assert_eq!(genre_words(&[18, 5, 10765, 35], 2), ["Drama", "Sci-fi and fantasy"]);
     }
 }

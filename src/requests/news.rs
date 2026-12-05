@@ -6,30 +6,6 @@ use super::*;
 impl Requests {
     pub fn update(&mut self, update: Update) -> Outcome {
         match update {
-            Update::Found(asked, result) => {
-                if asked != self.asked.load(Ordering::Relaxed) {
-                    return Outcome::Stay;
-                }
-                match result {
-                    Ok(results) => {
-                        // The first two rows now, the rest behind them.
-                        for (index, found) in results.iter().enumerate() {
-                            if let Some(poster) = &found.poster {
-                                self.fetcher.want(Size::Poster, poster, index < COLUMNS * ROWS_SHOWN);
-                            }
-                        }
-                        self.results = results;
-                        self.looking = Looking::Found;
-                        self.top_row = 0;
-                        if std::mem::take(&mut self.preview_focus) && !self.visible().is_empty() {
-                            self.search_focus = SearchFocus::Result(0);
-                        } else if matches!(self.search_focus, SearchFocus::Result(_)) {
-                            self.search_focus = SearchFocus::Genre;
-                        }
-                    }
-                    Err(error) => self.looking = Looking::Failed(error),
-                }
-            }
             Update::Picture(key, file) => {
                 // A title's page fades its wide picture in as it arrives.
                 for page in self.pages.iter_mut().filter(|page| page.art_at.is_none()) {
@@ -39,7 +15,6 @@ impl Requests {
                 }
                 self.pictures.insert(key, file);
             }
-            Update::Shelf(index, page, result) => self.on_shelf(index, page, result),
             Update::Info(page, result) => self.on_info(page, result),
             Update::Similar(page, similar) => self.on_similar(page, similar),
             Update::Streaming(tags) => {
@@ -60,10 +35,6 @@ impl Requests {
                         self.poll_now.store(true, Ordering::Relaxed);
                         // It shows as asked for straight away; its page reads
                         // what became of it.
-                        let lists = self.shelves.iter_mut().map(|shelf| &mut shelf.items).chain([&mut self.results]);
-                        for found in lists.flatten().filter(|found| found.key() == key && found.state.requestable()) {
-                            found.state = State::Pending;
-                        }
                         self.refresh_title(key);
                     }
                     Err(error) => self.say(format!("Could not ask for {title}: {error}"), true),

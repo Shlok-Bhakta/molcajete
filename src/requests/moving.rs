@@ -24,8 +24,7 @@ impl Requests {
             }
             return outcome;
         }
-        let place = |page: &Requests| (page.shelf, page.shelves.get(page.shelf).map_or(0, |shelf| shelf.at));
-        let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.trash_row, self.server_row, place(self));
+        let before = (self.tab, self.in_tab, self.request_row, self.download_row, self.trash_row, self.server_row);
         let outcome = if !self.in_tab {
             match nav {
                 Nav::Up | Nav::Down => {
@@ -33,7 +32,6 @@ impl Requests {
                     if to != self.tab {
                         self.tab = to;
                         self.tab_at = Instant::now();
-                        self.near_focus();
                         if self.tab() == Tab::Trash {
                             self.read_trash();
                         }
@@ -44,7 +42,6 @@ impl Requests {
                 }
                 Nav::Right | Nav::Select => {
                     self.in_tab = true;
-                    self.rested = Instant::now();
                     Outcome::Stay
                 }
                 Nav::Back => return self.close(),
@@ -52,8 +49,6 @@ impl Requests {
             }
         } else {
             match self.tab() {
-                Tab::Discover => self.discover_nav(nav),
-                Tab::Search => self.search_nav(nav),
                 Tab::Requests => self.requests_nav(nav),
                 Tab::Downloads => {
                     let count = self.downloads.as_ref().map_or(0, Vec::len);
@@ -70,7 +65,7 @@ impl Requests {
                 Tab::Servers => self.servers_nav(nav),
             }
         };
-        let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.trash_row, self.server_row, place(self));
+        let after = (self.tab, self.in_tab, self.request_row, self.download_row, self.trash_row, self.server_row);
         if after != before {
             self.moved_at = Instant::now();
             sound::play(if after.0 != before.0 || after.1 != before.1 { Sound::Shelf } else { Sound::Move });
@@ -79,61 +74,6 @@ impl Requests {
             sound::play(Sound::Bump);
         }
         outcome
-    }
-
-    pub(super) fn search_nav(&mut self, nav: Nav) -> Outcome {
-        let visible = self.visible();
-        match (self.search_focus, nav) {
-            (SearchFocus::Field, Nav::Select) => {
-                self.open_popup(Popup::Text { purpose: TextFor::Query, text: self.query.clone() });
-                return Outcome::OpenKeyboard;
-            }
-            (SearchFocus::Field, Nav::Down) => self.search_focus = SearchFocus::Kind,
-            (SearchFocus::Kind, Nav::Up) => self.search_focus = SearchFocus::Field,
-            (SearchFocus::Kind, Nav::Down) => self.search_focus = SearchFocus::Genre,
-            (SearchFocus::Genre, Nav::Up) => self.search_focus = SearchFocus::Kind,
-            (SearchFocus::Genre, Nav::Down) if !visible.is_empty() => {
-                self.search_focus = SearchFocus::Result(0);
-                self.top_row = 0;
-            }
-            (SearchFocus::Kind, Nav::Left | Nav::Right | Nav::Select) => {
-                self.kind = step(self.kind, api::KINDS.len(), nav, self.repeating);
-                sound::play(Sound::Move);
-            }
-            (SearchFocus::Genre, Nav::Left | Nav::Right | Nav::Select) => {
-                self.genre = step(self.genre, api::GENRES.len(), nav, self.repeating);
-                sound::play(Sound::Move);
-            }
-            (SearchFocus::Result(at), Nav::Left) if at % COLUMNS > 0 => self.search_focus = SearchFocus::Result(at - 1),
-            (SearchFocus::Result(at), Nav::Right) if at + 1 < visible.len() && (at + 1) % COLUMNS > 0 => {
-                self.search_focus = SearchFocus::Result(at + 1)
-            }
-            (SearchFocus::Result(at), Nav::Up) if at < COLUMNS => self.search_focus = SearchFocus::Genre,
-            (SearchFocus::Result(at), Nav::Up) => self.search_focus = SearchFocus::Result(at - COLUMNS),
-            (SearchFocus::Result(at), Nav::Down) if (at / COLUMNS + 1) * COLUMNS < visible.len() => {
-                self.search_focus = SearchFocus::Result((at + COLUMNS).min(visible.len() - 1))
-            }
-            (SearchFocus::Result(at), Nav::Select) => {
-                if let Some(found) = visible.get(at).and_then(|index| self.results.get(*index)).cloned() {
-                    self.open_title(found);
-                }
-            }
-            (SearchFocus::Result(_), Nav::Back) => self.search_focus = SearchFocus::Field,
-            (_, Nav::Back | Nav::Left) => self.in_tab = false,
-            _ => {}
-        }
-        // The focused row stays on screen.
-        if let SearchFocus::Result(at) = self.search_focus {
-            let row = at / COLUMNS;
-            self.top_row = self.top_row.min(row).max((row + 1).saturating_sub(ROWS_SHOWN));
-        }
-        // A filter that hides the focused result moves focus back up.
-        if let SearchFocus::Result(at) = self.search_focus
-            && at >= self.visible().len()
-        {
-            self.search_focus = SearchFocus::Genre;
-        }
-        Outcome::Stay
     }
 
     pub(super) fn requests_nav(&mut self, nav: Nav) -> Outcome {
@@ -210,11 +150,6 @@ impl Requests {
         let Some(Popup::Text { purpose, text }) = self.popup.take() else { return Outcome::Stay };
         let text = text.trim().to_string();
         match purpose {
-            TextFor::Query => {
-                self.query = text;
-                self.search_focus = SearchFocus::Field;
-                self.search();
-            }
             TextFor::Url(service) | TextFor::Key(service) => {
                 let saved = self.servers.lock().map(|mut servers| {
                     let server = servers.saved_mut(service);
@@ -271,11 +206,10 @@ pub(super) fn step(at: usize, count: usize, nav: Nav, held: bool) -> usize {
 }
 
 /// Whether a press that moved nothing hit an end: up and down in the lists
-/// of a tab (Discover's shelves say so themselves; left and right there
-/// change filters), and left on the list of tabs, where nothing is.
-fn bumped(nav: Nav, in_tab: bool, tab: Tab) -> bool {
+/// of a tab, and left on the list of tabs, where nothing is.
+fn bumped(nav: Nav, in_tab: bool, _tab: Tab) -> bool {
     match nav {
-        Nav::Up | Nav::Down => in_tab && tab != Tab::Discover,
+        Nav::Up | Nav::Down => in_tab,
         Nav::Left => !in_tab,
         _ => false,
     }

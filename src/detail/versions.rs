@@ -196,7 +196,7 @@ impl Detail {
             .map(|(index, choice)| {
                 let (label, sub, tone) = match choice {
                     Choice::Versions => ("Other versions", "Another language, quality or size", LAVENDER),
-                    Choice::Trash => ("Move to the trash", "Put back from Requests > Trash for 30 days", RED),
+                    Choice::Trash => ("Move to the trash", "Put back from Downloads > Trash for 30 days", RED),
                     Choice::Cancel => ("Cancel", "", LAVENDER),
                 };
                 panel_row(label.into(), (!sub.is_empty()).then(|| sub.to_string()), index == menu.choice, tone, None, k)

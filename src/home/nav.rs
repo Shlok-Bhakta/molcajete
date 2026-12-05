@@ -110,6 +110,12 @@ impl Home {
                     }
                     (Some(media), _, Some(session)) => self.play(session.clone(), media.clone(), cx),
                     (Some(_), _, None) => self.jellyfin_not_yet(),
+                    // Not in the library: its page, to stream or ask for it.
+                    _ if item.request.is_some() => {
+                        if let Some(found) = item.request.clone() {
+                            self.open_request_title(*found, cx);
+                        }
+                    }
                     _ if item.opens_search => match self.scope_of(self.shelf) {
                         Some(scope) => self.open_search(scope, true, cx),
                         None => self.search_not_yet(),
@@ -155,7 +161,13 @@ impl Home {
                         self.open_detail(session, media);
                     }
                     (Some(_), None) => self.jellyfin_not_yet(),
-                    _ => {}
+                    // Not in the library: its page, as A opens it.
+                    _ => {
+                        if let Some(found) = self.focused().request.clone() {
+                            sound::play(Sound::Select);
+                            self.open_request_title(*found, cx);
+                        }
+                    }
                 }
             }
             // The menu button: the search of the shelf focus is on (Search

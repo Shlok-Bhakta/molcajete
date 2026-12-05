@@ -6,8 +6,7 @@ use gpui::{AnyElement, Div, Hsla, ObjectFit, div, hsla, img, linear_color_stop, 
 
 use super::{
     Requests,
-    api::{MediaType, Size, State},
-    browse_view::poster,
+    api::{Found, MediaType, Size, State},
     discover::{self, Season},
     downloads,
     title::{Button, CLOSE, LIKE_ACROSS, OPEN, Row, SEASONS_ACROSS, TitlePage},
@@ -375,4 +374,51 @@ fn season_pill(season: &Season, chosen: bool, focused: bool, k: f32) -> Div {
                 .child(div().truncate().text_size(u(25.)).line_height(relative(1.15)).text_color(if focused || chosen { rgb(TEXT).into() } else { color(TEXT, 0.7) }).child(format!("Season {}", season.number)))
                 .child(div().truncate().text_size(u(18.)).line_height(relative(1.15)).text_color(color(tone, if open { 0.5 } else { 0.9 })).child(under)),
         )
+}
+
+/// A poster with where it stands in a corner ("Requested", "Here"),
+/// focused with a lavender ring.
+fn poster(found: &Found, picture: Option<std::path::PathBuf>, w: f32, h: f32, focused: bool, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let face: AnyElement = match picture {
+        Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+        None => div()
+            .size_full()
+            .p(u(12.))
+            .flex()
+            .items_end()
+            .text_size(u(22.))
+            .line_height(relative(1.1))
+            .text_color(color(TEXT, 0.5))
+            .child(found.title.clone())
+            .into_any_element(),
+    };
+    let badge = standing(found.state).map(|words| {
+        div()
+            .absolute()
+            .top(u(8.))
+            .left(u(8.))
+            .px(u(9.))
+            .h(u(26.))
+            .flex()
+            .items_center()
+            .rounded(u(13.))
+            .bg(hsla(0., 0., 0., 0.78))
+            .border_1()
+            .border_color(color(state_tone(found.state), 0.75))
+            .text_size(u(16.))
+            .text_color(color(state_tone(found.state), 0.95))
+            .child(words)
+    });
+    div()
+        .relative()
+        .flex_none()
+        .w(u(w))
+        .h(u(h))
+        .rounded(u(14.))
+        .overflow_hidden()
+        .border_2()
+        .border_color(if focused { rgb(0xb4befe).into() } else { color(TEXT, 0.1) })
+        .child(face)
+        .children(badge)
 }
