@@ -326,6 +326,10 @@ enum Event {
     Pictures(Vec<browse::Picture>),
     /// Search results for the question with this number (search.rs).
     Found(u64, Result<Vec<jellyfin::Media>, String>),
+    /// Shows and movies for that question that are not in the library
+    /// (Jellyseerr), and later their pictures by TMDB id.
+    FoundMore(u64, Vec<crate::requests::api::Found>),
+    MorePictures(u64, Vec<(u64, std::path::PathBuf)>),
     Failed(String),
     /// The server stopped accepting the sign-in while signed in.
     SignedOut,

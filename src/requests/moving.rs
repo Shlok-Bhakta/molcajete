@@ -14,7 +14,15 @@ impl Requests {
         }
         // A title's page is over the tabs: presses are its own.
         if self.title().is_some() {
-            return self.title_nav(nav);
+            let outcome = self.title_nav(nav);
+            // Opened for one title: its last page going takes the whole
+            // page with it, back to where it was opened from.
+            if self.alone && self.title().is_none() && self.closing.is_none() {
+                self.closing = Some(Instant::now());
+                self.stop();
+                return Outcome::Close;
+            }
+            return outcome;
         }
         let place = |page: &Requests| (page.shelf, page.shelves.get(page.shelf).map_or(0, |shelf| shelf.at));
         let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.trash_row, self.server_row, place(self));

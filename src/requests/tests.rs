@@ -156,3 +156,22 @@ fn keys_are_typed_into_a_blank_box() {
     page.type_text(None);
     assert_eq!(page.popup, Some(Popup::Text { purpose: TextFor::Key(Service::Jellyseerr), text: "ab".into() }));
 }
+
+#[test]
+fn a_title_opened_alone_takes_the_page_with_it_when_it_goes() {
+    let mut page = page();
+    page.alone = true;
+    page.open_title(results().remove(0));
+    assert!(page.title().is_some());
+    // B on its page closes the whole page, back to the search it came from.
+    assert_eq!(page.nav(Nav::Back, false), Outcome::Close);
+    assert!(page.closing.is_some());
+}
+
+#[test]
+fn a_title_over_the_tabs_goes_back_to_them() {
+    let mut page = page();
+    page.open_title(results().remove(0));
+    assert_eq!(page.nav(Nav::Back, false), Outcome::Stay);
+    assert!(page.closing.is_none());
+}

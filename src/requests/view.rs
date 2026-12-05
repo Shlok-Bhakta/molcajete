@@ -99,7 +99,8 @@ impl Requests {
         let mut page = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(gpui::black()).opacity(shown);
         // Under a title's page that has finished arriving, the tabs are
         // not drawn at all.
-        let covered = self.pages.last().is_some_and(|page| page.closing.is_none() && page.opened.elapsed() >= title::OPEN);
+        // Opened for one title, there are no tabs to show under it.
+        let covered = self.alone || self.pages.last().is_some_and(|page| page.closing.is_none() && page.opened.elapsed() >= title::OPEN);
         if !covered {
             let body = match tab {
                 Tab::Discover => None,

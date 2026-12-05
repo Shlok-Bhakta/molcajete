@@ -6,6 +6,12 @@
 //! text narrowing it down. Jellyfin's matches come shows and movies first,
 //! then episodes on rows of their own.
 //!
+//! Before anything is typed, a show-and-movie search shows everything it
+//! can find, as one big grid to browse (the libraries' own shelves, by
+//! name). Once something is typed it also asks Jellyseerr, and the shows
+//! and movies that are not in the library come after, under "Not in your
+//! library": A on one opens its page to stream it or ask for it.
+//!
 //! Text arrives from the on-screen keyboard, which edits the field directly
 //! (`search_keyboard`), or as ordinary key presses from a real keyboard
 //! (`search_key`). Games and apps are matched on the spot; Jellyfin is asked
@@ -54,6 +60,10 @@ const ABOVE_KEYBOARD: f32 = 1080. - keyboard::HEIGHT - 16.;
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Longer than any title; keeps the field from overflowing.
 const MAX_QUERY: usize = 48;
+/// Shows and movies offered from Jellyseerr, at most: three rows.
+const MORE_SHOWN: usize = COLUMNS * 3;
+/// The heading over them.
+const NOT_HERE: &str = "Not in your library";
 
 /// What a search page looks through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,7 +229,14 @@ impl Search {
             top += 1;
         }
         self.top_row = top;
-        self.scroll.set(if top == 0 { 0. } else { height(&lines[..top]) + ROW_GAP });
+        let to = if top == 0 { 0. } else { height(&lines[..top]) + ROW_GAP };
+        // A long way (back to the field from deep in a whole library) is
+        // jumped: gliding would draw every row on the way.
+        if (to - self.scroll.value_at(Instant::now())).abs() > 3. * (ROW_H + ROW_GAP) {
+            self.scroll.jump(to);
+        } else {
+            self.scroll.set(to);
+        }
     }
 
     /// The rows of the grid: shows and movies first, then the episodes
@@ -228,8 +245,10 @@ impl Search {
         fn kind(item: &Item) -> &str {
             item.media.as_ref().map_or("", |media| media.kind.as_str())
         }
-        let split = self.results.iter().position(|item| kind(item) == "Episode").unwrap_or(self.results.len());
-        let both = split > 0 && split < self.results.len();
+        let more = self.more_at();
+        let here = &self.results[..more];
+        let split = here.iter().position(|item| kind(item) == "Episode").unwrap_or(more);
+        let both = split > 0 && split < more;
         let first = &self.results[..split];
         let shows = first.iter().any(|item| kind(item) == "Series");
         let movies = first.iter().any(|item| kind(item) == "Movie");
@@ -239,15 +258,27 @@ impl Search {
             _ => "Shows and movies",
         };
         let mut lines = Vec::new();
-        for (group, name) in [(0..split, name), (split..self.results.len(), "Episodes")] {
+        for (group, name, named) in [(0..split, name, both), (split..more, "Episodes", both), (more..self.results.len(), NOT_HERE, true)] {
             for start in group.clone().step_by(COLUMNS) {
                 lines.push(Line {
                     items: start..(start + COLUMNS).min(group.end),
-                    heading: (both && start == group.start).then_some(name),
+                    heading: (named && start == group.start).then_some(name),
                 });
             }
         }
         lines
+    }
+
+    /// Where the shows and movies not in the library start (after
+    /// everything that is).
+    fn more_at(&self) -> usize {
+        self.results.iter().position(|item| item.request.is_some()).unwrap_or(self.results.len())
+    }
+
+    /// Nothing typed in a show-and-movie search: everything it can find.
+    fn show_everything(&mut self) {
+        self.results = self.pool.clone();
+        self.looking = if self.results.is_empty() { Looking::Idle } else { Looking::Found };
     }
 
     /// The row and column a result is at.
@@ -375,6 +406,82 @@ fn unaccented(c: char) -> impl Iterator<Item = char> {
     one.into_iter().chain(plain.chars())
 }
 
+/// A title as it sorts: without case or a leading "The" or "A".
+fn sort_name(title: &str) -> String {
+    let lower = title.trim().to_lowercase();
+    ["the ", "a ", "an "].iter().find_map(|article| lower.strip_prefix(article)).map_or(lower.clone(), str::to_string)
+}
+
+/// A TMDB backdrop already in the picture cache, without downloading it.
+fn cached_backdrop(path: &str) -> Option<std::path::PathBuf> {
+    use crate::requests::api::{Size, cache_dir};
+    let name: String = path.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+    let file = cache_dir()?.join(format!("{}-{name}", Size::Backdrop.name()));
+    file.exists().then_some(file)
+}
+
+/// Asks Jellyseerr about the text once it has been still for `DEBOUNCE`:
+/// the shows and movies that are not in the library, then their pictures.
+/// Nothing when Jellyseerr is not set up.
+fn ask_jellyseerr(query: &str, asked: u64, latest: Arc<AtomicU64>, events: futures::channel::mpsc::UnboundedSender<Event>) {
+    use crate::requests::{api, servers};
+    let query = query.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(DEBOUNCE);
+        let current = || latest.load(Ordering::Relaxed) == asked;
+        if !current() {
+            return;
+        }
+        let server = servers::load().resolve(servers::Service::Jellyseerr);
+        if server.key.is_empty() {
+            return;
+        }
+        let Ok(found) = api::search(&server, &query) else { return };
+        let found = not_here(found);
+        if found.is_empty() || !current() || events.unbounded_send(Event::FoundMore(asked, found.clone())).is_err() {
+            return;
+        }
+        // Their pictures, a few at a time, sent together.
+        let wanted: Vec<(u64, String)> = found
+            .iter()
+            .filter_map(|found| Some((found.tmdb_id, found.backdrop.clone()?)))
+            .filter(|(_, path)| cached_backdrop(path).is_none())
+            .collect();
+        let pictures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for chunk in wanted.chunks(wanted.len().div_ceil(4).max(1)) {
+                let pictures = &pictures;
+                let current = &current;
+                scope.spawn(move || {
+                    for (id, path) in chunk {
+                        if !current() {
+                            return;
+                        }
+                        if let Some(file) = api::picture(api::Size::Backdrop, path) {
+                            pictures.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((*id, file));
+                        }
+                    }
+                });
+            }
+        });
+        let pictures = pictures.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !pictures.is_empty() && current() {
+            let _ = events.unbounded_send(Event::MorePictures(asked, pictures));
+        }
+    });
+}
+
+/// Of what Jellyseerr found, what is not in the library already (those are
+/// among Jellyfin's own results), at most `MORE_SHOWN`.
+fn not_here(found: Vec<crate::requests::api::Found>) -> Vec<crate::requests::api::Found> {
+    use crate::requests::api::State;
+    found
+        .into_iter()
+        .filter(|found| found.jellyfin_id.is_none() && !matches!(found.state, State::Available | State::Partial))
+        .take(MORE_SHOWN)
+        .collect()
+}
+
 /// Adds typed text to the query, unless it would make it too long.
 fn append(query: &mut String, text: &str) -> bool {
     let fits = query.chars().count() + text.chars().count() <= MAX_QUERY;
@@ -425,6 +532,22 @@ impl Home {
     /// The Jellyfin libraries arrived: opens the library search a preview
     /// is waiting for.
     pub(super) fn on_libraries(&mut self, cx: &mut Context<Self>) {
+        // An open show-and-movie search takes in what the libraries hold
+        // now: opened before they were read, it had nothing to show.
+        if let Some(scope) = self.search.as_ref().map(|search| search.scope.clone()).filter(|scope| !scope.local()) {
+            let pool = self.pool(&scope);
+            if let Some(search) = self.search.as_mut() {
+                search.pool = pool;
+                if search.query.trim().is_empty() {
+                    let before = search.results.len();
+                    search.show_everything();
+                    if search.results.len() != before {
+                        search.changed = Instant::now();
+                    }
+                    search.focus = search.focus.filter(|focus| *focus < search.results.len());
+                }
+            }
+        }
         let Some(name) = self.preview_library.clone() else { return };
         let Some(index) = self.shelves.iter().position(|shelf| shelf.kind == Kind::Library && shelf.name.eq_ignore_ascii_case(&name)) else {
             return;
@@ -447,7 +570,25 @@ impl Home {
                 .filter(|item| item.game.is_some())
                 .cloned()
                 .collect(),
-            Scope::Jellyfin | Scope::Library { .. } => Vec::new(),
+            // Everything in the libraries, from their whole-library
+            // shelves, by name: browsed before anything is typed.
+            Scope::Jellyfin | Scope::Library { .. } => {
+                let mut seen = std::collections::HashSet::new();
+                let mut all: Vec<Item> = self
+                    .shelves
+                    .iter()
+                    .filter(|shelf| shelf.kind == Kind::Library)
+                    .filter(|shelf| match scope {
+                        Scope::Library { id, .. } => shelf.library.as_deref() == Some(id.as_str()),
+                        _ => true,
+                    })
+                    .flat_map(|shelf| &shelf.items)
+                    .filter(|item| item.media.as_ref().is_some_and(|media| seen.insert(media.id.clone())))
+                    .cloned()
+                    .collect();
+                all.sort_by_cached_key(|item| sort_name(&item.title));
+                all
+            }
         }
     }
 
@@ -477,6 +618,9 @@ impl Home {
         }
         if scope.local() {
             search.match_here();
+        } else if search.query.trim().is_empty() {
+            // What the libraries hold now, not what they held last time.
+            search.show_everything();
         }
         // Opened again while still fading away: it comes back from there,
         // scrolling back to the top if it was scrolled.
@@ -578,6 +722,11 @@ impl Home {
             (Some(index), Nav::Select) => {
                 let Some(item) = search.results.get(index).cloned() else { return };
                 sound::play(Sound::Select);
+                if let Some(found) = item.request.clone() {
+                    self.open_request_title(*found, cx);
+                    cx.notify();
+                    return;
+                }
                 match item.media.clone() {
                     Some(media) => self.open_details(media, cx),
                     // A game or an app starts, and the page goes: coming
@@ -671,11 +820,19 @@ impl Home {
             return;
         }
         let query = search.query.trim().to_string();
+        if query.is_empty() {
+            search.show_everything();
+            search.focus = None;
+            search.changed = Instant::now();
+            search.top_row = 0;
+            search.scroll.jump(0.);
+            return;
+        }
         // Punctuation alone would match everything: not asked, and nothing
-        // is called that. Only an empty field asks for a name.
+        // is called that.
         if !jellyfin::searchable(&query) {
             search.results.clear();
-            search.looking = if query.is_empty() { Looking::Idle } else { Looking::Found };
+            search.looking = Looking::Found;
             search.focus = None;
             search.top_row = 0;
             search.scroll.jump(0.);
@@ -703,6 +860,7 @@ impl Home {
             };
             return;
         };
+        ask_jellyseerr(&query, asked, search.asked.clone(), self.events.clone());
         let events = self.events.clone();
         let latest = search.asked.clone();
         let library = match &search.scope {
@@ -754,20 +912,61 @@ impl Home {
         if search.asked.load(Ordering::Relaxed) != asked {
             return;
         }
+        // What Jellyseerr found first stays, after these.
+        let more: Vec<Item> = search.results.drain(search.more_at()..).collect();
         match result {
             Ok(found) => {
                 search.results = found.into_iter().map(library::media_item).collect();
                 search.looking = Looking::Found;
             }
+            // Jellyseerr's answers are still worth showing.
             Err(error) => {
                 search.results.clear();
-                search.looking = Looking::Failed(error);
+                search.looking = if more.is_empty() { Looking::Failed(error) } else { Looking::Found };
             }
         }
+        search.results.extend(more);
         search.focus = None;
         search.changed = Instant::now();
         search.top_row = 0;
         search.scroll.jump(0.);
+    }
+
+    /// Shows and movies not in the library for question number `asked`:
+    /// after what is, without moving focus (they can come after it moved).
+    pub(super) fn on_found_more(&mut self, asked: u64, found: Vec<crate::requests::api::Found>) {
+        let Some(search) = self.search.as_mut() else { return };
+        if search.asked.load(Ordering::Relaxed) != asked {
+            return;
+        }
+        let at = search.more_at();
+        search.results.truncate(at);
+        search.results.extend(found.into_iter().map(|found| {
+            let tile = found.backdrop.as_deref().and_then(cached_backdrop);
+            library::request_item(found, tile)
+        }));
+        if !search.results.is_empty() && matches!(search.looking, Looking::Waiting) && at == 0 {
+            // Before Jellyfin's answer: shown, and Jellyfin's go in front.
+            search.changed = Instant::now();
+        }
+        if search.focus.is_some_and(|focus| focus >= search.results.len()) {
+            search.focus = None;
+        }
+    }
+
+    /// Their pictures, by TMDB id, as they download.
+    pub(super) fn on_more_pictures(&mut self, asked: u64, pictures: Vec<(u64, std::path::PathBuf)>) {
+        let Some(search) = self.search.as_mut() else { return };
+        if search.asked.load(Ordering::Relaxed) != asked {
+            return;
+        }
+        for item in &mut search.results {
+            let Some(found) = &item.request else { continue };
+            if let Some((_, path)) = pictures.iter().find(|(id, _)| *id == found.tmdb_id) {
+                item.tile = Some(path.clone());
+                item.hero = Some(path.clone());
+            }
+        }
     }
 }
 
@@ -896,6 +1095,66 @@ mod tests {
         let mut apps = Search::new(Scope::Apps, pool);
         apps.match_here();
         assert_eq!(apps.results.len(), 5);
+    }
+
+    fn wanted(title: &str, state: crate::requests::api::State, jellyfin: Option<&str>) -> crate::requests::api::Found {
+        crate::requests::api::Found {
+            title: title.into(),
+            state,
+            jellyfin_id: jellyfin.map(String::from),
+            tmdb_id: title.len() as u64,
+            kind: crate::requests::api::MediaType::Movie,
+            year: None,
+            overview: String::new(),
+            poster: None,
+            backdrop: None,
+            rating: None,
+            genres: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_is_not_in_the_library_comes_last_under_its_own_heading() {
+        use crate::requests::api::State;
+        let mut results = found(&["Series", "Movie", "Episode"]);
+        results.extend(["Cosmos", "Sintel"].map(|title| library::request_item(wanted(title, State::New, None), None)));
+        let search = with(results);
+        assert_eq!(search.more_at(), 3);
+        let rows: Vec<_> = search.lines().iter().map(|line| (line.items.clone(), line.heading)).collect();
+        assert_eq!(rows, [(0..2, Some("Shows and movies")), (2..3, Some("Episodes")), (3..5, Some(super::NOT_HERE))]);
+        // Alone, it is still named: the page has nothing else.
+        let alone = with(vec![library::request_item(wanted("Cosmos", State::New, None), None)]);
+        assert_eq!(alone.lines()[0].heading, Some(super::NOT_HERE));
+        assert_eq!(library::request_item(wanted("Cosmos", State::Pending, None), None).line, "Movie  ·  Asked for, waiting for approval");
+    }
+
+    #[test]
+    fn only_what_the_library_lacks_is_offered() {
+        use crate::requests::api::State;
+        let offered = super::not_here(vec![
+            wanted("New", State::New, None),
+            wanted("Here", State::Available, Some("abc")),
+            wanted("Some seasons", State::Partial, Some("def")),
+            wanted("On its way", State::Processing, None),
+        ]);
+        let names: Vec<_> = offered.iter().map(|found| found.title.as_str()).collect();
+        assert_eq!(names, ["New", "On its way"]);
+        let many = super::not_here((0..40).map(|at| wanted(&format!("{at}"), State::New, None)).collect());
+        assert_eq!(many.len(), super::MORE_SHOWN);
+    }
+
+    #[test]
+    fn everything_is_listed_by_name_without_the_article() {
+        assert_eq!(super::sort_name("The Apothecary Diaries"), "apothecary diaries");
+        assert_eq!(super::sort_name("A Minecraft Movie"), "minecraft movie");
+        assert_eq!(super::sort_name("Andor"), "andor");
+        let mut search = Search::new(Scope::Jellyfin, found(&["Series", "Movie"]));
+        search.show_everything();
+        assert_eq!(search.results.len(), 2);
+        assert!(matches!(search.looking, Looking::Found));
+        let mut empty = Search::new(Scope::Jellyfin, Vec::new());
+        empty.show_everything();
+        assert!(matches!(empty.looking, Looking::Idle), "nothing to show yet: it asks for a name");
     }
 
     #[test]

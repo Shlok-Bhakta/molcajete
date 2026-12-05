@@ -15,14 +15,29 @@ use crate::{
 
 impl Home {
     pub(super) fn open_requests(&mut self, cx: &mut Context<Self>) {
+        self.open_requests_at(None, cx);
+    }
+
+    /// The page for one show or movie that is not in the library (found by
+    /// the search): its page alone, to stream or ask for it. B goes back to
+    /// the search.
+    pub(super) fn open_request_title(&mut self, found: crate::requests::api::Found, cx: &mut Context<Self>) {
+        self.open_requests_at(Some(found), cx);
+    }
+
+    fn open_requests_at(&mut self, found: Option<crate::requests::api::Found>, cx: &mut Context<Self>) {
         if self.requests.is_some() {
             return;
         }
         let events = self.events.clone();
         let page = Requests::next_id();
-        self.requests = Some(Requests::open(page, move |update| {
+        let send = move |update| {
             let _ = events.unbounded_send(Event::Requests(page, Box::new(update)));
-        }));
+        };
+        self.requests = Some(match found {
+            Some(found) => Requests::open_alone(page, send, found),
+            None => Requests::open(page, send),
+        });
         // While it is open: notes running out and the animations.
         cx.spawn(async move |this, cx| {
             loop {

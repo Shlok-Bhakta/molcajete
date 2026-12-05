@@ -203,7 +203,12 @@ installed games as you type (case, apostrophes and the common accents do
 not count: "baldurs" finds Baldur's Gate, "pokemon" finds Pokémon); a
 library's search asks Jellyfin about that
 library alone, and Start on Continue watching, Next up or Recently added
-searches all of Jellyfin. Shows and movies come first, then episodes. B
+searches all of Jellyfin. Before anything is typed, a show-and-movie
+search shows everything it can find as one big grid, by name ("43 in
+all"), to browse. Shows and movies come first, then episodes, then, under
+**Not in your library**, the shows and movies Jellyseerr knows that are
+not here yet: A on one opens its page (as on the Requests page) to stream
+it or ask for it, and B there comes back to the search. B
 puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
 there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
