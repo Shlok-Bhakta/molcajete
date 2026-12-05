@@ -371,14 +371,22 @@ fn failure(server: &Server, status: u16, body: &Value) -> String {
 
 /// Calls the service with its key in the `X-Api-Key` header.
 pub fn call(server: &Server, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    call_within(server, method, path, body, Duration::from_secs(8))
+}
+
+/// `call`, waiting up to `limit` for the answer: a search of the indexers
+/// for releases takes a minute.
+pub fn call_within(server: &Server, method: &str, path: &str, body: Option<Value>, limit: Duration) -> Result<Value> {
     if server.key.is_empty() {
         return Err("No API key yet: add it under Servers".into());
     }
     let url = format!("{}{path}", server.url);
+    let agent = agent();
     let response = match (method, body) {
-        ("POST", Some(body)) => agent().post(&url).header("X-Api-Key", &server.key).send_json(body),
-        ("PUT", Some(body)) => agent().put(&url).header("X-Api-Key", &server.key).send_json(body),
-        _ => agent().get(&url).header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
+        ("POST", Some(body)) => agent.post(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).send_json(body),
+        ("PUT", Some(body)) => agent.put(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).send_json(body),
+        ("DELETE", _) => agent.delete(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).call(),
+        _ => agent.get(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
     };
     let mut response = response.map_err(|error| redact(&format!("Could not reach {}: {error}", server.url), &server.key))?;
     let status = response.status().as_u16();

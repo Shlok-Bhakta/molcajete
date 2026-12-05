@@ -18,9 +18,12 @@ pub enum Service {
     Sonarr,
     Radarr,
     Sabnzbd,
+    /// The indexers, asked directly for other versions of something: a
+    /// second, where Sonarr's own search takes a minute.
+    Prowlarr,
 }
 
-pub const SERVICES: [Service; 4] = [Service::Jellyseerr, Service::Sonarr, Service::Radarr, Service::Sabnzbd];
+pub const SERVICES: [Service; 5] = [Service::Jellyseerr, Service::Sonarr, Service::Radarr, Service::Sabnzbd, Service::Prowlarr];
 
 impl Service {
     pub fn name(self) -> &'static str {
@@ -29,6 +32,7 @@ impl Service {
             Service::Sonarr => "Sonarr",
             Service::Radarr => "Radarr",
             Service::Sabnzbd => "SABnzbd",
+            Service::Prowlarr => "Prowlarr",
         }
     }
 
@@ -38,6 +42,7 @@ impl Service {
             Service::Sonarr => "SONARR",
             Service::Radarr => "RADARR",
             Service::Sabnzbd => "SABNZBD",
+            Service::Prowlarr => "PROWLARR",
         }
     }
 
@@ -47,6 +52,7 @@ impl Service {
             Service::Sonarr => "http://localhost:8989",
             Service::Radarr => "http://localhost:7878",
             Service::Sabnzbd => "http://localhost:8080",
+            Service::Prowlarr => "http://localhost:9696",
         }
     }
 }
@@ -66,6 +72,7 @@ pub struct Servers {
     pub sonarr: Server,
     pub radarr: Server,
     pub sabnzbd: Server,
+    pub prowlarr: Server,
 }
 
 impl Servers {
@@ -75,6 +82,7 @@ impl Servers {
             Service::Sonarr => &self.sonarr,
             Service::Radarr => &self.radarr,
             Service::Sabnzbd => &self.sabnzbd,
+            Service::Prowlarr => &self.prowlarr,
         }
     }
 
@@ -84,6 +92,7 @@ impl Servers {
             Service::Sonarr => &mut self.sonarr,
             Service::Radarr => &mut self.radarr,
             Service::Sabnzbd => &mut self.sabnzbd,
+            Service::Prowlarr => &mut self.prowlarr,
         }
     }
 

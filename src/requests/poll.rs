@@ -146,7 +146,7 @@ pub(super) fn queue(service: Service, server: &servers::Server) -> Result<Vec<Do
             api::call(server, "GET", "/api/v3/queue?page=1&pageSize=50&includeMovie=true", None).map(|body| downloads::from_arr("Radarr", &body))
         }
         Service::Sabnzbd => sabnzbd(server, "queue").map(|body| downloads::from_sabnzbd(&body)),
-        Service::Jellyseerr => Ok(Vec::new()),
+        Service::Jellyseerr | Service::Prowlarr => Ok(Vec::new()),
     }
 }
 
@@ -175,6 +175,8 @@ pub(super) fn check(service: Service, server: &servers::Server) -> Result<String
     }
     match service {
         Service::Jellyseerr => api::counts(server).map(|counts| format!("Connected  ·  {} requests", counts.total)),
+        Service::Prowlarr => api::call(server, "GET", "/api/v1/system/status", None)
+            .map(|body| format!("Connected  ·  version {}", body["version"].as_str().unwrap_or("?"))),
         Service::Sonarr | Service::Radarr => api::call(server, "GET", "/api/v3/system/status", None)
             .map(|body| format!("Connected  ·  version {}", body["version"].as_str().unwrap_or("?"))),
         Service::Sabnzbd => sabnzbd(server, "queue").map(|body| {

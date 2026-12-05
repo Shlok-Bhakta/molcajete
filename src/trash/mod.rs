@@ -28,7 +28,7 @@ pub mod arr;
 mod jobs;
 pub mod pick;
 
-pub use jobs::{Ask, delete_now, take_out, throw_away};
+pub use jobs::{Ask, delete_now, put_away, take_out, throw_away};
 
 pub use arr::Held;
 
@@ -117,6 +117,9 @@ pub struct Target {
     pub paths: Vec<PathBuf>,
     pub picture: Option<PathBuf>,
     pub refresh: Option<String>,
+    /// Whether Sonarr or Radarr stop watching for it. Not when it is set
+    /// aside for another version of itself.
+    pub hold: bool,
 }
 
 pub fn now() -> u64 {
@@ -367,7 +370,8 @@ pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &
         Err(error)
     };
     // What Sonarr or Radarr is watching for, asked before anything changes.
-    entry.held = match arr::plan(target.kind, target.season, &target.paths, sonarr, radarr) {
+    let planned = if target.hold { arr::plan(target.kind, target.season, &target.paths, sonarr, radarr) } else { Ok(Held::Nothing) };
+    entry.held = match planned {
         Ok(held) => held,
         Err(error) => return give_up(&entry, format!("{error}. Nothing was moved")),
     };

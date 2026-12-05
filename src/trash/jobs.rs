@@ -57,8 +57,18 @@ fn hands_off() -> Result<(), String> {
 
 /// Puts what `ask` names in the trash.
 pub fn throw_away(session: &Session, ask: &Ask) -> Result<Entry, String> {
+    put_away(session, ask, true, None).map(|(entry, _)| entry)
+}
+
+/// Puts what `ask` names in the trash, with Sonarr or Radarr left watching
+/// for it (`hold` false: another version of it is on its way), and with
+/// `files` when already read. The entry, and the files as read.
+pub fn put_away(session: &Session, ask: &Ask, hold: bool, files: Option<jellyfin::Files>) -> Result<(Entry, jellyfin::Files), String> {
     hands_off()?;
-    let files = jellyfin::files(session, &ask.id)?;
+    let files = match files {
+        Some(files) => files,
+        None => jellyfin::files(session, &ask.id)?,
+    };
     let (library, paths) = pick::pick(ask.kind, files.path.as_deref(), &files.versions, &files.episodes, files.series_path.as_deref(), &files.libraries)?;
     let target = Target {
         kind: ask.kind,
@@ -69,11 +79,12 @@ pub fn throw_away(session: &Session, ask: &Ask) -> Result<Entry, String> {
         paths,
         picture: ask.picture.clone(),
         refresh: files.refresh.clone(),
+        hold,
     };
     let (sonarr, radarr) = arrs();
     let entry = super::put(&target, &sonarr, &radarr)?;
     tell_jellyfin(session, &target.paths, files.refresh.as_ref(), false);
-    Ok(entry)
+    Ok((entry, files))
 }
 
 /// Takes `entry` out of the trash, back where it was.

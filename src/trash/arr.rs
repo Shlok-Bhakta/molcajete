@@ -41,9 +41,9 @@ pub enum Held {
     Movie { id: u64, monitored: bool },
 }
 
-type Identity = (u64, u64);
+pub(crate) type Identity = (u64, u64);
 
-fn identity(path: &Path) -> Option<Identity> {
+pub(crate) fn identity(path: &Path) -> Option<Identity> {
     std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
 }
 
@@ -53,7 +53,7 @@ fn on_the_way(paths: &[PathBuf]) -> HashSet<Identity> {
 }
 
 /// Every file at or under the paths, as identities.
-fn under(paths: &[PathBuf]) -> HashSet<Identity> {
+pub(crate) fn under(paths: &[PathBuf]) -> HashSet<Identity> {
     fn walk(path: &Path, found: &mut HashSet<Identity>) {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() {
@@ -73,7 +73,7 @@ fn under(paths: &[PathBuf]) -> HashSet<Identity> {
 
 /// The entry of `list` (Sonarr's shows, Radarr's movies) whose folder the
 /// paths are in.
-fn owner<'a>(list: &'a Value, paths: &[PathBuf]) -> Option<&'a Value> {
+pub(crate) fn owner<'a>(list: &'a Value, paths: &[PathBuf]) -> Option<&'a Value> {
     let around = on_the_way(paths);
     list.as_array()?.iter().find(|entry| entry["path"].as_str().and_then(|path| identity(Path::new(path))).is_some_and(|id| around.contains(&id)))
 }

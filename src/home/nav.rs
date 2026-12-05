@@ -81,6 +81,8 @@ impl Home {
                 (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
                 (detail::Action::Trash(ask), Some(session)) => self.trash_media(session, *ask),
                 (detail::Action::Trash(_), None) => self.play_signed_out(cx),
+                (detail::Action::Swap(swap), Some(session)) => self.swap_media(session, *swap),
+                (detail::Action::Swap(_), None) => self.play_signed_out(cx),
                 (detail::Action::None, _) => {}
             }
             cx.notify();

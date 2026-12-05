@@ -28,7 +28,10 @@ use crate::{
 
 mod ahead;
 mod trashing;
+mod versions;
 mod view;
+
+pub use versions::Swap;
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
 
@@ -87,6 +90,8 @@ pub enum Update {
     Failed(u64, String),
     /// A season's episodes could not be read.
     SeasonFailed(u64, String, String),
+    /// The other versions of the item with this id, or why not.
+    Versions(u64, String, Result<Box<crate::versions::Found>, String>),
 }
 
 /// What the home screen should do after a press on the page.
@@ -97,6 +102,8 @@ pub enum Action {
     Say(&'static str),
     /// Put this in the trash (asked and answered on the page).
     Trash(Box<crate::trash::Ask>),
+    /// Take another version instead (chosen on the page).
+    Swap(Box<versions::Swap>),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,6 +119,7 @@ enum Button {
     Play,
     FromStart,
     Episodes,
+    Versions,
     Trash,
 }
 
@@ -181,6 +189,9 @@ pub struct Detail {
     tabs_scroll: Tween,
     /// "Move it to the trash?", while it is asked.
     asking: Option<trashing::Asking>,
+    /// X's menu, and the list of other versions, while up.
+    menu: Option<versions::Menu>,
+    versions: Option<versions::Panel>,
 }
 
 impl Detail {
@@ -219,6 +230,8 @@ impl Detail {
             tiles_scroll: Tween::new(0., motion::SLIDE),
             tabs_scroll: Tween::new(0., motion::SLIDE),
             asking: None,
+            menu: None,
+            versions: None,
         };
         match cached {
             // Opened before: shown at once as it was, and read again behind it.
@@ -389,6 +402,7 @@ impl Detail {
                 Update::Still(_, id, ..) => format!("still {id}"),
                 Update::Failed(_, error) => format!("failed {error}"),
                 Update::SeasonFailed(_, season, error) => format!("season {season} failed {error}"),
+                Update::Versions(_, id, found) => format!("versions {id} {}", if found.is_ok() { "found" } else { "failed" }),
             };
             format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
         });
@@ -477,6 +491,7 @@ impl Detail {
             Update::SeasonFailed(page, season, _) if page == self.page => {
                 self.season_failed.borrow_mut().insert(season);
             }
+            Update::Versions(page, id, found) if page == self.page => self.versions_arrived(&id, found),
             _ => {}
         }
     }
@@ -528,6 +543,9 @@ impl Detail {
         if self.is_series() && self.details.is_some() {
             buttons.push(Button::Episodes);
         }
+        if self.details.as_ref().is_some_and(|details| !details.series) {
+            buttons.push(Button::Versions);
+        }
         if self.details.is_some() {
             buttons.push(Button::Trash);
         }
@@ -560,6 +578,12 @@ impl Detail {
     pub fn nav(&mut self, nav: Nav) -> Action {
         if self.closing {
             return Action::None;
+        }
+        if self.menu.is_some() {
+            return self.menu_nav(nav);
+        }
+        if self.versions.is_some() {
+            return self.versions_nav(nav);
         }
         if self.asking.is_some() {
             return self.asking_nav(nav);
@@ -621,6 +645,11 @@ impl Detail {
                         return Action::Say(self.empty_row_note());
                     }
                     Some(Button::Trash) => return self.ask_to_trash(self.trash_target()),
+                    Some(Button::Versions) => {
+                        if let Some(ask) = self.trash_target() {
+                            return self.open_versions(ask);
+                        }
+                    }
                     None => {}
                 },
                 Row::Seasons => {
@@ -649,7 +678,7 @@ impl Detail {
                 self.close(Instant::now());
                 return Action::None;
             }
-            Nav::Secondary => return self.ask_to_trash(self.trash_target()),
+            Nav::Secondary => return self.open_menu(),
             _ => {}
         }
 

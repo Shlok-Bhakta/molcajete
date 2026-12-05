@@ -1,6 +1,7 @@
 //! Putting a show, season, episode or movie in the trash from its details
-//! page (trash/): done on a thread of its own, then said in a notice, the
-//! page told, and the shelves read again once Jellyfin has caught up.
+//! page (trash/), or taking another version of it instead (versions.rs):
+//! done on a thread of its own, then said in a notice, the page told, and
+//! the shelves read again once Jellyfin has caught up.
 
 use super::*;
 use crate::trash;
@@ -8,6 +9,8 @@ use crate::trash;
 /// How long Jellyfin is given to look through the show or library again
 /// before the shelves are read once more.
 const JELLYFIN_CATCHES_UP: Duration = Duration::from_secs(5);
+/// When a streamed version is usually in the library, to read it again.
+const NEW_VERSION_IN: Duration = Duration::from_secs(90);
 
 impl Home {
     pub(super) fn trash_media(&mut self, session: Session, ask: trash::Ask) {
@@ -39,6 +42,35 @@ impl Home {
                 .detach();
             }
             Err(why) => self.notify("Could not move it to the trash", why, RED),
+        }
+    }
+
+    pub(super) fn swap_media(&mut self, session: Session, swap: crate::detail::Swap) {
+        let events = self.events.clone();
+        self.show_notice("Getting the other version…", swap.version.sound.words(), LAVENDER);
+        let _ = std::thread::Builder::new().name("swap".into()).spawn(move || {
+            let result = crate::versions::take(&session, &swap.ask, &swap.found, &swap.version, swap.stream);
+            let _ = events.unbounded_send(Event::Swapped(Box::new(swap.ask), result));
+        });
+    }
+
+    pub(super) fn on_swapped(&mut self, ask: trash::Ask, result: Result<String, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(words) => {
+                self.notify(words, "The version before is in Requests > Trash", LAVENDER);
+                if let Some(page) = self.detail.as_mut().filter(|page| page.is_open()) {
+                    page.trashed(&ask);
+                }
+                self.reload_watch_data();
+                cx.spawn(async move |this, cx| {
+                    for wait in [JELLYFIN_CATCHES_UP, NEW_VERSION_IN, NEW_VERSION_IN] {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |home, _| home.reload_watch_data());
+                    }
+                })
+                .detach();
+            }
+            Err(why) => self.notify("Could not get the other version", why, RED),
         }
     }
 }

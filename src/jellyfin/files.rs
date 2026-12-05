@@ -14,6 +14,8 @@ pub struct Files {
     pub versions: Vec<PathBuf>,
     /// A season's number; for an episode, its season's.
     pub season: Option<u64>,
+    /// An episode's number in its season.
+    pub number: Option<u64>,
     /// The show's own folder, for a season (whose folder may be the show's).
     pub series_path: Option<PathBuf>,
     pub episodes: Vec<PathBuf>,
@@ -64,6 +66,7 @@ pub fn files(session: &Session, id: &str) -> Result<Files> {
             "Episode" => item["ParentIndexNumber"].as_u64(),
             _ => None,
         },
+        number: (kind == "Episode").then(|| item["IndexNumber"].as_u64()).flatten(),
         kind,
         ..Files::default()
     };

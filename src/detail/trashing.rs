@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::{
-    icons::{self, Icon},
+    icons,
     trash::{self, Ask, Kind},
 };
 
@@ -66,7 +66,7 @@ impl Detail {
     pub(super) fn asking_nav(&mut self, nav: Nav) -> Action {
         let Some(asking) = self.asking.as_mut() else { return Action::None };
         match nav {
-            Nav::Left | Nav::Right => {
+            Nav::Left | Nav::Right | Nav::Up | Nav::Down => {
                 asking.yes = !asking.yes;
                 sound::play(Sound::Move);
                 Action::None
@@ -130,77 +130,39 @@ impl Detail {
         self.asking.as_ref().is_some_and(|asking| asking.at.elapsed() < motion::QUICK)
     }
 
-    /// The question, over the page.
+    /// The question, as a panel like quick settings'.
     pub(super) fn asking_view(&self, k: f32) -> Option<AnyElement> {
         let asking = self.asking.as_ref()?;
-        let u = |x: f32| px(x * k);
-        let shown = ease(asking.at, motion::QUICK);
         let what = match asking.ask.kind {
-            Kind::Show => "this show and every episode of it",
-            Kind::Movie => "this movie",
-            Kind::Season => "this season",
-            Kind::Episode => "this episode",
+            Kind::Show => "The whole show, every episode",
+            Kind::Movie => "The movie",
+            Kind::Season => "The whole season",
+            Kind::Episode => "This episode",
         };
         let days = trash::KEEP.as_secs() / 86400;
-        let choice = |label: &'static str, focused: bool, tone: u32| {
-            let ring: gpui::Hsla = if focused { rgb(tone).into() } else { rgb(SURFACE).into() };
-            div()
-                .flex()
-                .items_center()
-                .gap(u(14.))
-                .h(u(72.))
-                .px(u(34.))
-                .rounded(u(36.))
-                .border_4()
-                .border_color(ring)
-                .opacity(if focused { 1. } else { 0.7 })
-                .children((tone == RED).then(|| icons::icon(Icon::Trash, u(28.), rgb(if focused { RED } else { TEXT }))))
-                .child(div().text_size(u(30.)).text_color(rgb(TEXT)).whitespace_nowrap().child(label))
-        };
         let name = if asking.ask.part.is_empty() { asking.ask.title.clone() } else { format!("{}  ·  {}", asking.ask.title, asking.ask.part) };
-        let card = div()
-            .w(u(1080.))
-            .flex()
-            .flex_col()
-            .gap(u(22.))
-            .p(u(56.))
-            .rounded(u(32.))
-            .bg(rgb(0x1e1e2e))
-            .border_2()
-            .border_color(rgb(SURFACE))
-            .child(div().text_size(u(48.)).text_color(rgb(TEXT)).child(format!("Move {what} to the trash?")))
-            .child(div().text_size(u(32.)).text_color(rgb(LAVENDER)).line_clamp(2).child(name))
-            .child(
-                div()
-                    .text_size(u(27.))
-                    .line_height(gpui::relative(1.3))
-                    .text_color(rgb(SUBTEXT))
-                    .child(format!("Its files leave the library now. Requests > Trash puts it back for {days} days; after that it is deleted for good.")),
-            )
-            .child(div().pt(u(18.)).flex().gap(u(20.)).child(choice("Move to trash", asking.yes, RED)).child(choice("Cancel", !asking.yes, LAVENDER)));
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.72 * shown))
-                .opacity(shown)
-                .child(card)
-                .into_any_element(),
-        )
+        let rows = vec![
+            super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Requests > Trash for {days} days")), asking.yes, RED, None, k),
+            super::versions::panel_row("Cancel".into(), None, !asking.yes, LAVENDER, None, k),
+        ];
+        Some(super::versions::side_panel(
+            super::versions::PANEL_W,
+            "Move to the trash?",
+            Some(name),
+            rows,
+            &[(icons::Button::A, "choose"), (icons::Button::B, "back")],
+            ease(asking.at, motion::QUICK),
+            k,
+        ))
     }
 
     /// "(X) Move to trash" in the corner, for the season tabs and episodes
     /// (the buttons have the Trash button).
     pub(super) fn trash_hint(&self, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
-        if self.asking.is_some() || self.row == Row::Buttons || self.trash_target().is_none() {
+        if self.asking.is_some() || self.menu.is_some() || self.versions.is_some() || self.row == Row::Buttons || self.trash_target().is_none() {
             return None;
         }
-        let words = if self.row == Row::Seasons { "Move this season to the trash" } else { "Move this episode to the trash" };
+        let words = "Other versions or the trash";
         let u = |x: f32| px(x * k);
         Some(
             div()

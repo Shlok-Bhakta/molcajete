@@ -152,7 +152,7 @@ fn arr(state: Value) -> Arr {
 }
 
 fn target(kind: Kind, library: &Path, paths: Vec<PathBuf>, season: Option<u64>) -> Target {
-    Target { kind, title: "Show".into(), part: String::new(), season, library: library.to_path_buf(), paths, picture: None, refresh: None }
+    Target { kind, title: "Show".into(), part: String::new(), season, library: library.to_path_buf(), paths, picture: None, refresh: None, hold: true }
 }
 
 fn monitored(state: &Mutex<Value>, list: &str, id: u64) -> bool {

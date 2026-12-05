@@ -41,7 +41,8 @@ impl Detail {
             || self.lift.moving()
             || self.tiles_scroll.moving()
             || self.tabs_scroll.moving()
-            || self.asking_moving();
+            || self.asking_moving()
+            || self.overlays_moving();
         if animating {
             window.request_animation_frame();
         }
@@ -95,7 +96,7 @@ impl Detail {
             .child(art)
             .child(self.header(k, dx, dy, lift, arrived));
         let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
-        let page = page.children(self.trash_hint(k, dx, dy)).children(self.asking_view(k));
+        let page = page.children(self.trash_hint(k, dx, dy)).children(self.asking_view(k)).children(self.menu_view(k)).children(self.versions_view(k));
         // The page fades up out of black (and back into it) under one even
         // layer of black, so nothing on it shows through anything else.
         let page = page.when(over > 0., |page| {
@@ -216,6 +217,7 @@ impl Detail {
             Button::FromStart => ("Play from the start", None),
             Button::Episodes => ("Episodes", None),
             Button::Trash => ("Trash", None),
+            Button::Versions => ("Other versions", None),
         };
         let lavender: gpui::Hsla = rgb(LAVENDER).into();
         let rest: gpui::Hsla = rgb(SURFACE).into();

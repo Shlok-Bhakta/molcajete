@@ -369,6 +369,9 @@ enum Event {
     /// What a details page asked to put in the trash, and how it went: its
     /// name, or why not (trashing.rs).
     Trashed(Box<crate::trash::Ask>, Result<String, String>),
+    /// Another version was asked for in place of this: what is happening,
+    /// or why not (trashing.rs).
+    Swapped(Box<crate::trash::Ask>, Result<String, String>),
 }
 
 impl Home {
