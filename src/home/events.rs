@@ -185,6 +185,7 @@ impl Home {
                 }
             }
             Event::Games(shelves, finished) => self.set_game_shelves(shelves, finished),
+            Event::Trashed(ask, result) => self.on_trashed(*ask, result, cx),
             Event::Settings(page, update) => self.on_settings_update(page, *update),
             Event::Requests(page, update) => self.on_requests_update(page, *update, cx),
             Event::OpenMedia(media) => self.open_details(*media, cx),

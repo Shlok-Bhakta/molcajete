@@ -377,6 +377,7 @@ pub fn call(server: &Server, method: &str, path: &str, body: Option<Value>) -> R
     let url = format!("{}{path}", server.url);
     let response = match (method, body) {
         ("POST", Some(body)) => agent().post(&url).header("X-Api-Key", &server.key).send_json(body),
+        ("PUT", Some(body)) => agent().put(&url).header("X-Api-Key", &server.key).send_json(body),
         _ => agent().get(&url).header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
     };
     let mut response = response.map_err(|error| redact(&format!("Could not reach {}: {error}", server.url), &server.key))?;

@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod details;
+mod files;
 mod library;
 mod playback;
 
 pub use details::*;
+pub use files::*;
 pub use library::*;
 pub use playback::*;
 

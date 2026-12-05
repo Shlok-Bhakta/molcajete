@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod ahead;
+mod trashing;
 mod view;
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
@@ -94,6 +95,8 @@ pub enum Action {
     Play(Box<Media>),
     /// Nothing to go to: say why (no episodes, or not read yet).
     Say(&'static str),
+    /// Put this in the trash (asked and answered on the page).
+    Trash(Box<crate::trash::Ask>),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +112,7 @@ enum Button {
     Play,
     FromStart,
     Episodes,
+    Trash,
 }
 
 static PAGES: AtomicU64 = AtomicU64::new(1);
@@ -175,6 +179,8 @@ pub struct Detail {
     lift: Tween,
     tiles_scroll: Tween,
     tabs_scroll: Tween,
+    /// "Move it to the trash?", while it is asked.
+    asking: Option<trashing::Asking>,
 }
 
 impl Detail {
@@ -212,6 +218,7 @@ impl Detail {
             lift: Tween::new(0., motion::SLIDE),
             tiles_scroll: Tween::new(0., motion::SLIDE),
             tabs_scroll: Tween::new(0., motion::SLIDE),
+            asking: None,
         };
         match cached {
             // Opened before: shown at once as it was, and read again behind it.
@@ -521,6 +528,9 @@ impl Detail {
         if self.is_series() && self.details.is_some() {
             buttons.push(Button::Episodes);
         }
+        if self.details.is_some() {
+            buttons.push(Button::Trash);
+        }
         buttons
     }
 
@@ -550,6 +560,9 @@ impl Detail {
     pub fn nav(&mut self, nav: Nav) -> Action {
         if self.closing {
             return Action::None;
+        }
+        if self.asking.is_some() {
+            return self.asking_nav(nav);
         }
         let rows = self.rows();
         // The row focus is in can disappear (a season with no episodes).
@@ -607,6 +620,7 @@ impl Detail {
                         sound::play(Sound::Bump);
                         return Action::Say(self.empty_row_note());
                     }
+                    Some(Button::Trash) => return self.ask_to_trash(self.trash_target()),
                     None => {}
                 },
                 Row::Seasons => {
@@ -635,6 +649,7 @@ impl Detail {
                 self.close(Instant::now());
                 return Action::None;
             }
+            Nav::Secondary => return self.ask_to_trash(self.trash_target()),
             _ => {}
         }
 
@@ -780,7 +795,7 @@ mod tests {
     use super::*;
     use crate::jellyfin::{Details, Episode};
 
-    fn media(kind: &str, id: &str, series: Option<&str>) -> Media {
+    pub(super) fn media(kind: &str, id: &str, series: Option<&str>) -> Media {
         let mut item = json!({ "Id": id, "Type": kind, "Name": id });
         if let Some(series) = series {
             item["SeriesId"] = json!(series);

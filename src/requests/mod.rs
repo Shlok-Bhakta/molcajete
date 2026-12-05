@@ -12,6 +12,8 @@
 //!   page is open.
 //! - Downloads: progress, speed and time left for each download, and the
 //!   services that know about it (downloads.rs).
+//! - Trash: what was put in the trash from a details page, to put back or
+//!   delete now (trash_tab.rs, trash_view.rs; the trash itself is trash/).
 //! - Servers: each service's address and API key (servers.rs).
 //!
 //! A on any poster or request opens that title's own page over the tabs
@@ -34,6 +36,8 @@ mod news;
 mod poll;
 mod title;
 mod title_view;
+mod trash_tab;
+mod trash_view;
 mod view;
 
 use std::{
@@ -54,6 +58,7 @@ use fetch::Fetcher;
 use poll::poll_loop;
 use servers::{Service, Servers};
 use title::TitlePage;
+pub use trash_tab::TrashWhat;
 
 use crate::{
     home::backdrop::Backdrop,
@@ -86,10 +91,11 @@ pub enum Tab {
     Search,
     Requests,
     Downloads,
+    Trash,
     Servers,
 }
 
-pub const TABS: [Tab; 5] = [Tab::Discover, Tab::Search, Tab::Requests, Tab::Downloads, Tab::Servers];
+pub const TABS: [Tab; 6] = [Tab::Discover, Tab::Search, Tab::Requests, Tab::Downloads, Tab::Trash, Tab::Servers];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -98,6 +104,7 @@ impl Tab {
             Tab::Search => "Search",
             Tab::Requests => "Requests",
             Tab::Downloads => "Downloads",
+            Tab::Trash => "Trash",
             Tab::Servers => "Servers",
         }
     }
@@ -108,6 +115,7 @@ impl Tab {
             Tab::Search => 0x89b4fa,
             Tab::Requests => 0xf9e2af,
             Tab::Downloads => 0xa6e3a1,
+            Tab::Trash => 0xeba0ac,
             Tab::Servers => 0xb4befe,
         }
     }
@@ -155,6 +163,9 @@ pub enum TextFor {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Popup {
     Text { purpose: TextFor, text: String },
+    /// What to do with something in the trash (or all of it): the choice
+    /// focused, from `TrashWhat::choices`.
+    Trash { what: TrashWhat, choice: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,6 +203,10 @@ pub enum Update {
     /// The downloads, and what could not be read.
     Downloads(Vec<Download>, Vec<String>),
     Checked(Service, Result<String, String>),
+    /// What is in the trash, read again.
+    Trash(Vec<crate::trash::Entry>),
+    /// A trash job is done: what to say, and whether it went wrong.
+    TrashDone(String, bool),
 }
 
 /// What the home screen should do after a press or a piece of news.
@@ -249,6 +264,9 @@ pub struct Requests {
     downloads: Option<Vec<Download>>,
     download_errors: Vec<String>,
     download_row: usize,
+    // Trash.
+    trash: Option<Vec<crate::trash::Entry>>,
+    trash_row: usize,
     // Servers.
     servers: Arc<Mutex<Servers>>,
     server_row: usize,
@@ -304,6 +322,8 @@ impl Requests {
             downloads: None,
             download_errors: Vec::new(),
             download_row: 0,
+            trash: None,
+            trash_row: 0,
             servers: Arc::new(Mutex::new(servers::load())),
             server_row: 0,
             checks: HashMap::new(),
@@ -341,6 +361,7 @@ impl Requests {
         }
         let (server, send) = (page.jellyseerr(), page.send.clone());
         std::thread::spawn(move || send(Update::Streaming(discover::stream_tags(&server))));
+        page.read_trash();
         page.near_focus();
         page
     }

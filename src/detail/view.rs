@@ -40,7 +40,8 @@ impl Detail {
             || self.ring.moving_at(now)
             || self.lift.moving()
             || self.tiles_scroll.moving()
-            || self.tabs_scroll.moving();
+            || self.tabs_scroll.moving()
+            || self.asking_moving();
         if animating {
             window.request_animation_frame();
         }
@@ -94,6 +95,7 @@ impl Detail {
             .child(art)
             .child(self.header(k, dx, dy, lift, arrived));
         let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
+        let page = page.children(self.trash_hint(k, dx, dy)).children(self.asking_view(k));
         // The page fades up out of black (and back into it) under one even
         // layer of black, so nothing on it shows through anything else.
         let page = page.when(over > 0., |page| {
@@ -213,6 +215,7 @@ impl Detail {
             Button::Play => ("Play", code),
             Button::FromStart => ("Play from the start", None),
             Button::Episodes => ("Episodes", None),
+            Button::Trash => ("Trash", None),
         };
         let lavender: gpui::Hsla = rgb(LAVENDER).into();
         let rest: gpui::Hsla = rgb(SURFACE).into();
@@ -231,6 +234,7 @@ impl Detail {
             .children(matches!(button, Button::Resume | Button::Play | Button::FromStart).then(|| {
                 img(icon("play")).size(u(26.)).flex_none()
             }))
+            .children((button == Button::Trash).then(|| crate::icons::icon(crate::icons::Icon::Trash, u(28.), rgb(TEXT))))
             .child(div().text_size(u(32.)).text_color(rgb(TEXT)).whitespace_nowrap().child(label))
             .children(note.map(|note| div().text_size(u(25.)).text_color(rgb(SUBTEXT)).whitespace_nowrap().child(note)))
             .into_any_element()

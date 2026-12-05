@@ -317,6 +317,9 @@ adult category, and an adult title's page does not open.
   when they have a key, which adds what was not requested through Jellyseerr,
   fresher numbers and SABnzbd's speed. Items are matched by download id.
   Where no service gives a speed, it is worked out from two reads in a row.
+- **Trash:** what was put in the trash (below), the newest first, each with
+  its size and the days it has left. A on one puts it back or deletes it
+  now; the first row empties the whole trash.
 - **Servers:** each service's address and API key. A changes one on the
   on-screen keyboard. Keys are never shown again, only replaced. They are kept
   in `~/.config/molcajete/media-servers.json`, readable by this user only, and
@@ -324,6 +327,41 @@ adult category, and an adult title's page does not open.
   `MOLCAJETE_JELLYSEERR_URL` / `_KEY` (likewise `SONARR`, `RADARR`,
   `SABNZBD`), then to the service's usual port on this machine. "Check the
   connections" tries each one.
+
+### The trash
+
+Anything in the libraries can be put in the trash from its details page: the
+**Trash** button takes the whole show or movie, and **X** on a season's tab or
+an episode takes just that. A question comes up first. Its files leave the
+library at once and Jellyfin is told, so it is gone from every shelf in a few
+seconds; Requests > Trash puts it back exactly where it was (watch history
+and all: Jellyfin knows it by its path) for 30 days, after which it is
+deleted for good. Delete now, or Empty the trash, frees the space at once.
+
+- Nothing is copied: the files are moved into a hidden `.trash` folder in
+  the library folder they were in, on the same drive, so a whole show goes
+  in instantly. A `.ignore` file in it keeps Jellyfin out. Each thing has a
+  folder of its own with `entry.json` saying where every file came from,
+  written before anything moves, so a move cut short can still be put back.
+- A movie in a folder of its own, a season with its own folder, and a show
+  go folder and all; otherwise the files go with those named after them
+  (subtitles, `.nfo`, thumbnails). A library's own folder never goes.
+- Sonarr and Radarr stop watching for what went in (it is unmonitored), or
+  they would download it again; putting it back watches for it again,
+  exactly as before. They match their folders by the folder itself, not its
+  name, since Jellyfin may see a library through a bind mount. If one has a
+  key but cannot be reached, nothing moves. Something deleted from the trash
+  stays unmonitored: asking for it again on this page brings it back.
+- Put back over something downloaded again meanwhile, what is already there
+  stays, and the copy in the trash stays in the trash.
+- The trash is looked through at start-up and every hour. The trash folders
+  are remembered in `~/.local/state/molcajete/trash-places.json`.
+- The home screen needs to be able to change the library folders: on this
+  setup it is in the `media` group with the services (a session started
+  before it joined needs a new login first; until then it says it cannot
+  change that folder and moves nothing).
+- Steam games have no trash: Steam keeps no copy to put back, and moving a
+  game's files would break it. Uninstall them in Steam.
 
 `MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `discover`; `search:fog`, which
 searches and focuses the first result; `title:tv:1396` or `title:movie:603`,

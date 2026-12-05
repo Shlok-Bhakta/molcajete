@@ -22,6 +22,7 @@ mod ribbon;
 mod search;
 mod settings;
 mod sleep;
+mod trashing;
 mod video;
 mod view;
 
@@ -365,6 +366,9 @@ enum Event {
     /// for) ended in failure within moments: it did not start, if that window
     /// never showed.
     ClosedAtOnce(u64, String, String, Option<windows::Match>),
+    /// What a details page asked to put in the trash, and how it went: its
+    /// name, or why not (trashing.rs).
+    Trashed(Box<crate::trash::Ask>, Result<String, String>),
 }
 
 impl Home {
@@ -426,6 +430,7 @@ impl Home {
 
         // Downloads slow down while a game runs or a video streams.
         crate::requests::giving_way::start();
+        crate::trash::start_sweeping();
 
         // Phones casting to YouTube.
         let (casts, mut cast_stream) = unbounded();

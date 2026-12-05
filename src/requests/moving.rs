@@ -17,7 +17,7 @@ impl Requests {
             return self.title_nav(nav);
         }
         let place = |page: &Requests| (page.shelf, page.shelves.get(page.shelf).map_or(0, |shelf| shelf.at));
-        let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row, place(self));
+        let before = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.trash_row, self.server_row, place(self));
         let outcome = if !self.in_tab {
             match nav {
                 Nav::Up | Nav::Down => {
@@ -26,6 +26,9 @@ impl Requests {
                         self.tab = to;
                         self.tab_at = Instant::now();
                         self.near_focus();
+                        if self.tab() == Tab::Trash {
+                            self.read_trash();
+                        }
                     } else {
                         sound::play(Sound::Bump);
                     }
@@ -54,10 +57,11 @@ impl Requests {
                     }
                     Outcome::Stay
                 }
+                Tab::Trash => self.trash_nav(nav),
                 Tab::Servers => self.servers_nav(nav),
             }
         };
-        let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.server_row, place(self));
+        let after = (self.tab, self.in_tab, self.search_focus, self.request_row, self.download_row, self.trash_row, self.server_row, place(self));
         if after != before {
             self.moved_at = Instant::now();
             sound::play(if after.0 != before.0 || after.1 != before.1 { Sound::Shelf } else { Sound::Move });
@@ -184,6 +188,7 @@ impl Requests {
                 }
                 _ => Outcome::Stay,
             },
+            Popup::Trash { .. } => self.trash_popup_nav(nav),
         }
     }
 

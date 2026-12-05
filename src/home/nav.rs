@@ -79,6 +79,8 @@ impl Home {
                 }
                 (detail::Action::Play(_), None) => self.play_signed_out(cx),
                 (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
+                (detail::Action::Trash(ask), Some(session)) => self.trash_media(session, *ask),
+                (detail::Action::Trash(_), None) => self.play_signed_out(cx),
                 (detail::Action::None, _) => {}
             }
             cx.notify();
