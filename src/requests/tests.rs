@@ -15,53 +15,12 @@ fn results() -> Vec<Found> {
 }
 
 #[test]
-fn moving_through_the_search_tab() {
+fn the_page_starts_at_downloads_and_a_opens_a_request() {
     let mut page = page();
-    page.tab = Tab::Search.index();
-    page.nav(Nav::Right, false);
-    assert!(page.in_tab);
-    page.results = results();
-    page.looking = Looking::Found;
-    assert_eq!(page.search_focus, SearchFocus::Field);
-    for nav in [Nav::Down, Nav::Down, Nav::Down] {
-        page.nav(nav, false);
-    }
-    assert_eq!(page.search_focus, SearchFocus::Result(0));
-    page.nav(Nav::Right, false);
-    page.nav(Nav::Right, false);
-    page.nav(Nav::Right, false);
-    page.nav(Nav::Right, false);
-    // Four results: the last one is as far as it goes.
-    assert_eq!(page.search_focus, SearchFocus::Result(3));
-    // Movies only: two left, so focus goes back up to the filters.
-    page.kind = 1;
-    page.nav(Nav::Right, false);
-    assert_eq!(page.search_focus, SearchFocus::Genre);
-    assert_eq!(page.visible(), [0, 3]);
-    // Left and right go round the choices.
-    page.nav(Nav::Up, false);
-    page.nav(Nav::Left, false);
-    assert_eq!(page.kind, 0);
-    page.nav(Nav::Left, false);
-    assert_eq!(page.kind, 2);
-}
-
-#[test]
-fn the_tabs_start_at_discover_and_a_opens_a_title_from_any_list() {
-    let mut page = page();
-    assert_eq!((page.tab(), page.in_tab), (Tab::Discover, false));
-    // A result's page.
-    page.tab = Tab::Search.index();
-    page.in_tab = true;
-    page.update(Update::Found(0, Ok(results())));
-    // Its posters are asked for as the results come.
-    assert!(page.fetcher.asked(Size::Poster, "/harbor.jpg"));
-    page.search_focus = SearchFocus::Result(1);
-    page.nav(Nav::Select, false);
-    assert_eq!(page.title().map(|title| (title.key(), title.title().to_string())), Some(((MediaType::Tv, 202), "Fog Over the Bay".into())));
-    page.nav(Nav::Back, false);
+    assert_eq!(page.tab(), Tab::Downloads);
     // A request's page, with what the list knew of it.
     page.tab = Tab::Requests.index();
+    page.in_tab = true;
     let list = api::parse_requests(&serde_json::from_str(include_str!("fixtures/requests.json")).unwrap());
     page.known.lock().unwrap().insert((MediaType::Movie, 707), Found { title: "Night Ferry".into(), poster: Some("/ferry.jpg".into()), ..title::unknown(MediaType::Movie, 707) });
     page.update(Update::Tracked(0, Ok((Counts::default(), list))));
@@ -132,16 +91,6 @@ fn adult_requests_are_left_out_of_the_lists() {
     let adult = HashSet::from([(MediaType::Movie, 808)]);
     let kept: Vec<u64> = without(list, &adult).iter().map(|request| request.tmdb_id).collect();
     assert_eq!(kept, [707, 606, 101, 202]);
-}
-
-#[test]
-fn stale_search_answers_are_dropped() {
-    let mut page = page();
-    page.asked.store(3, Ordering::Relaxed);
-    page.update(Update::Found(2, Ok(results())));
-    assert!(page.results.is_empty());
-    page.update(Update::Found(3, Ok(results())));
-    assert_eq!(page.results.len(), 4);
 }
 
 #[test]

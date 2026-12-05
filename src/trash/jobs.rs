@@ -1,5 +1,5 @@
 //! Putting something in the trash from a details page, and taking it out
-//! from Requests > Trash: the trash's own work (mod.rs) with Jellyfin told
+//! from Downloads > Trash: the trash's own work (mod.rs) with Jellyfin told
 //! about it. Both run on a thread of their own.
 
 use std::path::PathBuf;

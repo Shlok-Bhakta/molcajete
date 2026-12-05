@@ -154,27 +154,6 @@ pub fn rating(item: &Value) -> Option<f32> {
     (item["voteCount"].as_u64().unwrap_or(0) >= 5 && score > 0. && score <= 10.).then_some(score)
 }
 
-/// The kinds of thing the Type filter offers. Never more than these two.
-pub const KINDS: [(&str, Option<MediaType>); 3] = [("Everything", None), ("Movies", Some(MediaType::Movie)), ("Shows", Some(MediaType::Tv))];
-
-/// The Genre filter: a name and the TMDB genre ids (movie and TV lists
-/// differ) it covers. Ordinary genres only.
-pub const GENRES: [(&str, &[u64]); 13] = [
-    ("Any genre", &[]),
-    ("Action and adventure", &[28, 12, 10759]),
-    ("Animation", &[16]),
-    ("Comedy", &[35]),
-    ("Crime", &[80]),
-    ("Documentary", &[99]),
-    ("Drama", &[18]),
-    ("Family and kids", &[10751, 10762]),
-    ("Fantasy and sci-fi", &[14, 878, 10765]),
-    ("Horror", &[27]),
-    ("Mystery and thriller", &[9648, 53]),
-    ("Romance", &[10749]),
-    ("War and western", &[10752, 10768, 37]),
-];
-
 /// One search result, if it is a show or a movie fit to offer.
 pub fn found(item: &Value) -> Option<Found> {
     let kind = MediaType::parse(item["mediaType"].as_str()?)?;
@@ -203,20 +182,6 @@ pub fn found(item: &Value) -> Option<Found> {
 
 pub fn parse_search(body: &Value) -> Vec<Found> {
     body["results"].as_array().into_iter().flatten().filter_map(found).collect()
-}
-
-/// The results that pass the Type and Genre filters (indexes into `KINDS`
-/// and `GENRES`).
-pub fn filter(results: &[Found], kind: usize, genre: usize) -> Vec<usize> {
-    let kind = KINDS.get(kind).and_then(|(_, kind)| *kind);
-    let genres = GENRES.get(genre).map_or(&[][..], |(_, ids)| *ids);
-    results
-        .iter()
-        .enumerate()
-        .filter(|(_, found)| kind.is_none_or(|kind| found.kind == kind))
-        .filter(|(_, found)| genres.is_empty() || found.genres.iter().any(|id| genres.contains(id)))
-        .map(|(index, _)| index)
-        .collect()
 }
 
 /// What the details call adds: the state as it is now, where to play it
@@ -525,24 +490,7 @@ mod tests {
             let name = name.to_lowercase();
             ["adult", "xxx", "porn", "erotic", "18+"].iter().any(|bad| name.contains(bad))
         };
-        assert!(!GENRES.iter().any(|(name, _)| words(name)));
-        assert!(!KINDS.iter().any(|(name, _)| words(name)));
         assert!(!FILTERS.iter().any(|(name, _)| words(name)));
-        // Only movies and shows can be picked.
-        assert_eq!(KINDS.iter().filter_map(|(_, kind)| *kind).collect::<Vec<_>>(), [MediaType::Movie, MediaType::Tv]);
-    }
-
-    #[test]
-    fn type_and_genre_filters() {
-        let results = parse_search(&fixture("search"));
-        assert_eq!(filter(&results, 0, 0), [0, 1, 2, 3]);
-        assert_eq!(filter(&results, 1, 0), [0, 3]);
-        assert_eq!(filter(&results, 2, 0), [1, 2]);
-        // Mystery and thriller: Harbor Lights (9648), Fog (9648), Night Ferry (53).
-        assert_eq!(filter(&results, 0, 10), [0, 1, 3]);
-        // A movie genre id and a TV one both count for Fantasy and sci-fi.
-        assert_eq!(filter(&results, 2, 8), [1]);
-        assert_eq!(filter(&results, 1, 7), Vec::<usize>::new());
     }
 
     #[test]

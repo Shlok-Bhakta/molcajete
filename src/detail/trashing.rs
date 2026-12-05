@@ -142,7 +142,7 @@ impl Detail {
         let days = trash::KEEP.as_secs() / 86400;
         let name = if asking.ask.part.is_empty() { asking.ask.title.clone() } else { format!("{}  ·  {}", asking.ask.title, asking.ask.part) };
         let rows = vec![
-            super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Requests > Trash for {days} days")), asking.yes, RED, None, k),
+            super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Downloads > Trash for {days} days")), asking.yes, RED, None, k),
             super::versions::panel_row("Cancel".into(), None, !asking.yes, LAVENDER, None, k),
         ];
         Some(super::versions::side_panel(

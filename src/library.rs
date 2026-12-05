@@ -37,7 +37,7 @@ pub struct Item {
     pub opens_apps: bool,
     /// The tile that opens the Settings page, always the last on Home.
     pub opens_settings: bool,
-    /// The tile that opens the Requests page (src/requests).
+    /// The tile that opens the Downloads page (src/requests).
     pub opens_requests: bool,
     /// For Steam games: what Steam's files say about it, for the download
     /// bar on its tile.
@@ -76,6 +76,9 @@ pub enum Kind {
     Lists,
     /// One of Jellyfin's libraries in full.
     Library,
+    /// What is popular and not in the library, from Jellyseerr
+    /// (home/discover.rs).
+    Discover,
     /// Every installed game, after the Jellyfin libraries as one more.
     GameLibrary,
 }
@@ -502,12 +505,14 @@ pub fn all_apps_tile() -> Item {
     }
 }
 
-/// The tile that opens the Requests page: ask for something new, follow
-/// what was asked for and see it download. Just before Settings.
+/// The tile that opens the Downloads page (src/requests): what is
+/// downloading, what was asked for, the trash and the servers. Finding
+/// something new and asking for it are on the search page and the
+/// popular shelves now. Just before Settings.
 pub fn requests_tile() -> Item {
     Item {
-        title: "Requests".into(),
-        line: "Browse what is out, ask for it, and watch it download".into(),
+        title: "Downloads".into(),
+        line: "What is on its way, what was asked for, and the trash".into(),
         tile: None,
         hero: None,
         command: String::new(),

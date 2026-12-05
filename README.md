@@ -207,7 +207,7 @@ searches all of Jellyfin. Before anything is typed, a show-and-movie
 search shows everything it can find as one big grid, by name ("43 in
 all"), to browse. Shows and movies come first, then episodes, then, under
 **Not in your library**, the shows and movies Jellyseerr knows that are
-not here yet: A on one opens its page (as on the Requests page) to stream
+not here yet: A on one opens its page (with Stream and Download) to stream
 it or ask for it, and B there comes back to the search. B
 puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
@@ -255,23 +255,24 @@ video (the press, mpv started or the spare used, playing, mpv in front) and
 the details page take; `MOLCAJETE_TIMING=frames` also prints every frame the
 home screen builds.
 
-## Requests and downloads
+## Finding new things, and downloads
 
-The **Requests** tile, just before Settings, opens a full-screen page with
-its tabs down the left. With a server to ask it opens straight on the
-shelves.
+What is not in the library yet is found where shows and movies are looked
+at, not in a page of its own:
 
-- **Discover:** shelves of posters from
-  [Jellyseerr](https://github.com/fallenbagel/jellyseerr) to browse:
-  trending, popular movies and shows, what is coming soon, and a few genres.
-  Up and down move between shelves, left and right along one, and more of a
-  shelf is read as focus nears its end. The focused poster's wide picture
-  comes up behind its name, year, score, genres and what it is about, once
-  focus has rested there. A corner word marks what has been asked for
-  (Requested, On its way) or is in Jellyfin already.
-- **Search:** A on the field types a name on the on-screen keyboard; the
-  results come up as posters. The Type filter picks movies or shows, the
-  Genre filter a genre.
+- **The search page** finds it as you type, under **Not in your library**
+  (see Search above).
+- **Shelves of what is popular**, after the libraries: **Trending**,
+  **Popular movies** and **Popular shows**, from
+  [Jellyseerr](https://github.com/fallenbagel/jellyseerr), each leaving
+  out what the library has. They are read at start and every half hour,
+  with their wide pictures behind the screen as on any shelf.
+
+A (or Y) on one of those opens its page alone, and B comes back.
+
+The **Downloads** tile, just before Settings, opens a full-screen page with
+its tabs down the left, starting in **Downloads** (below):
+
 - **Requests:** everything asked for, each with its poster, who asked and
   when, and where it stands: Pending, Processing, Available, Partly available
   or Declined, or its download's bar with how far, how fast and how long to
@@ -279,7 +280,7 @@ shelves.
   every five seconds while the page is open, and a request that becomes
   available raises a notice.
 
-**A on any poster or request opens that title's own page** over the tabs:
+**A title's own page** (from the search, a popular shelf or a request):
 its wide picture, age rating, year, length or seasons, score, genres, what
 it is about and who made it. Under that:
 
@@ -324,8 +325,8 @@ seconds, so to download faster meanwhile, set one of your own. A test copy
 never touches SABnzbd.
 
 Only shows and movies are ever offered: people, collections and anything
-TMDB marks as adult are dropped from every list, no shelf or filter is an
-adult category, and an adult title's page does not open.
+TMDB marks as adult are dropped from every list, no shelf is an adult
+category, and an adult title's page does not open.
 
 - **Downloads:** each download's progress, speed and time left, and which
   services know about it ("Jellyseerr → Radarr → SABnzbd"). Jellyseerr's own
@@ -378,7 +379,7 @@ Anything in the libraries can be put in the trash from its details page: the
 **Trash** button takes the whole show or movie, and *Move to the trash* in
 X's menu takes a season or an episode. A question comes up first. Its files leave the
 library at once and Jellyfin is told, so it is gone from every shelf in a few
-seconds; Requests > Trash puts it back exactly where it was (watch history
+seconds; Downloads > Trash puts it back exactly where it was (watch history
 and all: Jellyfin knows it by its path) for 30 days, after which it is
 deleted for good. Delete now, or Empty the trash, frees the space at once.
 
@@ -407,8 +408,8 @@ deleted for good. Delete now, or Empty the trash, frees the space at once.
 - Steam games have no trash: Steam keeps no copy to put back, and moving a
   game's files would break it. Uninstall them in Steam.
 
-`MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `discover`; `search:fog`, which
-searches and focuses the first result; `title:tv:1396` or `title:movie:603`,
+`MOLCAJETE_PREVIEW_REQUESTS=downloads` (or `requests`, `trash`, `servers`;
+`title:tv:1396` or `title:movie:603`,
 a title's page by its TMDB id) opens the page at start, for screenshots.
 `MOLCAJETE_TMDB_IMAGES` points picture downloads at a stand-in for TMDB's
 image server. Pictures are kept in `~/.cache/molcajete/tmdb`, which is
@@ -532,8 +533,8 @@ a dry one, so none of them can act on the TV's own copy.
 | `DEBUG` | Logs every controller move and pointer event (console-app sets it while a version is new) |
 | **Configuration** | |
 | `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
-| `JELLYSEERR_URL`, `JELLYSEERR_KEY`, `SONARR_URL`, `SONARR_KEY`, `RADARR_URL`, `RADARR_KEY`, `SABNZBD_URL`, `SABNZBD_KEY` | Media servers for the Requests page: each field one was not typed in for (a typed address can go with a key from here) |
-| `MEDIA_SERVERS` | Another servers file for the Requests page |
+| `JELLYSEERR_URL`, `JELLYSEERR_KEY`, `SONARR_URL`, `SONARR_KEY`, `RADARR_URL`, `RADARR_KEY`, `SABNZBD_URL`, `SABNZBD_KEY` | Media servers for the Downloads page and finding new things: each field one was not typed in for (a typed address can go with a key from here) |
+| `MEDIA_SERVERS` | Another servers file for the Downloads page |
 | `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr, for Other versions' quick searches |
 | `TMDB_IMAGES` | A stand-in for TMDB's poster server |
 | `STEAM_ROOT` | Another Steam folder than `~/.local/share/Steam` (a made-up one, for tests) |
@@ -556,7 +557,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
 | `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `tv`, `sleepnow` |
 | `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `tv`, `network:password` |
-| `PREVIEW_REQUESTS` | The Requests page at a tab (`discover`, `downloads`, `search:fog`) or at a title's page (`title:tv:1396`) |
+| `PREVIEW_REQUESTS` | The Downloads page at a tab (`downloads`, `requests`, `trash`, `servers`) or at a title's page (`title:tv:1396`) |
 | `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |
 | `PREVIEW_PLAYER` | The video controls over a made-up episode, no mpv: `opening`, `next`, `tracks`, `starting` |
 | `PREVIEW_KEYBOARD` | The on-screen keyboard open at start |
@@ -702,7 +703,7 @@ published it, and the home screen restarts into it the next time it is in
 front and idle: once four seconds have passed since it was last used (a
 held direction counts) or came back to the front, not while something it
 launched is still coming up (for up to a minute), and not while Settings,
-the Requests page, a details page, a search, the on-screen keyboard or a
+the Downloads page, a details page, a search, the on-screen keyboard or a
 Jellyfin sign-in code is up, nor while a video is open or its last position
 is still being reported, nor while the sleep timer runs or waits for a
 video to stop. Quick settings holds it back too, but only for ten minutes

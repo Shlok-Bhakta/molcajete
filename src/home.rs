@@ -4,6 +4,7 @@
 mod apps;
 pub(crate) mod backdrop;
 mod browse;
+mod discover;
 mod browser;
 mod cast_watch;
 mod connect;
@@ -349,6 +350,10 @@ enum Event {
     /// Fresh game shelves from Steam's files, and the games that just
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
+    /// Shelves of what is popular and not in the library (discover.rs),
+    /// and later their pictures by TMDB id.
+    Discover(Vec<(String, Vec<crate::requests::api::Found>)>),
+    DiscoverPictures(Vec<(u64, std::path::PathBuf)>),
     /// News for the Settings page from its background threads.
     /// Boxed: Settings' news is large and most events are small.
     Settings(u64, Box<crate::settings::Update>),
@@ -568,6 +573,7 @@ impl Home {
         };
         home.start_jellyfin();
         games::watch(home.events.clone());
+        discover::watch(home.events.clone());
         let events = home.events.clone();
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
         home.open_previews(cx);
