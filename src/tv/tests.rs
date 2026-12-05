@@ -160,6 +160,22 @@ fn the_power_button_is_pressed_only_after_a_fresh_look() {
 }
 
 #[test]
+fn only_a_quiet_stretch_of_looks_one_after_another_counts() {
+    let start = Instant::now();
+    let at = |secs| start + Duration::from_secs(secs);
+    let mut stretch = quiet_stretch(None, true, at(0));
+    for secs in 1..=7 {
+        stretch = quiet_stretch(stretch, true, at(secs));
+    }
+    assert_eq!(stretch, Some((at(0), at(7))));
+    // An answer from its UPnP side ends it.
+    assert_eq!(quiet_stretch(stretch, false, at(8)), None);
+    // A quiet look long after the last starts again: a TV just turned off
+    // by its remote is not taken for one quiet for minutes.
+    assert_eq!(quiet_stretch(stretch, true, at(600)), Some((at(600), at(600))));
+}
+
+#[test]
 fn a_tv_still_coming_up_is_not_taken_for_off() {
     let standby = Seen { said: Some(false), screen: false };
     assert!(already_off(standby, None));

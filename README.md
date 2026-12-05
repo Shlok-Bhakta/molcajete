@@ -492,18 +492,20 @@ The power button toggles, so it is only pressed after a fresh look: off
 only when the TV says it is on and its UPnP side answers (it goes quiet as
 the screen goes off, while the TV still says "on" for a moment), on only
 when it says standby, never twice within ten seconds, and not again after
-turning it on until it says it is on. Going to sleep waits up to 16
-seconds for the TV to be off, through a TV still coming up from a press
-just before, and no press turns it back on for 30 seconds after. A controller turning on shows up as a
+turning it on until it says it is on. Going to sleep waits for the TV
+to be off (up to 16 seconds, longer for a TV a press is still bringing
+up), and no press turns it back on for 30 seconds after. A TV that says
+"on" with its UPnP side quiet for six seconds in a row is taken as on. A controller turning on shows up as a
 new controller (an 8BitDo's receiver shows "IDLE" while its controller
 sleeps); that, or any button, turns an off TV on and then presses the TV's
 button for this machine's input, which the TV's EDID names (its HDMI-CEC
 address: `4.0.0.0` is HDMI 4). Pads made by programs (Steam's mirrors,
 the phone pads) do not count, nor controllers that say they connected as
 the home screen started or as this machine woke (a press still does). A
-TV a controller turned on with nothing pressed for five minutes after goes
-off again (kept across a restart of the home screen, and tried until it
-is off), so a controller waking in a drawer does not leave it on all night.
+TV a controller turned on with nothing more pressed for five minutes
+after goes off again (kept across a restart of the home screen, and tried
+until it is off), so a controller waking in a drawer, or a button held
+down in a bag, does not leave it on all night.
 Otherwise the TV is never turned off for being left alone: this machine
 cannot tell which input the TV shows, and it may be showing another
 box.

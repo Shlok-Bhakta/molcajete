@@ -26,9 +26,10 @@
 //!
 //! The TV is never turned off for having been left alone: this machine
 //! cannot tell which of the TV's inputs is showing, and the TV may be
-//! showing something else. The one exception is a TV turned on by a
-//! controller connecting with nothing pressed after (`UNATTENDED`): a
-//! controller that woke up in a bag must not leave the TV on all night.
+//! showing something else. The one exception is a TV a controller turned
+//! on with nothing pressed after (`UNATTENDED`): a controller that woke up
+//! in a bag, or a button held down in one, must not leave the TV on all
+//! night.
 //!
 //! A test copy leaves the TV alone unless `MOLCAJETE_TEST_TV=1`.
 
@@ -69,8 +70,16 @@ const GOING_TO_SLEEP: Duration = Duration::from_secs(30);
 /// on or this long has passed: one that boots slowly still says standby.
 const ON_SETTLE: Duration = Duration::from_secs(45);
 /// How long turning it off keeps trying: it waits out `TOGGLE_REST`, a TV
-/// still booting from a press just before, and a failed look.
+/// still booting from a press just before, and a failed look. Longer when
+/// our press to turn it on was just now (`off_patience`).
 const OFF_PATIENCE: Duration = Duration::from_secs(16);
+/// The TV says "on" with its UPnP side quiet for a moment after its own
+/// remote turned it off. Quiet for longer than this, it is on all the same
+/// (its UPnP side slow to start, or turned off).
+const QUIET_ON: Duration = Duration::from_secs(6);
+/// How long going to sleep waits for the TV: the longest `off_patience`
+/// and one more slow round with it.
+pub const SLEEP_WAIT: Duration = Duration::from_secs(70);
 /// A TV turned on by a controller is switched to this machine's input once
 /// it says it is on, if that is within this long.
 const SWITCH_WITHIN: Duration = Duration::from_secs(30);
@@ -107,8 +116,8 @@ pub struct Status {
 /// What can be asked of the TV.
 #[derive(Debug)]
 pub enum Ask {
-    /// Turn it off; says when it has been tried, if anyone waits.
-    TurnOff(Option<Sender<()>>),
+    /// Turn it off; says whether it is off, if anyone waits.
+    TurnOff(Option<Sender<bool>>),
     Volume(u8),
     Mute(bool),
     /// Find the TV and ask it to allow this machine; says how it went.
@@ -169,15 +178,18 @@ pub fn ask(ask: Ask) {
 
 /// Turns the TV off and waits until that has been tried, at most `limit`.
 /// For going to sleep: the TV goes first, while the network is still up.
-pub fn turn_off_and_wait(limit: Duration) {
+/// True once it is off, or when there is nothing to turn off.
+pub fn turn_off_and_wait(limit: Duration) -> bool {
     if !with_sleep() || ASKS.get().is_none() {
-        return;
+        return true;
     }
     let (done, wait) = mpsc::channel();
     ask(Ask::TurnOff(Some(done)));
-    if wait.recv_timeout(limit).is_err() {
-        eprintln!("molcajete: tv: not turned off in time for going to sleep");
+    let off = wait.recv_timeout(limit).unwrap_or(false);
+    if !off {
+        eprintln!("molcajete: tv: could not turn the TV off before going to sleep");
     }
+    off
 }
 
 pub fn status() -> Status {
@@ -328,6 +340,20 @@ pub(crate) fn already_off(seen: Seen, since_on_press: Option<Duration>) -> bool 
     seen.said == Some(false) && !seen.screen && since_on_press.is_none_or(|since| since >= ON_SETTLE)
 }
 
+/// The stretch of close looks that found the TV "on" with its UPnP side
+/// quiet: only looks one after another count (a gap starts it again), so a
+/// quiet look long ago never makes a TV just turned off by its remote look
+/// as if it had been on and quiet for a while.
+pub(crate) fn quiet_stretch(stretch: Option<(Instant, Instant)>, quiet: bool, now: Instant) -> Option<(Instant, Instant)> {
+    if !quiet {
+        return None;
+    }
+    match stretch {
+        Some((since, last)) if now.duration_since(last) <= Duration::from_secs(3) => Some((since, now)),
+        _ => Some((now, now)),
+    }
+}
+
 /// How long this machine has spent asleep since it started: the boot clock
 /// goes on while asleep, the monotonic one does not.
 fn asleep_so_far() -> Duration {
@@ -363,6 +389,9 @@ struct Tv {
     toggled: Option<Instant>,
     /// Our last press to turn it on, until the TV says it is on.
     pressed_on: Option<Instant>,
+    /// Since when close looks have found it saying "on" with its UPnP side
+    /// quiet (`QUIET_ON`), and when the last of them was.
+    quiet_on: Option<(Instant, Instant)>,
     /// When a controller connecting turned the TV on, until a press.
     woke_unattended: Option<Instant>,
     started: Instant,
@@ -400,6 +429,7 @@ impl Tv {
             failures: 0,
             toggled: None,
             pressed_on: None,
+            quiet_on: None,
             woke_unattended,
             started: now,
             asleep: asleep_so_far(),
@@ -485,6 +515,12 @@ impl Tv {
         let said = match samsung::device(ip) {
             Ok(device) => {
                 self.failures = 0;
+                // Turned on by its own remote (off before, no press of ours):
+                // a controller's waking from before is not this, and the
+                // five minutes must not turn it off.
+                if device.on && matches!(self.power, Power::Standby | Power::Away) && self.pressed_on.is_none() && self.woke_unattended.is_some() {
+                    self.mark_unattended(None);
+                }
                 self.power = if device.on { Power::On } else { Power::Standby };
                 if device.on {
                     self.pressed_on = None;
@@ -521,7 +557,21 @@ impl Tv {
         {
             seen.screen = samsung::screen_on(ip);
         }
+        let quiet = seen.said == Some(true) && !seen.screen;
+        self.quiet_on = quiet_stretch(self.quiet_on, quiet, Instant::now());
+        // On, with its UPnP side quiet for too long to be a TV going off:
+        // on all the same.
+        if quiet && self.quiet_on.is_some_and(|(since, _)| since.elapsed() >= QUIET_ON) {
+            seen.screen = true;
+        }
         seen
+    }
+
+    /// How long a turn-off keeps trying: long enough for a TV our press is
+    /// still bringing up to say so and be pressed off.
+    fn off_patience(&self) -> Duration {
+        let booting = self.pressed_on.or(self.toggled).map(|at| at.elapsed()).filter(|since| *since < ON_SETTLE);
+        booting.map_or(OFF_PATIENCE, |since| OFF_PATIENCE.max(ON_SETTLE - since + Duration::from_secs(5)))
     }
 
     fn take(&mut self, ask: Ask) {
@@ -531,11 +581,12 @@ impl Tv {
                 if done.is_some() {
                     self.going_to_sleep = Some(unix_now());
                 }
-                if self.turn_off(OFF_PATIENCE) {
+                let off = self.turn_off(self.off_patience());
+                if off {
                     self.mark_unattended(None);
                 }
                 if let Some(done) = done {
-                    let _ = done.send(());
+                    let _ = done.send(off);
                 }
             }
             Ask::Volume(level) => self.volume = Some(level),
@@ -585,7 +636,7 @@ impl Tv {
                     return;
                 }
                 if wakes() {
-                    self.turn_on(connected);
+                    self.turn_on();
                 }
             }
         }
@@ -593,7 +644,9 @@ impl Tv {
 
     /// The power button, if the TV is off and was not just pressed. Looked
     /// at first: what was seen a few seconds ago may have changed.
-    fn turn_on(&mut self, unattended: bool) {
+    /// Watched for five minutes after (`UNATTENDED`): the next press says
+    /// someone is there.
+    fn turn_on(&mut self) {
         let Some(paired) = self.paired.clone() else { return };
         let rested = |tv: &Tv| tv.toggled.is_none_or(|at| at.elapsed() >= TOGGLE_REST) && tv.pressed_on.is_none_or(|at| at.elapsed() >= ON_SETTLE);
         // Seen on a moment ago, or a press still settling: nothing to do,
@@ -608,7 +661,7 @@ impl Tv {
                 Ok(token) => {
                     eprintln!("molcajete: tv: turned on");
                     self.pressed_on = Some(Instant::now());
-                    self.mark_unattended(unattended.then(Instant::now));
+                    self.mark_unattended(Some(Instant::now()));
                     self.switch_input = Some(Instant::now() + SWITCH_WITHIN);
                     self.keep_token(token);
                 }
@@ -622,6 +675,7 @@ impl Tv {
             // Not listening: Wake-on-LAN is the only thing left to try.
             self.toggled = Some(Instant::now());
             samsung::wake(mac, paired.ip);
+            self.mark_unattended(Some(Instant::now()));
             self.look_soon_until = Instant::now() + Duration::from_secs(10);
         }
     }

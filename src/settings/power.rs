@@ -145,7 +145,7 @@ pub fn set_performance(mode: &str) -> Result<String, String> {
 
 pub fn sleep() -> Result<String, String> {
     // The TV goes off first, while the network is still up (tv.rs).
-    crate::tv::turn_off_and_wait(std::time::Duration::from_secs(20));
+    crate::tv::turn_off_and_wait(crate::tv::SLEEP_WAIT);
     run::change("systemctl", &["suspend"], None)
 }
 
@@ -154,7 +154,7 @@ pub fn restart() -> Result<String, String> {
 }
 
 pub fn turn_off() -> Result<String, String> {
-    crate::tv::turn_off_and_wait(std::time::Duration::from_secs(20));
+    crate::tv::turn_off_and_wait(crate::tv::SLEEP_WAIT);
     run::change("systemctl", &["poweroff"], None)
 }
 
