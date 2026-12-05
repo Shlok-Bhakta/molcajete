@@ -174,6 +174,19 @@ fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Recei
     Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?))
 }
 
+/// Pads that say they connected this soon after gilrs started are the ones
+/// that were already there.
+const PADS_SETTLING: Duration = Duration::from_secs(20);
+
+/// Whether a pad that just connected is a controller someone turned on: one
+/// of the real ones in the kernel's list, which leaves out what programs
+/// make (Steam's mirrors of a real pad, the phone pads, test pads) but
+/// keeps Bluetooth ones (controllers.rs).
+fn someone_arrived(name: &str) -> bool {
+    let name = crate::settings::controllers::tidy(name);
+    crate::settings::controllers::read().iter().any(|pad| pad.name == name)
+}
+
 /// How often the grab on the pads is brought in line with what is in front.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
 /// For this long after a pad's last event its thread wakes every 30 ms (a
@@ -456,6 +469,8 @@ fn read_pads(
         }
     };
     let debug = std::env::var_os("MOLCAJETE_DEBUG").is_some();
+    // From when gilrs started (it can take retries): see `PADS_SETTLING`.
+    let pads_since = Instant::now();
     let mut pads: HashMap<PadId, Pad> = HashMap::new();
     let mut grabbed = false;
     // Pads this thread holds exclusively, and the file it holds each through.
@@ -549,6 +564,8 @@ fn read_pads(
                 Ev::Pressed(button) => {
                     pad.down.insert(button);
                     pad.pressed_at = Some(now);
+                    // Someone at a controller: an off TV comes on (tv.rs).
+                    crate::tv::ask(crate::tv::Ask::Pad(false));
                 }
                 Ev::Released(button) => {
                     pad.down.remove(&button);
@@ -558,6 +575,15 @@ fn read_pads(
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                         pad_files();
+                        // A controller turned on (its receiver shows it as a
+                        // new pad) turns the TV on. Not the pads gilrs finds
+                        // as it starts, nor ones a program made (tv.rs).
+                        if event == Ev::Connected
+                            && pads_since.elapsed() >= PADS_SETTLING
+                            && gilrs.as_ref().is_some_and(|gilrs| someone_arrived(gilrs.gamepad(id).os_name()))
+                        {
+                            crate::tv::ask(crate::tv::Ask::Pad(true));
+                        }
                     };
                     if debug {
                         eprintln!("molcajete: pad {id:?} {event:?}");

@@ -16,6 +16,7 @@ impl Settings {
             Section::Controllers => self.controller_rows(),
             Section::Sound => self.sound_rows(),
             Section::Picture => self.picture_rows(),
+            Section::Tv => self.tv_rows(),
             Section::Power => self.power_rows(),
             Section::Storage => self.storage_rows(),
             Section::Activity => vec![Row::new(Key::Graphs, "", Kind::Graphs)],

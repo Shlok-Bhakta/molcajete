@@ -84,6 +84,8 @@ left and right change it.
   out, a playing video is stopped first, so Jellyfin keeps its place, and
   the machine sleeps. If the machine sleeps another way while the timer
   runs, the timer is off when it wakes.
+- **Turn off TV**, once a TV is connected (Settings > TV): the TV goes off
+  and this machine stays on. Any button on a controller turns it back on.
 - **All settings** opens the Settings page, and **Sleep now** sleeps after a
   second A. Where the machine's configuration forbids sleep (logind's
   `CanSuspend` is "no" or "na"), Sleep now and the sleep timer say Off
@@ -91,7 +93,7 @@ left and right change it.
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
-`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `sleepnow`) opens
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `tv`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
 with that many seconds left (in a test copy only), for screenshots. A test
 copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
@@ -134,6 +136,15 @@ a device's battery stand quieter on the right.
   reads the TV's EDID for HDR10 or HLG and asks the compositor for colour
   management (`wp_color_manager_v1`). On labwc 0.9 it is not available: the
   TV and the NVIDIA driver can do HDR, but labwc cannot send it yet.
+- **TV:** the TV this machine is plugged into, over the home network (a
+  Samsung TV from 2016 on). "Connect to the TV" finds it and asks it to
+  allow this machine; the TV asks on its own screen, and Allow is chosen
+  with the TV's remote. Then: whether it is on, the TV's own volume (0 to
+  100, steps of one, while it is on) and mute, "Turn on with a controller"
+  (a controller turning on, or any button, turns an off TV on and switches
+  it to this machine's input), "Turn off with this machine" (sleep, the
+  sleep timer and Turn off take the TV with them), Turn off the TV, and
+  Forget this TV. Both switches start on. See [The TV](#the-tv).
 - **Power:** the battery, where charging stops, the laptop's performance
   mode (MSI's msi-ec driver), sleep, restart and turn off (each asks first),
   and restarting the home screen. The charge limit row says when the battery
@@ -464,6 +475,45 @@ threads or open files keep growing. `nix develop` brings grim, wtype and
 wlr-randr for them; labwc comes from the system, since packaging it would
 pull a desktop's worth into the shell.
 
+### The TV
+
+The home screen drives a Samsung TV (Tizen, 2016 on) over the network, as
+the TV's phone app does: what it is and whether it is on from
+`http://<tv>:8001/api/v2/`, its remote's buttons over a websocket on port
+8002 (with the token the TV gives once Allow is chosen on its screen), and
+its volume over UPnP on port 9197. Two settings on the TV make it work:
+
+- **Power On with Mobile** (Settings > All Settings > Connection > Network >
+  Expert Settings): the TV keeps listening while it is off, so it can be
+  turned on. Without it, it can only be turned off.
+- **IP Remote**, on the same page, where the TV has it.
+
+The power button toggles, so it is only pressed after a fresh look: off
+only when the TV says it is on and its UPnP side answers (it goes quiet as
+the screen goes off, while the TV still says "on" for a moment), on only
+when it says standby, never twice within ten seconds, and not again after
+turning it on until it says it is on. Going to sleep waits for the TV
+to be off (up to 16 seconds, longer for a TV a press is still bringing
+up), and no press turns it back on for 30 seconds after. A TV that says
+"on" with its UPnP side quiet for six seconds in a row is taken as on. A controller turning on shows up as a
+new controller (an 8BitDo's receiver shows "IDLE" while its controller
+sleeps); that, or any button, turns an off TV on and then presses the TV's
+button for this machine's input, which the TV's EDID names (its HDMI-CEC
+address: `4.0.0.0` is HDMI 4). Pads made by programs (Steam's mirrors,
+the phone pads) do not count, nor controllers that say they connected as
+the home screen started or as this machine woke (a press still does). A
+TV a controller turned on with nothing more pressed for five minutes
+after goes off again (kept across a restart of the home screen, and tried
+until it is off), so a controller waking in a drawer, or a button held
+down in a bag, does not leave it on all night.
+Otherwise the TV is never turned off for being left alone: this machine
+cannot tell which input the TV shows, and it may be showing another
+box.
+
+The pairing is kept in `~/.local/state/molcajete/tv.json`, readable only
+by this user. A test copy leaves the TV alone unless `MOLCAJETE_TEST_TV=1`
+(it then reads the TV, and changes it only when told to on its pages).
+
 ### Environment switches
 
 Every `MOLCAJETE_*` variable, in one place. The `PREVIEW_` ones only act in
@@ -491,13 +541,16 @@ a dry one, so none of them can act on the TV's own copy.
 | `TIMING` | `1`: how long start-up, requests and pages take; `frames`: every frame too |
 | `SOUND_OUT` | In `cargo test` only: a folder the sound test also writes every interface sound to, as WAV files |
 | `TEST_HEALTH` | Lets a dry copy set aside its cache after a crash (ARCHITECTURE's Starting up) |
+| `TEST_TV` | `1`: a test copy drives the TV too (it leaves it alone otherwise) |
+| `TV_FILE` | Another file for the TV's pairing than `~/.local/state/molcajete/tv.json` |
+| `LIVE_TV` | In `cargo test -- --ignored` only: a pairing file, for `live_tv` (reads, presses nothing) and `live_tv_cycle` (on, muted, put back, off) |
 | `PIPE_TEST` | In `cargo test` only, internal: the DevTools pipe test runs itself again alone with it |
 | `BIN` | For `scripts/headless-shot.sh` and `scripts/soak.sh`: the binary to run (`target/debug/molcajete` and `target/release/molcajete` by default) |
 | **Screenshots and tests** (`PREVIEW_`) | |
 | `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
-| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `sleepnow` |
-| `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `network:password` |
+| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `tv`, `sleepnow` |
+| `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `tv`, `network:password` |
 | `PREVIEW_REQUESTS` | The Requests page at a tab (`discover`, `downloads`, `search:fog`) or at a title's page (`title:tv:1396`) |
 | `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |
 | `PREVIEW_PLAYER` | The video controls over a made-up episode, no mpv: `opening`, `next`, `tracks`, `starting` |

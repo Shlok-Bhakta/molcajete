@@ -11,18 +11,20 @@ pub enum Section {
     Controllers,
     Sound,
     Picture,
+    Tv,
     Power,
     Storage,
     Activity,
     About,
 }
 
-pub const SECTIONS: [Section; 9] = [
+pub const SECTIONS: [Section; 10] = [
     Section::Network,
     Section::Bluetooth,
     Section::Controllers,
     Section::Sound,
     Section::Picture,
+    Section::Tv,
     Section::Power,
     Section::Storage,
     Section::Activity,
@@ -37,6 +39,7 @@ impl Section {
             Section::Controllers => "Controllers",
             Section::Sound => "Sound",
             Section::Picture => "Picture",
+            Section::Tv => "TV",
             Section::Power => "Power",
             Section::Storage => "Storage",
             Section::Activity => "Activity",
@@ -52,6 +55,7 @@ impl Section {
             Section::Controllers => 0xcba6f7,
             Section::Sound => 0xa6e3a1,
             Section::Picture => 0xf9e2af,
+            Section::Tv => 0xf5c2e7,
             Section::Power => 0xf38ba8,
             Section::Storage => 0x94e2d5,
             Section::Activity => 0xfab387,
@@ -66,7 +70,8 @@ impl Section {
             Section::Bluetooth => Icon::Bluetooth,
             Section::Controllers => Icon::Gamepad,
             Section::Sound => Icon::Volume,
-            Section::Picture => Icon::Tv,
+            Section::Picture => Icon::Monitor,
+            Section::Tv => Icon::Tv,
             Section::Power => Icon::Power,
             Section::Storage => Icon::HardDrive,
             Section::Activity => Icon::Activity,
@@ -117,6 +122,15 @@ pub enum Key {
     Restart,
     TurnOff,
     RestartHome,
+    /// The TV: what it is and whether it is on, and its rows.
+    TvState,
+    TvPair,
+    TvVolume,
+    TvMute,
+    TvWake,
+    TvWithSleep,
+    TvOff,
+    TvForget,
     Drive(String),
     /// One thing that uses a drive's space: its name and the drive.
     Part(String, u64),
@@ -236,6 +250,7 @@ pub struct State {
     pub storage: Option<system::Storage>,
     pub about: Option<system::About>,
     pub pads: Option<Vec<controllers::Pad>>,
+    pub tv: Option<crate::tv::Status>,
 }
 
 /// News for the page from its background threads. A few a second at most,
@@ -255,6 +270,8 @@ pub enum Update {
     /// rest of About is slow to read and read once.
     Updater(Option<crate::update::Status>),
     Pads(Vec<controllers::Pad>),
+    /// What the TV thread knows (tv.rs).
+    Tv(crate::tv::Status),
     /// A new sample for the graphs.
     Stats,
     /// A change finished: the row it was for, and how it went.
@@ -296,7 +313,8 @@ pub(super) mod part {
     pub const STORAGE: u32 = 32;
     pub const ABOUT: u32 = 64;
     pub const PADS: u32 = 128;
-    pub const ALL: u32 = 255;
+    pub const TV: u32 = 256;
+    pub const ALL: u32 = 511;
 }
 
 /// What the home screen should do after a press on the page.
@@ -334,6 +352,7 @@ pub enum Act {
     Pick(PickFor, usize),
     KeepPicture,
     RevertPicture,
+    TvForget,
 }
 
 impl Act {
@@ -351,6 +370,7 @@ impl Act {
                 | Act::Sleep
                 | Act::Restart
                 | Act::TurnOff
+                | Act::TvForget
         )
     }
 }

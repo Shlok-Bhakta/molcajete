@@ -11,11 +11,15 @@ use serde::{Deserialize, Serialize};
 pub struct Prefs {
     /// The interface sounds.
     pub sounds: bool,
+    /// The TV comes on when a controller connects or a button is pressed.
+    pub tv_wake: bool,
+    /// The TV goes off when this machine sleeps or turns off.
+    pub tv_with_sleep: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true }
+        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true }
     }
 }
 
@@ -46,15 +50,32 @@ fn save(prefs: &Prefs) {
 
 /// Applies what was saved, at start.
 pub fn apply() {
-    crate::sound::set_enabled(load().sounds);
+    let prefs = load();
+    crate::sound::set_enabled(prefs.sounds);
+    crate::tv::set_choices(prefs.tv_wake, prefs.tv_with_sleep);
 }
 
-pub fn save_sounds(on: bool) {
+/// Changes one choice and keeps the others as saved.
+fn change(edit: impl FnOnce(&mut Prefs)) {
     // A test copy leaves the owner's choices alone.
     if super::run::dry() {
         return;
     }
-    save(&Prefs { sounds: on });
+    let mut prefs = load();
+    edit(&mut prefs);
+    save(&prefs);
+}
+
+pub fn save_sounds(on: bool) {
+    change(|prefs| prefs.sounds = on);
+}
+
+pub fn save_tv(wake: bool, with_sleep: bool) {
+    crate::tv::set_choices(wake, with_sleep);
+    change(|prefs| {
+        prefs.tv_wake = wake;
+        prefs.tv_with_sleep = with_sleep;
+    });
 }
 
 #[cfg(test)]
@@ -65,8 +86,12 @@ mod tests {
     fn missing_or_broken_settings_are_the_defaults() {
         assert_eq!(parse(""), Prefs::default());
         assert_eq!(parse("{"), Prefs::default());
-        assert_eq!(parse("{}"), Prefs { sounds: true });
-        assert_eq!(parse(r#"{"sounds": false, "later": 3}"#), Prefs { sounds: false });
+        assert_eq!(parse("{}"), Prefs::default());
+        assert_eq!(parse(r#"{"sounds": false, "later": 3}"#), Prefs { sounds: false, ..Prefs::default() });
+        // Kept from before the TV's choices: they start on.
+        let old = parse(r#"{"sounds": false}"#);
+        assert!(old.tv_wake && old.tv_with_sleep);
+        assert_eq!(parse(r#"{"tv_wake": false}"#), Prefs { tv_wake: false, ..Prefs::default() });
     }
 
     #[test]

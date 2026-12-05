@@ -2,7 +2,8 @@
 //! button opens over whatever the home screen shows, like a TV's own quick
 //! menu. The things worth changing from the couch without going into
 //! Settings: the volume, mute, where the sound goes (a Bluetooth headset,
-//! say), the sleep timer, and sleeping now. Settings itself is one row away.
+//! say), the sleep timer, turning the TV off (once it is paired, tv.rs) and
+//! sleeping now. Settings itself is one row away.
 //!
 //! True black with a thin line around it; focus is a short coloured mark
 //! and brighter words, as on the Settings page.
@@ -60,6 +61,7 @@ pub(super) enum Row {
     Output,
     Timer,
     Settings,
+    TurnOffTv,
     SleepNow,
 }
 
@@ -72,6 +74,7 @@ impl Row {
             "output" => Row::Output,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
+            "tv" => Row::TurnOffTv,
             "sleepnow" => Row::SleepNow,
             _ => return None,
         })
@@ -96,6 +99,8 @@ pub(super) struct Quick {
     /// What logind says about sleeping (`SLEEP_ASKING`...): when it is off,
     /// Sleep now says so instead of offering it.
     sleep: Arc<AtomicU8>,
+    /// A TV is paired and run from here: "Turn off TV" has a row.
+    tv: bool,
 }
 
 impl Quick {
@@ -106,7 +111,11 @@ impl Quick {
         if outputs > 1 {
             rows.push(Row::Output);
         }
-        rows.extend([Row::Timer, Row::Settings, Row::SleepNow]);
+        rows.extend([Row::Timer, Row::Settings]);
+        if self.tv {
+            rows.push(Row::TurnOffTv);
+        }
+        rows.push(Row::SleepNow);
         rows
     }
 
@@ -185,6 +194,7 @@ impl Home {
             volume_wanted,
             alive,
             sleep,
+            tv: crate::tv::paired(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
@@ -346,6 +356,11 @@ impl Home {
                     Row::Settings if nav == Nav::Select => {
                         self.close_quick();
                         self.open_settings(cx);
+                    }
+                    Row::TurnOffTv if nav == Nav::Select => {
+                        sound::play(Sound::Select);
+                        self.put_quick_away();
+                        crate::tv::ask(crate::tv::Ask::TurnOff(None));
                     }
                     Row::SleepNow if nav == Nav::Select => {
                         let sleep = quick.sleep.load(Ordering::Relaxed);
@@ -519,6 +534,7 @@ impl Home {
                 ("Sleep timer", sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
             }
             Row::Settings => ("All settings", None, text(if focused { "›".into() } else { String::new() })),
+            Row::TurnOffTv => ("Turn off TV", None, text(if focused { "›".into() } else { String::new() })),
             Row::SleepNow if sleep_off => {
                 ("Sleep now", Some("This machine's settings don't allow it".to_string()), text("Off".into()))
             }

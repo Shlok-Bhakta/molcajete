@@ -10,6 +10,8 @@
 //! - Sound: the output, the volume, mute and the interface sounds.
 //! - Picture: resolution, refresh rate, scale and variable refresh, each
 //!   tried first and kept only if A is pressed in time.
+//! - TV: the TV itself over the network (tv.rs): pairing, turning it off,
+//!   its own volume, and whether a controller turns it on and sleep off.
 //! - Power: the battery and its charge limit, the performance mode, sleep,
 //!   restart and turn off.
 //! - Storage, Activity (live graphs of the machine's load) and About.
@@ -109,6 +111,8 @@ pub struct Settings {
     /// The volume as last set here, and when: reads that come back before
     /// it has settled are older than it.
     volume: Option<(f32, Instant)>,
+    /// The same for the TV's own volume.
+    tv_volume: Option<(u8, Instant)>,
     volume_wanted: Arc<Mutex<Option<f32>>>,
     /// Choices set here and not read back yet (charge limit, performance).
     /// By the words of the choice, since the choices can change under it.
@@ -151,6 +155,7 @@ impl Settings {
             scroll: Tween::new(0., MOVE_TIME),
             list_scroll: Tween::new(0., MOVE_TIME),
             volume: None,
+            tv_volume: None,
             volume_wanted: Arc::new(Mutex::new(None)),
             chosen: Vec::new(),
             send: Arc::new(send),
@@ -249,6 +254,7 @@ impl Settings {
     pub fn stop(&self) {
         self.alive.store(false, Ordering::Relaxed);
         bluetooth::stop_scan();
+        crate::tv::want_volume(false);
     }
 
     fn close(&mut self) -> Outcome {
@@ -319,6 +325,15 @@ impl Settings {
                 }
             }
             Update::Pads(pads) => self.state.pads = Some(pads),
+            Update::Tv(mut tv) => {
+                // A read from before the last change here would undo the slider.
+                if let (Some((level, at)), Some((shown, _))) = (self.tv_volume, tv.volume.as_mut())
+                    && at.elapsed() < VOLUME_SETTLE
+                {
+                    *shown = level;
+                }
+                self.state.tv = Some(tv);
+            }
             Update::Stats => {}
             Update::Done(done) => self.done(done),
         }
@@ -458,6 +473,7 @@ fn parts_for(section: Section) -> u32 {
         Section::Controllers => part::PADS | part::BLUETOOTH,
         Section::Sound => part::AUDIO,
         Section::Picture => part::DISPLAY,
+        Section::Tv => part::TV,
         Section::Power => part::POWER,
         Section::Storage => part::STORAGE,
         Section::Activity => 0,
@@ -475,6 +491,7 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
     // Each Wi-Fi profile's network name, read once while this page is open.
     let mut ssids = std::collections::HashMap::new();
     let mut counts = storage::rounds();
+    let mut tv_seen = None;
     while alive.load(Ordering::Relaxed) {
         let mut wanted = refresh.swap(0, Ordering::Relaxed);
         // A count of what uses the drives finished: show it.
@@ -502,6 +519,14 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
         }
         if wanted & part::POWER != 0 && live() {
             send(Update::Power(power::read()));
+        }
+        // The TV thread's news is in memory: looked at every round while
+        // its section is up, and sent on when it changed.
+        let tv_shown = section == Section::Tv && live();
+        crate::tv::want_volume(tv_shown);
+        if (wanted & part::TV != 0 || tv_shown) && live() && (wanted & part::TV != 0 || tv_seen != Some(crate::tv::changes())) {
+            tv_seen = Some(crate::tv::changes());
+            send(Update::Tv(crate::tv::status()));
         }
         if wanted & part::PADS != 0 && live() {
             send(Update::Pads(controllers::read()));

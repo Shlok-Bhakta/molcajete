@@ -99,6 +99,9 @@ impl Settings {
     }
 
     pub(super) fn slide(&mut self, key: &Key, value: f32, by: i32) {
+        if *key == Key::TvVolume {
+            return self.slide_tv(value, by);
+        }
         if *key != Key::Volume {
             return;
         }
@@ -113,6 +116,22 @@ impl Settings {
         }
         *self.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(to);
         // The move sound plays at the new volume: a way to hear it.
+        sound::play(Sound::Move);
+    }
+
+    /// The TV's own volume, a step of one on its 0 to 100.
+    fn slide_tv(&mut self, value: f32, by: i32) {
+        let level = (value * 100.).round() as i32;
+        let to = (level + by).clamp(0, 100) as u8;
+        if to as i32 == level {
+            sound::play(Sound::Bump);
+            return;
+        }
+        self.tv_volume = Some((to, Instant::now()));
+        if let Some(Some((shown, _))) = self.state.tv.as_mut().map(|tv| tv.volume.as_mut()) {
+            *shown = to;
+        }
+        crate::tv::ask(crate::tv::Ask::Volume(to));
         sound::play(Sound::Move);
     }
 
@@ -206,6 +225,22 @@ impl Settings {
                 vec![("Turn off".into(), Act::TurnOff)],
             ),
             (Key::RestartHome, _) => return self.act(Act::RestartHome),
+            (Key::TvPair, _) => {
+                self.spawn(row.key.clone(), "Looking for the TV…".into(), "Connected to the TV".into(), part::TV, Failed::Say, || {
+                    let (answer, wait) = std::sync::mpsc::channel();
+                    crate::tv::ask(crate::tv::Ask::Pair(answer));
+                    wait.recv_timeout(crate::tv::samsung::ALLOW_WAIT + Duration::from_secs(15)).map_err(|_| "The TV did not answer".to_string())?
+                });
+            }
+            (Key::TvOff, _) => {
+                sound::play(Sound::Select);
+                crate::tv::ask(crate::tv::Ask::TurnOff(None));
+            }
+            (Key::TvForget, _) => self.ask(
+                "Forget this TV?",
+                vec!["Controllers stop turning it on, and its rows go. Connecting again asks on the TV's screen.".into()],
+                vec![("Forget".into(), Act::TvForget)],
+            ),
             _ => sound::play(Sound::Bump),
         }
         Outcome::Stay
@@ -245,6 +280,21 @@ impl Settings {
                     audio.muted = !on;
                 }
                 self.spawn(key.clone(), String::new(), String::new(), part::AUDIO, Failed::Say, move || audio::set_mute(!on));
+            }
+            Key::TvMute => {
+                if let Some(Some((_, muted))) = self.state.tv.as_mut().map(|tv| tv.volume.as_mut()) {
+                    *muted = !on;
+                }
+                sound::play(Sound::Select);
+                crate::tv::ask(crate::tv::Ask::Mute(!on));
+            }
+            Key::TvWake => {
+                sound::play(Sound::Select);
+                prefs::save_tv(!on, crate::tv::with_sleep());
+            }
+            Key::TvWithSleep => {
+                sound::play(Sound::Select);
+                prefs::save_tv(crate::tv::wakes(), !on);
             }
             Key::UiSounds => {
                 sound::set_enabled(!on);
@@ -542,6 +592,12 @@ impl Settings {
                 }
             }
             Act::Pick(pick, choice) => self.pick(pick, choice),
+            Act::TvForget => {
+                sound::play(Sound::Select);
+                crate::tv::ask(crate::tv::Ask::Forget);
+                self.refresh.fetch_or(part::TV, Ordering::Relaxed);
+                self.say("Forgot the TV", false);
+            }
             Act::KeepPicture => {
                 sound::play(Sound::Select);
                 self.end_popup();
