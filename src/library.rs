@@ -42,6 +42,9 @@ pub struct Item {
     /// For Steam games: what Steam's files say about it, for the download
     /// bar on its tile.
     pub game: Option<steam::Game>,
+    /// A show or movie that is not in the library: A opens its page to
+    /// stream or ask for it (search's "Not in your library").
+    pub request: Option<Box<crate::requests::api::Found>>,
 }
 
 #[derive(Clone)]
@@ -138,6 +141,7 @@ fn installed_apps() -> Vec<(crate::apps::App, Item)> {
                 opens_apps: false,
                 opens_settings: false,
         opens_requests: false,
+        request: None,
                 game: None,
             };
             (app, item)
@@ -259,6 +263,7 @@ fn apps() -> Vec<Item> {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: None,
     };
     vec![
@@ -405,6 +410,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: Some(game.clone()),
     }
 }
@@ -446,6 +452,7 @@ pub fn connect_jellyfin() -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: None,
     }
 }
@@ -468,6 +475,7 @@ pub fn search_tile(shelf: &str) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: None,
     }
 }
@@ -489,6 +497,7 @@ pub fn all_apps_tile() -> Item {
         opens_apps: true,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: None,
     }
 }
@@ -511,6 +520,7 @@ pub fn requests_tile() -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: true,
+        request: None,
         game: None,
     }
 }
@@ -544,6 +554,7 @@ pub fn settings_tile() -> Item {
         opens_apps: false,
         opens_settings: true,
         opens_requests: false,
+        request: None,
         game: None,
     }
 }
@@ -616,6 +627,45 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, kind: Kind) -> Shelf {
 }
 
 /// A tile for something from Jellyfin.
+/// A show or movie found on Jellyseerr that is not in the library, as a
+/// search result: its wide picture when it is downloaded already.
+pub fn request_item(found: crate::requests::api::Found, tile: Option<PathBuf>) -> Item {
+    let mut line = vec![found.kind.word().to_string()];
+    line.extend(found.year.clone());
+    line.push(request_words(found.state).to_string());
+    Item {
+        title: found.title.clone(),
+        line: line.join("  ·  "),
+        tile: tile.clone(),
+        hero: tile,
+        command: String::new(),
+        window: None,
+        is_running_game: false,
+        brand: None,
+        media: None,
+        connects_jellyfin: false,
+        opens_search: false,
+        opens_apps: false,
+        opens_settings: false,
+        opens_requests: false,
+        request: Some(Box::new(found)),
+        game: None,
+    }
+}
+
+/// Where something not in the library stands, under its search tile.
+fn request_words(state: crate::requests::api::State) -> &'static str {
+    use crate::requests::api::State;
+    match state {
+        State::New | State::Declined | State::Failed => "Stream or ask for it",
+        State::Pending => "Asked for, waiting for approval",
+        State::Processing => "On its way",
+        State::Partial => "Partly here",
+        State::Available => "Here",
+        State::Blocked => "Can't be asked for",
+    }
+}
+
 pub fn media_item(media: crate::jellyfin::Media) -> Item {
     Item {
         title: media.title.clone(),
@@ -632,6 +682,7 @@ pub fn media_item(media: crate::jellyfin::Media) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        request: None,
         game: None,
     }
 }

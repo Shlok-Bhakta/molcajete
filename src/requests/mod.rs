@@ -294,6 +294,9 @@ pub struct Requests {
     alive: Arc<AtomicBool>,
     /// Set to read requests and downloads again now.
     poll_now: Arc<AtomicBool>,
+    /// Opened for one title only (from the home screen's search): no tabs
+    /// under it, and the page goes when its last title page does.
+    alone: bool,
     pub id: u64,
 }
 
@@ -346,6 +349,7 @@ impl Requests {
             send: Arc::new(send),
             alive: Arc::new(AtomicBool::new(true)),
             poll_now: Arc::new(AtomicBool::new(false)),
+            alone: false,
             id: Self::next_id(),
         }
     }
@@ -370,6 +374,15 @@ impl Requests {
         std::thread::spawn(move || send(Update::Streaming(discover::stream_tags(&server))));
         page.read_trash();
         page.near_focus();
+        page
+    }
+
+    /// Opens page number `id` on one title's page alone, found elsewhere
+    /// (the home screen's search): B on it closes the whole page.
+    pub fn open_alone(id: u64, send: impl Fn(Update) + Send + Sync + 'static, found: Found) -> Requests {
+        let mut page = Requests::open(id, send);
+        page.alone = true;
+        page.open_title(found);
         page
     }
 

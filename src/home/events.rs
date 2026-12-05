@@ -87,6 +87,8 @@ impl Home {
             }
             Event::Pictures(pictures) => self.apply_pictures(pictures),
             Event::Found(asked, result) => self.on_found(asked, result),
+            Event::FoundMore(asked, found) => self.on_found_more(asked, found),
+            Event::MorePictures(asked, pictures) => self.on_more_pictures(asked, pictures),
             // Reloading watch data is right whichever playback stopped.
             Event::Player(playback, PlayerEvent::Stopped) => {
                 // The stopped video's last position has reached Jellyfin:

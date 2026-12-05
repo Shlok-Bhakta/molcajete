@@ -38,6 +38,8 @@ impl Home {
             Looking::Found if search.results.is_empty() => String::new(),
             Looking::Found if search.scope == Scope::Apps && search.results.len() == 1 => "1 app".into(),
             Looking::Found if search.scope == Scope::Apps => format!("{} apps", search.results.len()),
+            // Everything, before anything is typed.
+            Looking::Found if search.query.trim().is_empty() => format!("{} in all", search.results.len()),
             Looking::Found if search.results.len() == 1 => "1 found".into(),
             Looking::Found => format!("{} found", search.results.len()),
             Looking::Failed(_) => "Search failed".into(),
@@ -241,7 +243,13 @@ impl Home {
             if grown < 1. {
                 window.request_animation_frame();
             }
-            let rows = lines[..count].iter().enumerate().map(|(index, line)| {
+            // Rows well above the screen are not drawn: a whole library is
+            // hundreds of rows. Those just above stay while they scroll away.
+            // As far back as a glide can trail (`move_to` jumps beyond it).
+            let first = start.saturating_sub(4).min(count);
+            let skipped = if first == 0 { 0. } else { height(&lines[..first]) + ROW_GAP };
+            let rows = lines[first..count].iter().enumerate().map(|(index, line)| {
+                let index = index + first;
                 div()
                     .flex_none()
                     .opacity(if index >= shown { partial } else if index >= grew_from { grown } else { 1. })
@@ -255,7 +263,7 @@ impl Home {
             });
             div()
                 .relative()
-                .top(u(-scroll))
+                .top(u(skipped - scroll))
                 .opacity(fresh)
                 .flex()
                 .flex_col()
