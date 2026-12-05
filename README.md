@@ -488,16 +488,22 @@ its volume over UPnP on port 9197. Two settings on the TV make it work:
   turned on. Without it, it can only be turned off.
 - **IP Remote**, on the same page, where the TV has it.
 
-The power button toggles, so it is only pressed after looking: off only
-when the TV says it is on, on only when it says it is in standby, and
-never twice within ten seconds. A controller turning on shows up as a
+The power button toggles, so it is only pressed after a fresh look: off
+only when the TV says it is on and its UPnP side answers (it goes quiet as
+the screen goes off, while the TV still says "on" for a moment), on only
+when it says standby, never twice within ten seconds, and not again after
+turning it on until it says it is on. Going to sleep waits up to 16
+seconds for the TV to be off, through a TV still coming up from a press
+just before, and no press turns it back on for 30 seconds after. A controller turning on shows up as a
 new controller (an 8BitDo's receiver shows "IDLE" while its controller
 sleeps); that, or any button, turns an off TV on and then presses the TV's
 button for this machine's input, which the TV's EDID names (its HDMI-CEC
-address: `4.0.0.0` is HDMI 4). Steam's virtual controllers and the
-controllers already there when the home screen starts do not count. A TV a
-controller turned on with nothing pressed for five minutes after goes off
-again, so a controller waking in a drawer does not leave it on all night.
+address: `4.0.0.0` is HDMI 4). Pads made by programs (Steam's mirrors,
+the phone pads) do not count, nor controllers that say they connected as
+the home screen started or as this machine woke (a press still does). A
+TV a controller turned on with nothing pressed for five minutes after goes
+off again (kept across a restart of the home screen, and tried until it
+is off), so a controller waking in a drawer does not leave it on all night.
 Otherwise the TV is never turned off for being left alone: this machine
 cannot tell which input the TV shows, and it may be showing another
 box.

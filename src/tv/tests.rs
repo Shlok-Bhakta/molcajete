@@ -130,21 +130,44 @@ fn the_wake_packet_is_six_ffs_and_sixteen_addresses() {
 }
 
 #[test]
-fn the_power_button_is_pressed_only_after_looking() {
+fn the_power_button_is_pressed_only_after_a_fresh_look() {
     let rested = Some(Duration::from_secs(60));
     let just = Some(Duration::from_secs(2));
-    // On only from off; off only from on.
-    assert!(may_turn_on(Power::Standby, None));
-    assert!(may_turn_on(Power::Away, rested));
-    assert!(!may_turn_on(Power::On, None));
-    assert!(!may_turn_on(Power::Unknown, None));
-    assert!(may_turn_off(Power::On, rested));
-    assert!(!may_turn_off(Power::Standby, None));
-    assert!(!may_turn_off(Power::Away, None));
-    assert!(!may_turn_off(Power::Unknown, None));
-    // Never twice in quick succession: the TV still says "on" just after.
-    assert!(!may_turn_on(Power::Standby, just));
-    assert!(!may_turn_off(Power::On, just));
+    let on = Seen { said: Some(true), screen: true };
+    let standby = Seen { said: Some(false), screen: false };
+    let silent = Seen { said: None, screen: false };
+    // Just turned off by its own remote: it still says "on", but its screen
+    // (UPnP) is gone.
+    let going = Seen { said: Some(true), screen: false };
+    // On only from standby; off only from on.
+    assert!(may_turn_on(standby, None, None));
+    assert!(!may_turn_on(on, None, None));
+    assert!(!may_turn_on(going, None, None));
+    // A look that failed decides nothing: an old "on" or "standby" is not
+    // trusted with a button that toggles.
+    assert!(!may_turn_on(silent, None, None));
+    assert!(!may_turn_off(silent, None));
+    assert!(may_turn_off(on, rested));
+    assert!(!may_turn_off(standby, None));
+    assert!(!may_turn_off(going, None));
+    // Never twice in quick succession.
+    assert!(!may_turn_on(standby, just, None));
+    assert!(!may_turn_off(on, just));
+    // A slow boot still says standby after our press: not pressed again
+    // (which would turn it back off) until it has had time.
+    assert!(!may_turn_on(standby, rested, Some(Duration::from_secs(20))));
+    assert!(may_turn_on(standby, rested, Some(ON_SETTLE)));
+}
+
+#[test]
+fn a_tv_still_coming_up_is_not_taken_for_off() {
+    let standby = Seen { said: Some(false), screen: false };
+    assert!(already_off(standby, None));
+    // Our press to turn it on was a moment ago: it may be booting, so going
+    // to sleep must wait and turn it off, not leave it.
+    assert!(!already_off(standby, Some(Duration::from_secs(5))));
+    assert!(!already_off(Seen { said: None, screen: false }, None));
+    assert!(!already_off(Seen { said: Some(true), screen: true }, None));
 }
 
 #[test]
@@ -208,6 +231,8 @@ fn live_tv() {
     let paired = parse_paired(&std::fs::read_to_string(path).unwrap()).expect("a pairing");
     let device = device(paired.ip).expect("the TV answers");
     println!("{} {} on={}", device.name, device.model, device.on);
+    let asked = Instant::now();
+    println!("screen on: {} ({} ms)", screen_on(paired.ip), asked.elapsed().as_millis());
     let token = hello(paired.ip, &paired.token).expect("let in with the token");
     println!("let in, token {}", if token.as_deref() == Some(paired.token.as_str()) { "the same" } else { "new or none" });
     if device.on {

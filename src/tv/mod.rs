@@ -56,9 +56,21 @@ const TOGGLE_REST: Duration = Duration::from_secs(10);
 /// A TV a controller turned on, with nothing pressed since, goes off again
 /// after this long.
 const UNATTENDED: Duration = Duration::from_secs(5 * 60);
-/// Controllers connecting this soon after start are the ones that were
-/// already there (a restart of the home screen), not someone arriving.
+/// Controllers connecting this soon after start, or after this machine
+/// woke, are the ones that were already there coming back, not someone
+/// arriving. (A press still counts.)
 const SETTLING: Duration = Duration::from_secs(20);
+const AFTER_WAKING: Duration = Duration::from_secs(30);
+/// After the TV was turned off for this machine going to sleep, no press
+/// turns it on for this long (of the wall clock, which goes on while
+/// asleep): a press as it goes to sleep must not bring the TV back.
+const GOING_TO_SLEEP: Duration = Duration::from_secs(30);
+/// After pressing power to turn it on, not again until the TV says it is
+/// on or this long has passed: one that boots slowly still says standby.
+const ON_SETTLE: Duration = Duration::from_secs(45);
+/// How long turning it off keeps trying: it waits out `TOGGLE_REST`, a TV
+/// still booting from a press just before, and a failed look.
+const OFF_PATIENCE: Duration = Duration::from_secs(16);
 /// A TV turned on by a controller is switched to this machine's input once
 /// it says it is on, if that is within this long.
 const SWITCH_WITHIN: Duration = Duration::from_secs(30);
@@ -163,7 +175,9 @@ pub fn turn_off_and_wait(limit: Duration) {
     }
     let (done, wait) = mpsc::channel();
     ask(Ask::TurnOff(Some(done)));
-    let _ = wait.recv_timeout(limit);
+    if wait.recv_timeout(limit).is_err() {
+        eprintln!("molcajete: tv: not turned off in time for going to sleep");
+    }
 }
 
 pub fn status() -> Status {
@@ -283,14 +297,57 @@ pub(crate) fn edid_input(edid: &[u8]) -> Option<u8> {
     })
 }
 
-/// Whether a press of the power button now would turn the TV on: wanted,
-/// off, and not just pressed.
-pub(crate) fn may_turn_on(power: Power, since_toggle: Option<Duration>) -> bool {
-    matches!(power, Power::Standby | Power::Away) && since_toggle.is_none_or(|since| since >= TOGGLE_REST)
+/// What a fresh look found, for deciding on the power button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The TV's own answer, just now (none when it did not answer).
+    pub said: Option<bool>,
+    /// Whether its UPnP side answered: only while the screen is really on
+    /// (it says "on" for a moment after its own remote turned it off).
+    pub screen: bool,
 }
 
-pub(crate) fn may_turn_off(power: Power, since_toggle: Option<Duration>) -> bool {
-    power == Power::On && since_toggle.is_none_or(|since| since >= TOGGLE_REST)
+/// Whether to press power to turn the TV on: it said standby just now,
+/// its screen is not up, and no press of ours is still settling.
+pub(crate) fn may_turn_on(seen: Seen, since_toggle: Option<Duration>, since_on_press: Option<Duration>) -> bool {
+    seen.said == Some(false)
+        && !seen.screen
+        && since_toggle.is_none_or(|since| since >= TOGGLE_REST)
+        && since_on_press.is_none_or(|since| since >= ON_SETTLE)
+}
+
+/// Whether to press power to turn the TV off: it said on just now and its
+/// screen answers, and the last press was a while ago.
+pub(crate) fn may_turn_off(seen: Seen, since_toggle: Option<Duration>) -> bool {
+    seen.said == Some(true) && seen.screen && since_toggle.is_none_or(|since| since >= TOGGLE_REST)
+}
+
+/// Whether the TV is already off, so there is nothing to turn off: it says
+/// standby and no press of ours to turn it on may still be bringing it up.
+pub(crate) fn already_off(seen: Seen, since_on_press: Option<Duration>) -> bool {
+    seen.said == Some(false) && !seen.screen && since_on_press.is_none_or(|since| since >= ON_SETTLE)
+}
+
+/// How long this machine has spent asleep since it started: the boot clock
+/// goes on while asleep, the monotonic one does not.
+fn asleep_so_far() -> Duration {
+    let clock = |id| {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(id, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    };
+    clock(libc::CLOCK_BOOTTIME).saturating_sub(clock(libc::CLOCK_MONOTONIC))
+}
+
+/// Where a controller's waking of the TV is kept until a press, so the
+/// five-minute check outlives a restart of the home screen. In the runtime
+/// folder: a reboot forgets it, as it should.
+fn woken_path() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("molcajete-tv-woken"))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// Whether a TV a controller turned on has been left alone long enough to
@@ -304,9 +361,17 @@ struct Tv {
     power: Power,
     failures: u32,
     toggled: Option<Instant>,
+    /// Our last press to turn it on, until the TV says it is on.
+    pressed_on: Option<Instant>,
     /// When a controller connecting turned the TV on, until a press.
     woke_unattended: Option<Instant>,
     started: Instant,
+    /// Time asleep as last seen, and when this machine last woke.
+    asleep: Duration,
+    woke: Option<Instant>,
+    /// When the TV was turned off for this machine going to sleep (unix
+    /// seconds: the wall clock goes on while asleep).
+    going_to_sleep: Option<u64>,
     /// A volume asked for and not yet set.
     volume: Option<u8>,
     /// Turned on by a controller: switch to this machine's input once it is
@@ -323,7 +388,49 @@ impl Tv {
             let (name, model) = (paired.name.clone(), paired.model.clone());
             publish(|status| status.paired = Some((name, model)));
         }
-        Tv { paired, power: Power::Unknown, failures: 0, toggled: None, woke_unattended: None, started: now, volume: None, switch_input: None, look_soon_until: now }
+        // A waking with no press since, from before a restart: its five
+        // minutes go on from when it was.
+        let woke_unattended = woken_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .map(|at| now.checked_sub(Duration::from_secs(unix_now().saturating_sub(at)).min(UNATTENDED)).unwrap_or(now));
+        Tv {
+            paired,
+            power: Power::Unknown,
+            failures: 0,
+            toggled: None,
+            pressed_on: None,
+            woke_unattended,
+            started: now,
+            asleep: asleep_so_far(),
+            woke: None,
+            going_to_sleep: None,
+            volume: None,
+            switch_input: None,
+            look_soon_until: now,
+        }
+    }
+
+    /// Notices this machine having slept since the last time.
+    fn notice_waking(&mut self) {
+        let asleep = asleep_so_far();
+        if asleep > self.asleep + Duration::from_secs(2) {
+            self.woke = Some(Instant::now());
+        }
+        self.asleep = asleep;
+    }
+
+    fn mark_unattended(&mut self, at: Option<Instant>) {
+        self.woke_unattended = at;
+        let Some(path) = woken_path() else { return };
+        match at {
+            Some(_) => {
+                let _ = std::fs::write(path, unix_now().to_string());
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     fn run(mut self, asks: mpsc::Receiver<Ask>) {
@@ -344,12 +451,19 @@ impl Tv {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     looked = Instant::now();
-                    self.look();
+                    self.notice_waking();
+                    let seen = self.look();
                     self.switch_input();
+                    // Off by other means: nothing left to watch for.
+                    if self.woke_unattended.is_some() && already_off(seen, self.pressed_on.map(|at| at.elapsed())) {
+                        self.mark_unattended(None);
+                    }
                     if left_alone(self.woke_unattended, self.power, Instant::now()) {
                         eprintln!("molcajete: tv: turned on by a controller and left alone, turning it off");
-                        self.woke_unattended = None;
-                        self.turn_off();
+                        // Tried again at the next look until it is off.
+                        if self.turn_off(Duration::ZERO) {
+                            self.mark_unattended(None);
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -362,23 +476,29 @@ impl Tv {
     }
 
     /// Looks at the TV: on, standby or away, and its volume when wanted.
-    fn look(&mut self) {
+    /// Says what this look itself found, for the power button.
+    fn look(&mut self) -> Seen {
         let Some(ip) = self.ip() else {
             publish(|status| status.power = Power::Unknown);
-            return;
+            return Seen { said: None, screen: false };
         };
-        match samsung::device(ip) {
+        let said = match samsung::device(ip) {
             Ok(device) => {
                 self.failures = 0;
                 self.power = if device.on { Power::On } else { Power::Standby };
+                if device.on {
+                    self.pressed_on = None;
+                }
+                Some(device.on)
             }
             Err(_) => {
                 self.failures += 1;
                 if self.failures >= AWAY_AFTER {
                     self.power = Power::Away;
                 }
+                None
             }
-        }
+        };
         let volume = if self.power == Power::On && WANT_VOLUME.load(Ordering::Relaxed) { samsung::volume(ip).ok() } else { None };
         let power = self.power;
         publish(|status| {
@@ -388,13 +508,32 @@ impl Tv {
                 status.volume = volume;
             }
         });
+        Seen { said, screen: volume.is_some() }
+    }
+
+    /// `look`, and when the TV answered, whether its screen is really up
+    /// (its UPnP side answers only then): before the power button.
+    fn look_closely(&mut self) -> Seen {
+        let mut seen = self.look();
+        if let Some(ip) = self.ip()
+            && seen.said.is_some()
+            && !seen.screen
+        {
+            seen.screen = samsung::screen_on(ip);
+        }
+        seen
     }
 
     fn take(&mut self, ask: Ask) {
         match ask {
             Ask::TurnOff(done) => {
-                self.woke_unattended = None;
-                self.turn_off();
+                // For going to sleep: no press brings it back meanwhile.
+                if done.is_some() {
+                    self.going_to_sleep = Some(unix_now());
+                }
+                if self.turn_off(OFF_PATIENCE) {
+                    self.mark_unattended(None);
+                }
                 if let Some(done) = done {
                     let _ = done.send(());
                 }
@@ -431,12 +570,18 @@ impl Tv {
                 });
             }
             Ask::Pad(connected) => {
-                if !connected {
-                    self.woke_unattended = None;
+                self.notice_waking();
+                if !connected && self.woke_unattended.is_some() {
+                    self.mark_unattended(None);
                 }
-                // The controllers already there when the home screen started
-                // say they connected: nobody arrived.
-                if connected && self.started.elapsed() < SETTLING {
+                // Going to sleep: a press on the way must not bring it back.
+                if self.going_to_sleep.is_some_and(|at| unix_now().saturating_sub(at) < GOING_TO_SLEEP.as_secs()) {
+                    return;
+                }
+                // The controllers already there when the home screen started,
+                // or coming back as this machine wakes, say they connected:
+                // nobody arrived.
+                if connected && (self.started.elapsed() < SETTLING || self.woke.is_some_and(|at| at.elapsed() < AFTER_WAKING)) {
                     return;
                 }
                 if wakes() {
@@ -450,33 +595,34 @@ impl Tv {
     /// at first: what was seen a few seconds ago may have changed.
     fn turn_on(&mut self, unattended: bool) {
         let Some(paired) = self.paired.clone() else { return };
-        if !may_turn_on(self.power, self.toggled.map(|at| at.elapsed())) {
+        let rested = |tv: &Tv| tv.toggled.is_none_or(|at| at.elapsed() >= TOGGLE_REST) && tv.pressed_on.is_none_or(|at| at.elapsed() >= ON_SETTLE);
+        // Seen on a moment ago, or a press still settling: nothing to do,
+        // without asking the TV at every press.
+        if self.power == Power::On || self.power == Power::Unknown || !rested(self) {
             return;
         }
-        self.look();
-        match self.power {
-            Power::Standby => {
-                self.toggled = Some(Instant::now());
-                match samsung::press(paired.ip, &paired.token, "KEY_POWER") {
-                    Ok(token) => {
-                        eprintln!("molcajete: tv: turned on");
-                        self.woke_unattended = unattended.then(Instant::now);
-                        self.switch_input = Some(Instant::now() + SWITCH_WITHIN);
-                        self.keep_token(token);
-                    }
-                    Err(error) => eprintln!("molcajete: tv: could not turn on: {error}"),
+        let seen = self.look_closely();
+        if may_turn_on(seen, self.toggled.map(|at| at.elapsed()), self.pressed_on.map(|at| at.elapsed())) {
+            self.toggled = Some(Instant::now());
+            match samsung::press(paired.ip, &paired.token, "KEY_POWER") {
+                Ok(token) => {
+                    eprintln!("molcajete: tv: turned on");
+                    self.pressed_on = Some(Instant::now());
+                    self.mark_unattended(unattended.then(Instant::now));
+                    self.switch_input = Some(Instant::now() + SWITCH_WITHIN);
+                    self.keep_token(token);
                 }
-                self.look_soon_until = Instant::now() + Duration::from_secs(10);
+                Err(error) => eprintln!("molcajete: tv: could not turn on: {error}"),
             }
+            self.look_soon_until = Instant::now() + Duration::from_secs(10);
+        } else if seen.said.is_none()
+            && self.power == Power::Away
+            && let Some(mac) = &paired.mac
+        {
             // Not listening: Wake-on-LAN is the only thing left to try.
-            Power::Away => {
-                if let Some(mac) = &paired.mac {
-                    self.toggled = Some(Instant::now());
-                    samsung::wake(mac, paired.ip);
-                    self.look_soon_until = Instant::now() + Duration::from_secs(10);
-                }
-            }
-            Power::On | Power::Unknown => {}
+            self.toggled = Some(Instant::now());
+            samsung::wake(mac, paired.ip);
+            self.look_soon_until = Instant::now() + Duration::from_secs(10);
         }
     }
 
@@ -504,28 +650,42 @@ impl Tv {
         }
     }
 
-    /// The power button, if the TV is on and was not just pressed.
-    fn turn_off(&mut self) {
-        let Some(paired) = self.paired.clone() else { return };
-        self.look();
-        if !may_turn_off(self.power, self.toggled.map(|at| at.elapsed())) {
-            return;
-        }
-        self.toggled = Some(Instant::now());
-        match samsung::press(paired.ip, &paired.token, "KEY_POWER") {
-            Ok(token) => {
-                eprintln!("molcajete: tv: turned off");
-                self.keep_token(token);
-                // Seen as standby at once, not "on" for the next few seconds.
-                self.power = Power::Standby;
-                publish(|status| {
-                    status.power = Power::Standby;
-                    status.volume = None;
-                });
+    /// The power button, once a fresh look says the TV is on and the last
+    /// press was a while ago. Keeps trying for up to `patience`: through
+    /// `TOGGLE_REST`, a TV still coming up from a press of ours, a failed
+    /// look. True once it is off (pressed, or found off).
+    fn turn_off(&mut self, patience: Duration) -> bool {
+        let Some(paired) = self.paired.clone() else { return false };
+        let until = Instant::now() + patience;
+        loop {
+            let seen = self.look_closely();
+            if may_turn_off(seen, self.toggled.map(|at| at.elapsed())) {
+                self.toggled = Some(Instant::now());
+                match samsung::press(paired.ip, &paired.token, "KEY_POWER") {
+                    Ok(token) => {
+                        eprintln!("molcajete: tv: turned off");
+                        self.keep_token(token);
+                        self.pressed_on = None;
+                        self.switch_input = None;
+                        // Seen as standby at once, not "on" for the next few seconds.
+                        self.power = Power::Standby;
+                        publish(|status| {
+                            status.power = Power::Standby;
+                            status.volume = None;
+                        });
+                        self.look_soon_until = Instant::now() + Duration::from_secs(10);
+                        return true;
+                    }
+                    Err(error) => eprintln!("molcajete: tv: could not turn off: {error}"),
+                }
+            } else if already_off(seen, self.pressed_on.map(|at| at.elapsed())) {
+                return true;
             }
-            Err(error) => eprintln!("molcajete: tv: could not turn off: {error}"),
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_secs(1));
         }
-        self.look_soon_until = Instant::now() + Duration::from_secs(10);
     }
 
     fn set_volume(&mut self) {

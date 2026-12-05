@@ -161,7 +161,7 @@ impl Socket {
         self.tls.get_ref().set_read_timeout(Some(limit)).map_err(|error| error.to_string())?;
         let until = Instant::now() + limit;
         loop {
-            let text = self.receive().map_err(|error| if error.contains("timed out") || error.contains("WouldBlock") {
+            let text = self.receive().map_err(|error| if ["timed out", "WouldBlock", "temporarily unavailable", "os error 11"].iter().any(|words| error.contains(words)) {
                 "Nobody answered the TV's question".to_string()
             } else {
                 error
@@ -411,6 +411,18 @@ fn soap(ip: IpAddr, action: &str, args: &str) -> Result<String, String> {
         .send(body)
         .map_err(|error| error.to_string())?;
     answer.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|error| error.to_string())
+}
+
+/// Whether the TV's UPnP side answers, which it does only while the screen
+/// is on: a second opinion before the power button, since the TV still
+/// says "on" for a moment after its own remote turned it off.
+pub fn screen_on(ip: IpAddr) -> bool {
+    ureq::get(format!("http://{}/dmr", host(ip, 9197)))
+        .config()
+        .timeout_global(Some(Duration::from_millis(1500)))
+        .build()
+        .call()
+        .is_ok()
 }
 
 /// The TV's own volume (0 to 100) and whether it is muted.
