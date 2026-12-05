@@ -156,22 +156,41 @@ impl Detail {
         ))
     }
 
-    /// "(X) Move to trash" in the corner, for the season tabs and episodes
-    /// (the buttons have the Trash button).
-    pub(super) fn trash_hint(&self, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
-        if self.asking.is_some() || self.menu.is_some() || self.versions.is_some() || self.row == Row::Buttons || self.trash_target().is_none() {
-            return None;
-        }
-        let words = "Other versions or the trash";
+    /// The clock in the corner, as on every full page, and what the
+    /// buttons do along the bottom: A for what is focused, X for other
+    /// versions or the trash, B back. Not while a panel is up (it has its
+    /// own).
+    pub(super) fn corner_and_hints(&self, k: f32, dx: f32, dy: f32) -> Vec<AnyElement> {
         let u = |x: f32| px(x * k);
-        Some(
-            div()
-                .absolute()
-                .right(u(72. - dx))
-                .top(u(40. + dy))
-                .child(icons::hints([(&[icons::Button::X][..], words)], u(24.), rgb(SUBTEXT)))
-                .into_any_element(),
-        )
+        let clock = div()
+            .absolute()
+            .right(u(96. - dx))
+            .top(u(48. + dy))
+            .text_size(u(40.))
+            .text_color(rgb(SUBTEXT))
+            .child(crate::home::wall_clock())
+            .into_any_element();
+        if self.asking.is_some() || self.menu.is_some() || self.versions.is_some() {
+            return vec![clock];
+        }
+        use icons::Button as Pad;
+        let mut hints: Vec<(&[Pad], &str)> = Vec::new();
+        match self.row {
+            Row::Buttons => hints.push((&[Pad::A], "choose")),
+            Row::Seasons => hints.push((&[Pad::LeftRight], "season")),
+            Row::Episodes => hints.push((&[Pad::A], "play")),
+        }
+        if self.trash_target().is_some() {
+            hints.push((&[Pad::X], "other versions or the trash"));
+        }
+        hints.push((&[Pad::B], "back"));
+        let foot = div()
+            .absolute()
+            .right(u(96. - dx))
+            .top(u(1000. + dy))
+            .child(icons::hints(hints, u(26.), rgb(SUBTEXT)))
+            .into_any_element();
+        vec![clock, foot]
     }
 }
 

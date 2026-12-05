@@ -28,6 +28,11 @@ mod view;
 
 use corner::{clock, clock_at};
 
+/// The time of day, for pages outside the home screen's own (a details page).
+pub(crate) fn wall_clock() -> String {
+    clock()
+}
+
 use std::{
     sync::{
         Arc,

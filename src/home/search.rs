@@ -709,6 +709,16 @@ impl Home {
                     search.move_to(to);
                 }
             }
+            // Y: a result's page, an episode's too, as on the shelves.
+            (Some(index), Nav::Details) => {
+                if let Some(media) = search.results.get(index).and_then(|item| item.media.clone()) {
+                    sound::play(Sound::Select);
+                    self.open_details(media, cx);
+                } else if let Some(found) = search.results.get(index).and_then(|item| item.request.clone()) {
+                    sound::play(Sound::Select);
+                    self.open_request_title(*found, cx);
+                }
+            }
             // X on a result still opening gives up on it, so A can retry.
             (Some(index), Nav::Secondary) => {
                 if let Some(item) = search.results.get(index).cloned()
@@ -726,6 +736,12 @@ impl Home {
                     return;
                 }
                 match item.media.clone() {
+                    // As on the shelves: an episode plays, a show or movie
+                    // opens its page (Y opens an episode's).
+                    Some(media) if media.kind == "Episode" => match self.jellyfin.clone() {
+                        Some(session) => self.play(session, media, cx),
+                        None => self.jellyfin_not_yet(),
+                    },
                     Some(media) => self.open_details(media, cx),
                     // A game or an app starts, and the page goes: coming
                     // back finds the home screen, with the search kept.

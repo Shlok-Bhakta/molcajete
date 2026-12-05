@@ -88,12 +88,14 @@ impl Requests {
         }
 
         let like = (!page.similar.is_empty()).then(|| self.title_like(page, front, k, dx, dy));
-        let hint = match (front, page.row) {
-            (false, _) => "",
-            (true, Row::Seasons) => "A tick or untick    B back",
-            (true, Row::Like) => "A open    B back",
-            (true, Row::Buttons) if buttons.is_empty() => "B back",
-            (true, Row::Buttons) => "A choose    B back",
+        use crate::icons::Button as Pad;
+        const BACK: (&[Pad], &str) = (&[Pad::B], "back");
+        let hint: Vec<(&[Pad], &str)> = match (front, page.row) {
+            (false, _) => Vec::new(),
+            (true, Row::Seasons) => vec![(&[Pad::A], "tick or untick"), BACK],
+            (true, Row::Like) => vec![(&[Pad::A], "open"), BACK],
+            (true, Row::Buttons) if buttons.is_empty() => vec![BACK],
+            (true, Row::Buttons) => vec![(&[Pad::A], "choose"), BACK],
         };
         let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(30.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
         let foot = div()
@@ -105,7 +107,7 @@ impl Requests {
             .justify_between()
             .items_center()
             .child(note.unwrap_or_else(div))
-            .child(div().text_size(u(24.)).text_color(rgb(OVERLAY)).child(hint));
+            .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)));
 
         div()
             .absolute()

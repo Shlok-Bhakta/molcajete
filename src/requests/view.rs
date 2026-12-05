@@ -434,23 +434,27 @@ impl Requests {
 
     fn foot_view(&self, k: f32, dx: f32, dy: f32) -> Div {
         let u = |x: f32| px(x * k);
-        let hint = match (&self.popup, self.in_tab, self.tab()) {
-            (Some(Popup::Text { .. }), _, _) => "Start or A saves    B cancels",
-            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => "A choose    B cancel",
-            (None, false, _) => "A open    B close",
-            (None, true, Tab::Discover) => "A open its page    B back",
+        use crate::icons::Button;
+        const BACK: (&[Button], &str) = (&[Button::B], "back");
+        const OPEN: (&[Button], &str) = (&[Button::A], "open");
+        const CHANGE: (&[Button], &str) = (&[Button::LeftRight], "change");
+        let hint: Vec<(&[Button], &str)> = match (&self.popup, self.in_tab, self.tab()) {
+            (Some(Popup::Text { .. }), _, _) => vec![(&[Button::A], "save"), (&[Button::B], "cancel")],
+            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => vec![(&[Button::A], "choose"), (&[Button::B], "cancel")],
+            (None, false, _) => vec![OPEN, (&[Button::B], "close")],
+            (None, true, Tab::Discover) => vec![OPEN, BACK],
             (None, true, Tab::Search) => match self.search_focus {
-                SearchFocus::Field => "A type    B back",
-                SearchFocus::Kind | SearchFocus::Genre => "Left and right change it    B back",
-                SearchFocus::Result(_) => "A open its page    B back",
+                SearchFocus::Field => vec![(&[Button::A], "type"), BACK],
+                SearchFocus::Kind | SearchFocus::Genre => vec![CHANGE, BACK],
+                SearchFocus::Result(_) => vec![OPEN, BACK],
             },
-            (None, true, Tab::Requests) if self.request_row == 0 => "Left and right change it    B back",
-            (None, true, Tab::Requests) => "A open its page    B back",
-            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => "A stop it    B back",
-            (None, true, Tab::Downloads) => "B back",
-            (None, true, Tab::Trash) if self.trash_rows() == 0 => "B back",
-            (None, true, Tab::Trash) => "A choose    B back",
-            (None, true, Tab::Servers) => "A change    B back",
+            (None, true, Tab::Requests) if self.request_row == 0 => vec![CHANGE, BACK],
+            (None, true, Tab::Requests) => vec![OPEN, BACK],
+            (None, true, Tab::Downloads) if self.downloads.as_ref().is_some_and(|items| !items.is_empty()) => vec![(&[Button::A], "stop or swap"), BACK],
+            (None, true, Tab::Downloads) => vec![BACK],
+            (None, true, Tab::Trash) if self.trash_rows() == 0 => vec![BACK],
+            (None, true, Tab::Trash) => vec![(&[Button::A], "choose"), BACK],
+            (None, true, Tab::Servers) => vec![(&[Button::A], "change"), BACK],
         };
         let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(32.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
         div()
@@ -462,7 +466,7 @@ impl Requests {
             .justify_between()
             .items_center()
             .child(note.unwrap_or_else(div))
-            .child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child(hint))
+            .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)))
     }
 
     fn popup_view(&self, k: f32, dx: f32, dy: f32, hue: u32) -> Option<AnyElement> {

@@ -394,23 +394,39 @@ pub fn searchable(term: &str) -> bool {
 /// (by its id) or in all of them. Series and movies come first, then
 /// episodes, each with its own picture and its place in the show
 /// ("S1:E3  ·  Name"). Pictures not in the cache are left for `fetch_tile`.
+///
+/// Shows and movies are asked for apart from episodes, both at once: asked
+/// together under one limit, a common word ("the") filled it with episodes
+/// and no show came back at all.
 pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Vec<Media>> {
     if !searchable(term) {
         return Ok(Vec::new());
     }
     let user = &session.user_id;
     let token = Some(session.token.as_str());
-    let reply = get(
-        &format!(
-            "/Items?userId={user}&searchTerm={}{}&recursive=true&includeItemTypes=Series,Movie,Episode&isMissing=false\
-             &limit=40&{LISTED_FIELDS}",
-            encode(term),
-            library.map(|id| format!("&parentId={}", encode(id))).unwrap_or_default(),
-        ),
-        token,
-    )?;
-    let mut found: Vec<Media> = list(&reply["Items"])
+    let ask = |types: &str, limit: u32| {
+        get(
+            &format!(
+                "/Items?userId={user}&searchTerm={}{}&recursive=true&includeItemTypes={types}&isMissing=false\
+                 &limit={limit}&{LISTED_FIELDS}",
+                encode(term),
+                library.map(|id| format!("&parentId={}", encode(id))).unwrap_or_default(),
+            ),
+            token,
+        )
+    };
+    let (titles, episodes) = std::thread::scope(|scope| {
+        let episodes = scope.spawn(|| ask("Episode", SEARCH_EPISODES));
+        let titles = ask("Series,Movie", SEARCH_TITLES);
+        (titles, episodes.join().unwrap_or_else(|_| Err("The search stopped".into())))
+    });
+    // Shows and movies are what is looked for: without them there is no
+    // answer. Episodes that could not be read are left out.
+    let titles = titles?;
+    let episodes = episodes.unwrap_or(Value::Null);
+    let mut found: Vec<Media> = list(&titles["Items"])
         .iter()
+        .chain(list(&episodes["Items"]).iter())
         .filter_map(|item| {
             let mut found = media(item, token, false)?;
             if found.kind == "Episode" {
@@ -434,6 +450,10 @@ pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Ve
     found.sort_by_key(|media| media.kind == "Episode");
     Ok(found)
 }
+
+/// How many shows and movies, and episodes, a search brings at most.
+const SEARCH_TITLES: u32 = 30;
+const SEARCH_EPISODES: u32 = 30;
 
 /// Percent-encodes text for a URL query.
 pub(super) fn encode(text: &str) -> String {
