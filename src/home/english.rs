@@ -72,30 +72,26 @@ impl Home {
         }
     }
 
-    /// What the notice up adds to its words: "Y opens it", on "Now in
-    /// English" while Y would (not under Settings, Quick settings or
-    /// Downloads, which take Y).
+    /// What the notice up adds to its words: "Y opens it", while Y would.
     pub(super) fn english_hint(&self) -> &'static str {
-        let arrived = self.english_ready.is_some() && self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED);
-        if arrived && !self.covered() { "  ·  Y opens it" } else { "" }
+        if self.english_offered() { "  ·  Y opens it" } else { "" }
     }
 
-    /// Whether a page the show's page cannot open over is in front.
-    fn covered(&self) -> bool {
-        self.quick_in_front() || self.settings_in_front() || self.requests_in_front()
+    /// Whether Y opens the show now: "Now in English" is up (not on its way
+    /// out), and no page that takes Y is in front (Settings, Quick settings,
+    /// Downloads). The hint and the press both go by it.
+    fn english_offered(&self) -> bool {
+        let up = self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED && notice.since.elapsed() < NOTICE_TIME);
+        let covered = self.quick_in_front() || self.settings_in_front() || self.requests_in_front();
+        self.english_ready.is_some() && up && !covered
     }
 
     /// Y while "Now in English" is up: opens that show.
     pub(super) fn open_english_ready(&mut self) -> bool {
+        if !self.english_offered() {
+            return false;
+        }
         let Some((series, title)) = self.english_ready.clone() else { return false };
-        let up = self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED && notice.since.elapsed() < NOTICE_TIME);
-        if self.covered() {
-            return false;
-        }
-        if !up {
-            self.english_ready = None;
-            return false;
-        }
         let Some(session) = self.jellyfin.clone() else { return false };
         let item = serde_json::json!({ "Id": series, "Type": "Series", "Name": title });
         let Some(media) = jellyfin::media(&item, None, false) else { return false };
