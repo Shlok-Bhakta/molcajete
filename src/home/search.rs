@@ -1244,7 +1244,9 @@ impl Home {
                 if !search.placed && !keyboard && search.focus.is_none() && search.chip.is_none() && !search.results.is_empty() {
                     search.focus = Some(0);
                 }
-                search.placed = true;
+                // Placed once there is something to place it on (pages the
+                // filters left empty do not count).
+                search.placed |= !search.results.is_empty();
             }
             // A later page failing leaves what is there (when there is any).
             Err(error) if page <= 1 || search.results.is_empty() => search.looking = Looking::Failed(error),

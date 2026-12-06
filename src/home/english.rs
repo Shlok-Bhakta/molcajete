@@ -57,7 +57,10 @@ impl Home {
         match news {
             News::Coming { title, part, words, .. } => self.notify(format!("A dub is out: getting {words}"), format!("{title}  ·  {part}"), LAVENDER),
             News::Arrived { series, title, part } => {
-                self.notify(ARRIVED, format!("{title}  ·  {part}  ·  Y opens it"), GREEN);
+                // Y is offered only where it can open the show (not under
+                // Settings, Quick settings or Downloads, which take it).
+                let hint = if self.covered() { "" } else { "  ·  Y opens it" };
+                self.notify(ARRIVED, format!("{title}  ·  {part}{hint}"), GREEN);
                 self.english_ready = Some((series, title));
                 // An open page shows the new version (reload_watch_data refreshes it).
                 self.reload_watch_data();
@@ -71,10 +74,18 @@ impl Home {
         }
     }
 
+    /// Whether a page the show's page cannot open over is in front.
+    fn covered(&self) -> bool {
+        self.quick_in_front() || self.settings_in_front() || self.requests_in_front()
+    }
+
     /// Y while "Now in English" is up: opens that show.
     pub(super) fn open_english_ready(&mut self) -> bool {
         let Some((series, title)) = self.english_ready.clone() else { return false };
         let up = self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED && notice.since.elapsed() < NOTICE_TIME);
+        if self.covered() {
+            return false;
+        }
         if !up {
             self.english_ready = None;
             return false;

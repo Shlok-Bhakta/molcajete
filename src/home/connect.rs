@@ -79,11 +79,15 @@ impl Home {
 
     /// A Jellyfin tile (one remembered from last time) pressed before the
     /// server has answered: says so, and asks it again at once.
+    /// Not signed in at all: says where to sign in.
     pub(super) fn jellyfin_not_yet(&mut self) {
-        if let Some(poke) = &self.jellyfin_poke {
-            let _ = poke.try_send(());
+        match &self.jellyfin_poke {
+            Some(poke) => {
+                let _ = poke.try_send(());
+                self.notify("Jellyfin isn't answering yet", "Trying again now", YELLOW);
+            }
+            None => self.notify("Not signed in to Jellyfin", "A on Connect Jellyfin signs in", YELLOW),
         }
-        self.notify("Jellyfin isn't answering yet", "Trying again now", YELLOW);
     }
 
     /// A Jellyfin search asked for (Start, or a Search Shows tile, on a

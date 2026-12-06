@@ -58,8 +58,8 @@ impl Home {
         if self.settings_in_front() {
             return self.settings_nav(nav, cx);
         }
-        // Y while "Now in English" is up opens that show, over any page
-        // (english.rs).
+        // Y while "Now in English" is up opens that show, over the shelves,
+        // search or a details page (english.rs).
         if nav == Nav::Details && self.open_english_ready() {
             return;
         }
