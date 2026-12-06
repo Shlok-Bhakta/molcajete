@@ -7,6 +7,7 @@ mod choices;
 mod cursor;
 mod detail;
 mod dial;
+mod english;
 #[cfg(test)]
 mod fuzz;
 mod grab;
@@ -23,6 +24,7 @@ mod pictures;
 mod player;
 mod pointer;
 mod requests;
+mod schedule;
 mod settings;
 mod sound;
 mod status;

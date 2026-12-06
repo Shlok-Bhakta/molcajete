@@ -6,6 +6,11 @@
 //! the trash first, with Sonarr or Radarr left watching for it, and comes
 //! back if the new one cannot be asked for.
 //!
+//! An episode not in the library yet (out, not downloaded) is found from
+//! where Sonarr has it (schedule.rs) and has nothing to put in the trash.
+//! english.rs takes the best version with English sound on its own
+//! (`english_first`).
+//!
 //! Prowlarr is asked directly when it has a key: by the show's or movie's
 //! id and by name at once, which takes a second. The chosen one is handed
 //! to Sonarr or Radarr (`release/push`), which fetch it as their own.
@@ -25,6 +30,10 @@ use crate::{
     trash::{self, Ask, Kind, arr},
 };
 
+/// Part of what `take` says when Sonarr or Radarr read a release's name as
+/// another show, episode or movie: nothing was changed, and the next
+/// release may be the one.
+pub const SOMETHING_ELSE: &str = "reads that release as something else";
 /// A search of the indexers takes up to a minute.
 const SEARCH: Duration = Duration::from_secs(150);
 /// The most versions offered.
@@ -291,19 +300,53 @@ fn now_words(place: &Place, files: &jellyfin::Files) -> Option<String> {
 pub fn find(session: &Session, ask: &Ask) -> Result<Found, String> {
     let files = jellyfin::files(session, &ask.id)?;
     let place = place_of(ask.kind, &files)?;
+    let versions = search(&place)?;
+    let now = now_words(&place, &files);
+    Ok(Found { versions, place, now, files })
+}
+
+/// Finds the versions of an episode the library does not have (out, and
+/// not downloaded): where it is comes from Sonarr (schedule.rs), and there
+/// is nothing to put aside when one is taken.
+pub fn find_missing(place: Place) -> Result<Found, String> {
+    let versions = search(&place)?;
+    Ok(Found { versions, place, now: Some("Not in the library yet".into()), files: jellyfin::Files::default() })
+}
+
+/// The releases for `place`: through Prowlarr in a second when it can be
+/// asked, else through Sonarr or Radarr in a minute.
+fn search(place: &Place) -> Result<Vec<Version>, String> {
     let prowlarr = server(Service::Prowlarr);
-    let quick = (!prowlarr.key.is_empty()).then(|| ask_prowlarr(&prowlarr, &place)).and_then(Result::ok);
-    let versions = match quick {
-        Some(versions) => versions,
+    let quick = (!prowlarr.key.is_empty()).then(|| ask_prowlarr(&prowlarr, place)).and_then(Result::ok);
+    match quick {
+        Some(versions) => Ok(versions),
         None => {
             let service = server(place.service);
             let releases =
                 api::call_within(&service, "GET", &place.search_path(), None, SEARCH).map_err(|error| format!("{}: {error}", place.service.name()))?;
-            offer(&place, &releases)
+            Ok(offer(place, &releases))
         }
+    }
+}
+
+/// The versions with English sound to switch to, best first: those that
+/// name this very episode (`S03E08`, not an absolute "- 08" that may be
+/// another season's), English and the original over English alone (the
+/// original stays a track away), 1080p over the rest, then the newest.
+pub fn english_first<'a>(place: &Place, versions: &'a [Version]) -> Vec<&'a Version> {
+    let resolution = |version: &Version| match version.quality.rsplit(' ').next() {
+        Some("1080p") => 0,
+        Some("2160p") => 1,
+        Some("720p") => 2,
+        _ => 3,
     };
-    let now = now_words(&place, &files);
-    Ok(Found { versions, place, now, files })
+    let named = |version: &Version| match (place.season, place.number) {
+        (Some(season), Some(number)) => names_episode(&version.title, season, number) == Some(true),
+        _ => true,
+    };
+    let mut english: Vec<&Version> = versions.iter().filter(|version| version.sound.has_english()).collect();
+    english.sort_by_key(|version| (!named(version), resolution(version), !matches!(version.sound, Sound::EnglishAnd(_)), version.age_days));
+    english
 }
 
 /// Prowlarr's searches for `place`: by id (the indexers match it exactly)
@@ -491,7 +534,7 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
     // another show's S03E01, or another episode numbered 1).
     let parsed = api::call(&service, "GET", &format!("/api/v3/parse?title={}", api::encode(&version.title)), None).map_err(|error| format!("{name}: {error}"))?;
     if !is_for(&found.place, &parsed) {
-        return Err(format!("{name} reads that release as something else; nothing was changed"));
+        return Err(format!("{name} {SOMETHING_ELSE}; nothing was changed"));
     }
     let has_files = !found.files.versions.is_empty() || !found.files.episodes.is_empty() || found.files.path.as_ref().is_some_and(|path| path.is_file());
     let entry = if has_files {
@@ -623,6 +666,44 @@ fn turned_down(answer: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::requests::downloads::size_words;
+
+    fn version(title: &str, age_days: u64) -> Version {
+        Version {
+            guid: title.into(),
+            indexer_id: 1,
+            download_url: Some(format!("http://x/{title}")),
+            publish_date: String::new(),
+            sound: sound(title, &["Japanese".to_string()]),
+            quality: quality_of(title),
+            size: 1_000_000_000,
+            age_days,
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn english_goes_to_the_named_episode_with_both_tracks_in_1080p() {
+        let place = Place { season: Some(3), number: Some(8), ..episode_place() };
+        let versions = [
+            version("The.Apothecary.Diaries.S03E08.1080p.NF.WEB-DL.JPN.AAC2.0.H.264-ToonsHub", 0),
+            version("[DB]Kusuriya no Hitorigoto - 08 (Dual Audio 10bit 1080p x265)", 0),
+            version("[Yameii] The Apothecary Diaries - S03E08 [English Dub] [CR WEB-DL 1080p H264 AAC]", 1),
+            version("The.Apothecary.Diaries.S03E08.720p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG", 0),
+            version("The.Apothecary.Diaries.S03E08.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG", 2),
+        ];
+        let order: Vec<&str> = english_first(&place, &versions).iter().map(|version| version.title.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "The.Apothecary.Diaries.S03E08.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG",
+                "[Yameii] The Apothecary Diaries - S03E08 [English Dub] [CR WEB-DL 1080p H264 AAC]",
+                "The.Apothecary.Diaries.S03E08.720p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG",
+                // An absolute number may be another season's episode 8: last.
+                "[DB]Kusuriya no Hitorigoto - 08 (Dual Audio 10bit 1080p x265)",
+            ]
+        );
+        assert!(english_first(&place, &versions[..1]).is_empty(), "Japanese alone is no switch");
+    }
 
     #[test]
     fn the_sound_is_read_from_the_name_first() {

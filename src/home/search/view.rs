@@ -8,7 +8,9 @@ impl Home {
     pub(in crate::home) fn search_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
         let now = Instant::now();
         if let Some(search) = self.search.as_mut() {
-            search.ring.focus_at(Some(search.focus), now);
+            // On the Add page's filters, neither the field nor a result is focused.
+            let key = if search.chip.is_some() { None } else { Some(search.focus) };
+            search.ring.focus_at(key, now);
         }
         if self.search_leaving.as_ref().is_some_and(|search| search.shown.gone_at(now)) {
             self.search_leaving = None;
@@ -17,7 +19,7 @@ impl Home {
         let u = |x: f32| px(x * k);
         let arrived = search.shown.value_at(now);
         let fresh = ease(search.changed, motion::ENTER);
-        if search.shown.moving_at(now) || search.ring.moving_at(now) || search.scroll.moving_at(now) || fresh < 1. {
+        if search.shown.moving_at(now) || search.ring.moving_at(now) || search.chip_ring.moving_at(now) || search.scroll.moving_at(now) || fresh < 1. {
             window.request_animation_frame();
         }
         let ring = |focus: f32| -> gpui::Hsla {
@@ -30,7 +32,7 @@ impl Home {
 
         // The field: a thin ring around true black, never a filled box.
         let field_focus = focus_of(None);
-        let caret_on = search.focus.is_none() && (self.started.elapsed().as_millis() / 530).is_multiple_of(2);
+        let caret_on = search.focus.is_none() && search.chip.is_none() && (self.started.elapsed().as_millis() / 530).is_multiple_of(2);
         let status = match &search.looking {
             Looking::Idle => String::new(),
             Looking::Waiting => "Looking…".into(),
@@ -38,6 +40,8 @@ impl Home {
             Looking::Found if search.results.is_empty() => String::new(),
             Looking::Found if search.scope == Scope::Apps && search.results.len() == 1 => "1 app".into(),
             Looking::Found if search.scope == Scope::Apps => format!("{} apps", search.results.len()),
+            // More pages to come as focus nears the end.
+            Looking::Found if search.scope == Scope::Add && search.page < search.pages => format!("{} so far", search.results.len()),
             // Everything, before anything is typed.
             Looking::Found if search.query.trim().is_empty() => format!("{} in all", search.results.len()),
             Looking::Found if search.results.len() == 1 => "1 found".into(),
@@ -78,6 +82,34 @@ impl Home {
             )
             .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status));
 
+        // The Add page's filters: the kinds, a thin line, then the orders.
+        // The ones in use are filled; the focused one has the ring.
+        let chips = (search.scope == Scope::Add).then(|| {
+            let lavender: gpui::Hsla = rgb(LAVENDER).into();
+            div().flex_none().h(u(CHIPS_H - 32.)).flex().items_center().gap(u(14.)).children(chip_words().into_iter().enumerate().map(|(index, word)| {
+                let focus = search.chip_ring.value_at(Some(index), now);
+                let chosen = index == search.filters.0 || index == KINDS + search.filters.1;
+                let chip = div()
+                    .flex_none()
+                    .h(u(60.))
+                    .px(u(28.))
+                    .flex()
+                    .items_center()
+                    .rounded(u(30.))
+                    .border_4()
+                    .border_color(if focus > 0.01 { ring(focus) } else { gpui::hsla(0., 0., 0., 0.) })
+                    .bg(if chosen { lavender.opacity(0.18) } else { gpui::hsla(0., 0., 1., 0.04) })
+                    .text_size(u(28.))
+                    .text_color(if chosen { rgb(TEXT).into() } else { mix(SUBTEXT, TEXT, focus) })
+                    .child(word);
+                if index == KINDS {
+                    div().flex().items_center().gap(u(14.)).child(div().w(u(2.)).h(u(40.)).mx(u(12.)).bg(rgb(0x313244))).child(chip)
+                } else {
+                    chip
+                }
+            }))
+        });
+
         // What it searches, before the field.
         let header = div()
             .flex()
@@ -89,7 +121,8 @@ impl Home {
 
         // Each tile is 16:9 inside its 6 padding and 4 ring, like on the home screen.
         let gap = 28.;
-        let w = (1728. - gap * (COLUMNS as f32 - 1.)) / COLUMNS as f32;
+        let columns = search.columns() as f32;
+        let w = (1728. - gap * (columns - 1.)) / columns;
         let h = (w - 20.) * 9. / 16. + 20.;
         let tile = |index: usize, item: &Item| {
             let focus = focus_of(Some(index));
@@ -179,6 +212,7 @@ impl Home {
                 Scope::Games => "A game on this machine.".to_string(),
                 Scope::Jellyfin => "A show, a movie or an episode.".to_string(),
                 Scope::Library { name, .. } => format!("A show, a movie or an episode in {name}."),
+                Scope::Add => "A show or a movie to stream or download.".to_string(),
             };
             let (title, hint): (&str, Vec<Part>) = match &search.looking {
                 Looking::Idle => (
@@ -195,6 +229,7 @@ impl Home {
                 Looking::Found if search.scope == Scope::Apps && search.query.trim().is_empty() => {
                     ("No apps", vec!["Nothing that opens in a window is installed.".into()])
                 }
+                Looking::Found if search.scope == Scope::Add => ("Nothing here", vec!["Try another filter, fewer letters or another spelling.".into()]),
                 Looking::Found => (
                     "No matches",
                     vec![format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()).into()],
@@ -214,7 +249,7 @@ impl Home {
         } else {
 
             // Only the rows that fit in full: above the keyboard while it is up.
-            let room = if self.keyboard.is_some() { ABOVE_KEYBOARD } else { RESULTS_BOTTOM } - RESULTS_TOP;
+            let room = if self.keyboard.is_some() { ABOVE_KEYBOARD } else { RESULTS_BOTTOM } - search.results_top();
             let lines = search.lines();
             let start = search.top_row.min(lines.len().saturating_sub(1));
             let shown = (start + 1..=lines.len()).take_while(|&end| height(&lines[start..end]) <= room).last().unwrap_or(start + 1);
@@ -284,6 +319,7 @@ impl Home {
                 .flex_col()
                 .gap(u(32.))
                 .child(header)
+                .children(chips)
                 .child(div().flex_1().min_h_0().overflow_hidden().child(body))
                 .into_any_element(),
             arrived,

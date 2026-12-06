@@ -58,6 +58,7 @@ impl Home {
                     self.notify("Jellyfin connected", "Your shows and movies are on the way", GREEN);
                 }
                 self.load_library(session.clone());
+                self.english_signed_in(&session);
                 self.jellyfin = Some(session);
                 // A video chosen from here starts in an mpv already open.
                 jellyfin::keep_spare_player();
@@ -186,8 +187,8 @@ impl Home {
                     page.update(*update);
                 }
             }
-            Event::Discover(lists) => self.on_discover(lists),
-            Event::DiscoverPictures(pictures) => self.on_discover_pictures(pictures),
+            Event::English(news) => self.on_english(news),
+            Event::AddFound(asked, page, found) => self.on_add_found(asked, page, found),
             Event::Games(shelves, finished) => {
                 self.set_game_shelves(shelves, finished);
                 self.on_games();

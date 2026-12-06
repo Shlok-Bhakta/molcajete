@@ -79,6 +79,8 @@ impl Home {
                 }
                 (detail::Action::Play(_), None) => self.play_signed_out(cx),
                 (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
+                (detail::Action::Tell(what), _) => self.show_notice(what, "", LAVENDER),
+                (detail::Action::English { series, title, on }, _) => self.english_turned(series, title, on),
                 (detail::Action::Trash(ask), Some(session)) => self.trash_media(session, *ask),
                 (detail::Action::Trash(_), None) => self.play_signed_out(cx),
                 (detail::Action::Swap(swap), Some(session)) => self.swap_media(session, *swap),
@@ -121,6 +123,7 @@ impl Home {
                         None => self.search_not_yet(),
                     },
                     _ if item.opens_apps => self.open_search(search::Scope::Apps, false, cx),
+                    _ if item.opens_add => self.open_search(search::Scope::Add, false, cx),
                     _ if item.opens_settings => self.open_settings(cx),
                     _ if item.opens_requests => self.open_requests(cx),
                     _ if item.connects_jellyfin => self.connect_jellyfin(),
@@ -153,6 +156,8 @@ impl Home {
                     sound::play(Sound::Back);
                 }
             }
+            // Y just after "Now in English" opens that show (english.rs).
+            Nav::Details if self.open_english_ready() => {}
             // Y: the details page of any Jellyfin tile.
             Nav::Details => {
                 match (self.focused().media.clone(), self.jellyfin.clone()) {

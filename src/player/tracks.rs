@@ -7,6 +7,12 @@ impl PlayerView {
         self.panel.is_some()
     }
 
+    /// An episode whose sound mpv has read, none of it English: the panel
+    /// offers Y to switch its show to English when it's out (english.rs).
+    pub fn lacks_english(&self) -> bool {
+        self.media.kind == "Episode" && self.media.series_id.is_some() && lacks_english(&self.tracks)
+    }
+
     pub(super) fn column(&self, column: usize) -> Vec<Option<&Track>> {
         column_of(&self.tracks, column)
     }
@@ -40,6 +46,16 @@ impl PlayerView {
             PanelPress::Picked(pick) => Some(pick),
         }
     }
+}
+
+/// Whether there are sound tracks and none is English, by language or name.
+fn lacks_english(tracks: &[Track]) -> bool {
+    let english = |track: &Track| {
+        track.lang.as_deref().is_some_and(|lang| matches!(lang.to_ascii_lowercase().as_str(), "en" | "eng" | "english"))
+            || track.title.as_deref().is_some_and(|title| title.to_lowercase().contains("english"))
+    };
+    let mut audio = tracks.iter().filter(|track| track.audio).peekable();
+    audio.peek().is_some() && !audio.any(english)
 }
 
 /// One column of the panel: 0 the audio tracks, 1 the subtitle tracks after
@@ -105,6 +121,16 @@ mod tests {
 
     fn track(id: i64, audio: bool, selected: bool) -> Track {
         Track { id, audio, title: None, lang: None, channels: None, forced: false, selected }
+    }
+
+    #[test]
+    fn english_is_found_by_language_or_name() {
+        let audio = |lang: Option<&str>, title: Option<&str>| Track { id: 1, audio: true, title: title.map(String::from), lang: lang.map(String::from), channels: None, forced: false, selected: true };
+        assert!(lacks_english(&[audio(Some("jpn"), None), track(3, false, false)]));
+        assert!(!lacks_english(&[audio(Some("jpn"), None), audio(Some("eng"), None)]));
+        assert!(!lacks_english(&[audio(None, Some("English 5.1"))]));
+        // No sound tracks read yet: nothing offered.
+        assert!(!lacks_english(&[track(3, false, false)]));
     }
 
     #[test]

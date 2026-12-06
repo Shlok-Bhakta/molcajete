@@ -39,6 +39,9 @@ pub struct Item {
     pub opens_settings: bool,
     /// The tile that opens the Downloads page (src/requests).
     pub opens_requests: bool,
+    /// The tile that opens the Add page: finding shows and movies to stream
+    /// or download (search.rs, `Scope::Add`).
+    pub opens_add: bool,
     /// For Steam games: what Steam's files say about it, for the download
     /// bar on its tile.
     pub game: Option<steam::Game>,
@@ -76,9 +79,6 @@ pub enum Kind {
     Lists,
     /// One of Jellyfin's libraries in full.
     Library,
-    /// What is popular and not in the library, from Jellyseerr
-    /// (home/discover.rs).
-    Discover,
     /// Every installed game, after the Jellyfin libraries as one more.
     GameLibrary,
 }
@@ -93,6 +93,7 @@ pub fn shelves() -> Vec<Shelf> {
         .filter(|(app, _)| app.categories.iter().any(|category| FRONT_ROW.contains(&category.as_str())));
     apps.extend(front.take(ROW_APPS).map(|(_, item)| item));
     apps.push(all_apps_tile());
+    apps.push(add_tile());
     // Behind the Steam tile goes a picture from an installed game, a
     // different one each start.
     let heroes: Vec<PathBuf> = games.iter().filter(|game| game.installed).filter_map(|game| steam::art(&game.id, "library_hero.jpg")).collect();
@@ -144,6 +145,7 @@ fn installed_apps() -> Vec<(crate::apps::App, Item)> {
                 opens_apps: false,
                 opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
                 game: None,
             };
@@ -266,6 +268,7 @@ fn apps() -> Vec<Item> {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     };
@@ -413,6 +416,7 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: Some(game.clone()),
     }
@@ -455,6 +459,7 @@ pub fn connect_jellyfin() -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     }
@@ -478,6 +483,7 @@ pub fn search_tile(shelf: &str) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     }
@@ -500,15 +506,38 @@ pub fn all_apps_tile() -> Item {
         opens_apps: true,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     }
 }
 
+/// The tile after All apps that opens the Add page: search and browse
+/// shows and movies, with filters, to stream or download them.
+pub fn add_tile() -> Item {
+    Item {
+        title: "Add".into(),
+        line: "Find shows and movies to stream or download".into(),
+        brand: Some(Brand { icon: plus(), from: 0x1d1b2e, to: 0x12201c }),
+        opens_apps: false,
+        opens_add: true,
+        ..all_apps_tile()
+    }
+}
+
+/// A plus in a circle for the Add tile, in the thin lavender lines of the
+/// others.
+fn plus() -> Option<PathBuf> {
+    drawn_icon(
+        "add.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4.5" stroke-linecap="round"><circle cx="32" cy="32" r="23"/><path d="M32 21 L32 43"/><path d="M21 32 L43 32"/></g></svg>"##,
+    )
+}
+
 /// The tile that opens the Downloads page (src/requests): what is
 /// downloading, what was asked for, the trash and the servers. Finding
-/// something new and asking for it are on the search page and the
-/// popular shelves now. Just before Settings.
+/// something new and asking for it are on the Add page and the search
+/// page. Just before Settings.
 pub fn requests_tile() -> Item {
     Item {
         title: "Downloads".into(),
@@ -525,6 +554,7 @@ pub fn requests_tile() -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: true,
+        opens_add: false,
         request: None,
         game: None,
     }
@@ -559,6 +589,7 @@ pub fn settings_tile() -> Item {
         opens_apps: false,
         opens_settings: true,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     }
@@ -653,6 +684,7 @@ pub fn request_item(found: crate::requests::api::Found, tile: Option<PathBuf>) -
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: Some(Box::new(found)),
         game: None,
     }
@@ -687,6 +719,7 @@ pub fn media_item(media: crate::jellyfin::Media) -> Item {
         opens_apps: false,
         opens_settings: false,
         opens_requests: false,
+        opens_add: false,
         request: None,
         game: None,
     }

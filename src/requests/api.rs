@@ -1,7 +1,7 @@
 //! Jellyseerr: search, what is known about a show or movie, asking for it,
 //! and the requests made so far. Only shows and movies are ever offered:
 //! people, collections and anything TMDB marks as adult are dropped.
-//! Browsing (the shelves, a title's page) is in discover.rs.
+//! Browsing (the Add page's lists, a title's page) is in discover.rs.
 
 use std::time::Duration;
 

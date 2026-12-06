@@ -1,5 +1,5 @@
-//! Jellyseerr's browsing side: the lists of what is popular (shelved on the
-//! home screen, home/discover.rs), everything a title's page shows
+//! Jellyseerr's browsing side: the Add page's lists and search, with its
+//! filters (home/search.rs, `Scope::Add`), everything a title's page shows
 //! (facts, people, each season and where it stands), what is like it, and
 //! approving or declining a request that is waiting.
 //!
@@ -15,27 +15,176 @@ use super::{
 
 type Result<T> = std::result::Result<T, String>;
 
-/// A list of what is popular, shelved on the home screen (home/discover.rs):
-/// its name and the list Jellyseerr is asked for (the page number is added).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ShelfSpec {
-    pub name: &'static str,
-    pub path: &'static str,
-    /// The kind, where the list leaves it out (a genre list of TV does).
-    pub kind: Option<MediaType>,
+/// What the Add page shows (home/search.rs, `Scope::Add`): everything,
+/// or only shows, movies or anime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    Everything,
+    Shows,
+    Movies,
+    Anime,
 }
 
-const fn shelf(name: &'static str, path: &'static str, kind: Option<MediaType>) -> ShelfSpec {
-    ShelfSpec { name, path, kind }
+/// The Add page's order: what is popular, best rated, newest out, or still
+/// to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Popular,
+    TopRated,
+    Newest,
+    ComingSoon,
 }
 
-pub const SHELVES: [ShelfSpec; 3] = [
-    shelf("Trending", "/api/v1/discover/trending?language=en", None),
-    shelf("Popular movies", "/api/v1/discover/movies?language=en", Some(MediaType::Movie)),
-    shelf("Popular shows", "/api/v1/discover/tv?language=en", Some(MediaType::Tv)),
-];
+pub const ONLY: [Only; 4] = [Only::Everything, Only::Shows, Only::Movies, Only::Anime];
+pub const ORDER: [Order; 4] = [Order::Popular, Order::TopRated, Order::Newest, Order::ComingSoon];
 
-/// No shelf goes on past this many pages (twenty posters each).
+impl Only {
+    pub fn word(self) -> &'static str {
+        match self {
+            Only::Everything => "Everything",
+            Only::Shows => "Shows",
+            Only::Movies => "Movies",
+            Only::Anime => "Anime",
+        }
+    }
+
+    fn kinds(self) -> &'static [MediaType] {
+        match self {
+            Only::Shows => &[MediaType::Tv],
+            Only::Movies => &[MediaType::Movie],
+            Only::Everything | Only::Anime => &[MediaType::Tv, MediaType::Movie],
+        }
+    }
+}
+
+impl Order {
+    pub fn word(self) -> &'static str {
+        match self {
+            Order::Popular => "Popular",
+            Order::TopRated => "Top rated",
+            Order::Newest => "Newest",
+            Order::ComingSoon => "Coming soon",
+        }
+    }
+}
+
+/// TMDB's animation genre, and its keyword for anime.
+const ANIMATION: u64 = 16;
+const ANIME: u64 = 210_024;
+
+/// The lists a page of the Add page is made of, with the kind each one
+/// leaves out: one, or a list of shows and one of movies side by side.
+/// `today` keeps "Newest" to what is out and "Coming soon" to what is not.
+/// No list is kept to one original language (Jellyseerr's `language`
+/// does that): anime is Japanese, and the rest come from everywhere.
+pub fn lists(only: Only, order: Order, today: &str) -> Vec<(String, Option<MediaType>)> {
+    if only == Only::Everything && order == Order::Popular {
+        return vec![("/api/v1/discover/trending".into(), None)];
+    }
+    only.kinds()
+        .iter()
+        .map(|kind| {
+            let (list, date, newest) = match kind {
+                MediaType::Tv => ("tv", "firstAirDate", "first_air_date.desc"),
+                MediaType::Movie => ("movies", "primaryReleaseDate", "primary_release_date.desc"),
+            };
+            let mut filters: Vec<String> = Vec::new();
+            if only == Only::Anime {
+                filters.push(format!("genre={ANIMATION}&keywords={ANIME}"));
+            }
+            let path = match order {
+                Order::Popular => format!("/api/v1/discover/{list}"),
+                Order::TopRated => {
+                    // Enough votes that the score means something: fewer
+                    // for anime, which is voted on less.
+                    let votes = match (only, kind) {
+                        (Only::Anime, _) => 200,
+                        (_, MediaType::Tv) => 500,
+                        (_, MediaType::Movie) => 1000,
+                    };
+                    filters.push(format!("sortBy=vote_average.desc&voteCountGte={votes}"));
+                    format!("/api/v1/discover/{list}")
+                }
+                Order::Newest => {
+                    filters.push(format!("sortBy={newest}&voteCountGte=20&{date}Lte={today}"));
+                    format!("/api/v1/discover/{list}")
+                }
+                // Jellyseerr's own "upcoming" lists have no genres: anime's
+                // is the popular ones from today on.
+                Order::ComingSoon if only == Only::Anime => {
+                    filters.push(format!("{date}Gte={today}&sortBy=popularity.desc"));
+                    format!("/api/v1/discover/{list}")
+                }
+                Order::ComingSoon => format!("/api/v1/discover/{list}/upcoming"),
+            };
+            let path = if filters.is_empty() { path } else { format!("{path}?{}", filters.join("&")) };
+            (path, Some(*kind))
+        })
+        .collect()
+}
+
+/// A list's path with the page asked for.
+fn paged(path: &str, page: u32) -> String {
+    format!("{path}{}page={page}", if path.contains('?') { '&' } else { '?' })
+}
+
+/// A page of the Add page with nothing typed: the lists for its filters,
+/// taken in turns when there are two.
+pub fn browse(server: &Server, only: Only, order: Order, page: u32) -> Result<Page> {
+    let today = today();
+    let answers: Vec<Result<Page>> = lists(only, order, &today)
+        .into_iter()
+        .map(|(path, kind)| call(server, "GET", &paged(&path, page), None).map(|body| parse_page(&body, kind)))
+        .collect();
+    if answers.iter().all(Result::is_err) {
+        return Err(answers.into_iter().find_map(Result::err).unwrap_or_default());
+    }
+    let pages: Vec<Page> = answers.into_iter().flatten().collect();
+    Ok(Page { pages: pages.iter().map(|page| page.pages).max().unwrap_or(1), items: in_turns(pages.into_iter().map(|page| page.items).collect()) })
+}
+
+/// Lists taken one from each in turn: a show, a movie, a show...
+fn in_turns(lists: Vec<Vec<Found>>) -> Vec<Found> {
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lists: Vec<std::vec::IntoIter<Found>> = lists.into_iter().map(Vec::into_iter).collect();
+    let mut all = Vec::new();
+    for _ in 0..longest {
+        all.extend(lists.iter_mut().filter_map(Iterator::next));
+    }
+    all
+}
+
+/// A page of what Jellyseerr finds for typed text, kept to the filters:
+/// the kind, anime (animated and Japanese), and the order (in Jellyseerr's
+/// own order for Popular, which is by how well it matches).
+pub fn search(server: &Server, query: &str, only: Only, order: Order, page: u32) -> Result<Page> {
+    let body = call(server, "GET", &format!("/api/v1/search?query={}&page={page}&language=en", api::encode(query.trim())), None)?;
+    Ok(filter_search(&body, only, order, &today()))
+}
+
+fn filter_search(body: &Value, only: Only, order: Order, today: &str) -> Page {
+    let date = |item: &Value| item["releaseDate"].as_str().or_else(|| item["firstAirDate"].as_str()).unwrap_or("").to_string();
+    let mut kept: Vec<(&Value, Found)> = body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            only != Only::Anime
+                || (item["originalLanguage"].as_str() == Some("ja") && item["genreIds"].as_array().is_some_and(|ids| ids.iter().any(|id| id.as_u64() == Some(ANIMATION))))
+        })
+        .filter_map(|item| Some((item, api::found(item)?)))
+        .filter(|(_, found)| only.kinds().contains(&found.kind))
+        .filter(|(item, _)| order != Order::ComingSoon || date(item).as_str() > today)
+        .collect();
+    match order {
+        Order::Popular | Order::ComingSoon => {}
+        Order::TopRated => kept.sort_by(|(_, a), (_, b)| b.rating.unwrap_or(0.).total_cmp(&a.rating.unwrap_or(0.))),
+        Order::Newest => kept.sort_by_key(|(item, _)| std::cmp::Reverse(date(item))),
+    }
+    Page { items: kept.into_iter().map(|(_, found)| found).collect(), pages: body["totalPages"].as_u64().unwrap_or(1).min(MAX_PAGES as u64) as u32 }
+}
+
+/// No list goes on past this many pages (twenty posters each).
 pub const MAX_PAGES: u32 = 10;
 
 /// One page of a shelf, and how many pages there are.
@@ -61,10 +210,6 @@ pub fn parse_page(body: &Value, kind: Option<MediaType>) -> Page {
         })
         .collect();
     Page { items, pages: body["totalPages"].as_u64().unwrap_or(1).min(MAX_PAGES as u64) as u32 }
-}
-
-pub fn page(server: &Server, spec: &ShelfSpec, page: u32) -> Result<Page> {
-    call(server, "GET", &format!("{}&page={page}", spec.path), None).map(|body| parse_page(&body, spec.kind))
 }
 
 /// A season of a show and where it stands.
@@ -397,11 +542,63 @@ mod tests {
     }
 
     #[test]
-    fn no_shelf_is_an_adult_category() {
-        for spec in SHELVES {
-            let name = spec.name.to_lowercase();
-            assert!(!["adult", "xxx", "porn", "erotic", "18+"].iter().any(|bad| name.contains(bad) || spec.path.contains(bad)), "{name}");
-            assert!(spec.path.starts_with("/api/v1/discover/") && spec.path.contains('?'), "{}", spec.path);
+    fn every_filter_asks_for_a_list_and_none_is_an_adult_category() {
+        for only in ONLY {
+            for order in ORDER {
+                let lists = lists(only, order, "2026-12-05");
+                assert!(!lists.is_empty());
+                for (path, kind) in &lists {
+                    assert!(path.starts_with("/api/v1/discover/") && !path.contains("language="), "{path}");
+                    assert!(!["adult", "xxx", "porn", "erotic"].iter().any(|bad| path.contains(bad)), "{path}");
+                    assert!(kind.is_some() || path.contains("trending"), "{path} needs its kind");
+                    if only == Only::Anime {
+                        assert!(path.contains("genre=16&keywords=210024"), "{path}");
+                    }
+                }
+            }
+        }
+        // Popular everything is the trending list; the rest take both kinds.
+        assert_eq!(lists(Only::Everything, Order::Popular, "x"), [("/api/v1/discover/trending".to_string(), None)]);
+        assert_eq!(lists(Only::Everything, Order::TopRated, "x").len(), 2);
+        assert_eq!(lists(Only::Shows, Order::ComingSoon, "x"), [("/api/v1/discover/tv/upcoming".to_string(), Some(MediaType::Tv))]);
+        assert_eq!(paged("/api/v1/discover/tv/upcoming", 2), "/api/v1/discover/tv/upcoming?page=2");
+        assert_eq!(paged("/api/v1/discover/tv?genre=16", 3), "/api/v1/discover/tv?genre=16&page=3");
+        assert!(lists(Only::Movies, Order::Newest, "2026-12-05")[0].0.ends_with("primaryReleaseDateLte=2026-12-05"));
+        assert!(lists(Only::Anime, Order::ComingSoon, "2026-12-05")[0].0.contains("firstAirDateGte=2026-12-05"));
+    }
+
+    fn found(id: u64) -> Found {
+        api::found(&serde_json::json!({ "id": id, "mediaType": if id.is_multiple_of(2) { "tv" } else { "movie" }, "title": format!("T{id}") })).unwrap()
+    }
+
+    #[test]
+    fn two_lists_are_taken_in_turns() {
+        let ids = |all: Vec<Found>| all.iter().map(|found| found.tmdb_id).collect::<Vec<_>>();
+        assert_eq!(ids(in_turns(vec![vec![found(2), found(4), found(6)], vec![found(1)]])), [2, 1, 4, 6]);
+        assert!(in_turns(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_search_keeps_to_the_filters() {
+        let body = serde_json::json!({ "totalPages": 40, "results": [
+            { "id": 1, "mediaType": "tv", "name": "Frieren", "originalLanguage": "ja", "genreIds": [16, 10765], "firstAirDate": "2023-09-29", "voteAverage": 8.8, "voteCount": 600 },
+            { "id": 2, "mediaType": "movie", "title": "Your Name.", "originalLanguage": "ja", "genreIds": [16], "releaseDate": "2016-08-26", "voteAverage": 8.5, "voteCount": 11000 },
+            { "id": 3, "mediaType": "tv", "name": "Arcane", "originalLanguage": "en", "genreIds": [16], "firstAirDate": "2021-11-06", "voteAverage": 8.7, "voteCount": 5000 },
+            { "id": 4, "mediaType": "movie", "title": "Next Year", "originalLanguage": "en", "genreIds": [18], "releaseDate": "2027-03-01" },
+            { "id": 5, "mediaType": "person", "name": "Someone" },
+        ]});
+        let ids = |only, order| filter_search(&body, only, order, "2026-12-05").items.iter().map(|found| found.tmdb_id).collect::<Vec<_>>();
+        assert_eq!(ids(Only::Everything, Order::Popular), [1, 2, 3, 4]);
+        assert_eq!(ids(Only::Shows, Order::Popular), [1, 3]);
+        assert_eq!(ids(Only::Movies, Order::Popular), [2, 4]);
+        // Anime: animated and Japanese (not Arcane).
+        assert_eq!(ids(Only::Anime, Order::Popular), [1, 2]);
+        assert_eq!(ids(Only::Everything, Order::TopRated), [1, 3, 2, 4]);
+        assert_eq!(ids(Only::Everything, Order::Newest), [4, 1, 3, 2]);
+        assert_eq!(ids(Only::Everything, Order::ComingSoon), [4]);
+        assert_eq!(filter_search(&body, Only::Everything, Order::Popular, "x").pages, MAX_PAGES);
+        for value in crate::fuzz::values(&body) {
+            let _ = filter_search(&value, Only::Anime, Order::Newest, "2026-12-05");
         }
     }
 

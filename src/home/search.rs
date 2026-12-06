@@ -12,6 +12,13 @@
 //! and movies that are not in the library come after, under "Not in your
 //! library": A on one opens its page to stream it or ask for it.
 //!
+//! The Add page (`Scope::Add`, its tile after All apps) is Jellyseerr's
+//! alone: a row of filters under the field (everything, shows, movies or
+//! anime; popular, top rated, newest or coming soon) and the grid of what
+//! they find, or of what the typed text finds within them. More pages come
+//! as focus nears the end. A on one opens its page to stream it, download
+//! it or ask for it; one already in the library opens its details page.
+//!
 //! Text arrives from the on-screen keyboard, which edits the field directly
 //! (`search_keyboard`), or as ordinary key presses from a real keyboard
 //! (`search_key`). Games and apps are matched on the spot; Jellyfin is asked
@@ -44,8 +51,12 @@ use crate::{
 
 mod view;
 
-/// Tiles in a row of results.
+/// Tiles in a row of results; the Add page's are smaller, so three rows
+/// fit under its filters.
 const COLUMNS: usize = 5;
+const ADD_COLUMNS: usize = 6;
+/// A row of the Add page's smaller tiles.
+const ADD_ROW_H: f32 = 224.;
 /// A row of results: a 190 tall tile and two lines of text under it.
 const ROW_H: f32 = 256.;
 const ROW_GAP: f32 = 16.;
@@ -64,6 +75,11 @@ const MAX_QUERY: usize = 48;
 const MORE_SHOWN: usize = COLUMNS * 3;
 /// The heading over them.
 const NOT_HERE: &str = "Not in your library";
+/// The Add page's row of filters, under the field: its height with the
+/// gap under it.
+const CHIPS_H: f32 = 92.;
+/// Rows left below focus when the Add page asks for its next page.
+const MORE_WITHIN: usize = 2;
 
 /// What a search page looks through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +92,8 @@ pub enum Scope {
     Jellyfin,
     /// One Jellyfin library, by its id.
     Library { id: String, name: String },
+    /// The Add page: Jellyseerr's lists and search, with filters.
+    Add,
 }
 
 impl Scope {
@@ -86,6 +104,7 @@ impl Scope {
             Scope::Games => "Search Games".into(),
             Scope::Jellyfin => "Search Jellyfin".into(),
             Scope::Library { name, .. } => format!("Search {name}"),
+            Scope::Add => "Add".into(),
         }
     }
 
@@ -96,6 +115,7 @@ impl Scope {
             Scope::Games => "A game's name".into(),
             Scope::Jellyfin => "Shows, movies and episodes".into(),
             Scope::Library { name, .. } => format!("Anything in {name}"),
+            Scope::Add => "Search shows and movies to add".into(),
         }
     }
 
@@ -112,9 +132,23 @@ impl Scope {
             Scope::Games => "games".into(),
             Scope::Jellyfin => "jellyfin".into(),
             Scope::Library { id, .. } => format!("library:{id}"),
+            Scope::Add => "add".into(),
         }
     }
 }
+
+/// The Add page's filters, as indexes into `discover::ONLY` and `ORDER`;
+/// kept for the next time it opens.
+static FILTERS: Mutex<(usize, usize)> = Mutex::new((0, 0));
+
+/// The filter chips in order: the kinds, then the orders.
+fn chip_words() -> Vec<&'static str> {
+    use crate::requests::discover::{ONLY, ORDER};
+    ONLY.iter().map(|only| only.word()).chain(ORDER.iter().map(|order| order.word())).collect()
+}
+
+/// How many chips the first group (the kinds) has.
+const KINDS: usize = crate::requests::discover::ONLY.len();
 
 pub struct Search {
     scope: Scope,
@@ -143,6 +177,17 @@ pub struct Search {
     asked: Arc<AtomicU64>,
     /// The page coming up over the home screen, and going.
     shown: Presence,
+    /// The Add page: its filters (`FILTERS`), the chip focus is on (then
+    /// `focus` is `None` and the field is not focused), its ring, the last
+    /// page read and how many there are, whether the next is being read,
+    /// and whether focus has gone to the first result yet.
+    filters: (usize, usize),
+    chip: Option<usize>,
+    chip_ring: Highlight<Option<usize>>,
+    page: u32,
+    pages: u32,
+    reading_more: bool,
+    placed: bool,
 }
 
 /// The last search of each scope, kept when the page is closed so it comes
@@ -162,11 +207,13 @@ static PAGES: AtomicU64 = AtomicU64::new(0);
 struct Line {
     items: Range<usize>,
     heading: Option<&'static str>,
+    /// The height of its tiles and their words.
+    tiles: f32,
 }
 
 impl Line {
     fn height(&self) -> f32 {
-        ROW_H + if self.heading.is_some() { HEADING_H } else { 0. }
+        self.tiles + if self.heading.is_some() { HEADING_H } else { 0. }
     }
 }
 
@@ -198,7 +245,53 @@ impl Search {
             // answer to one can never pass for an answer on another.
             asked: Arc::new(AtomicU64::new(PAGES.fetch_add(1, Ordering::Relaxed) << 32)),
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
+            filters: FILTERS.lock().map(|filters| *filters).unwrap_or((0, 0)),
+            chip: None,
+            chip_ring: Highlight::at(None, MOVE_TIME),
+            page: 0,
+            pages: 0,
+            reading_more: false,
+            placed: false,
         }
+    }
+
+    /// Tiles in a row.
+    fn columns(&self) -> usize {
+        if self.scope == Scope::Add { ADD_COLUMNS } else { COLUMNS }
+    }
+
+    /// Where the rows start: under the field, and under the Add page's filters.
+    fn results_top(&self) -> f32 {
+        RESULTS_TOP + if self.scope == Scope::Add { CHIPS_H } else { 0. }
+    }
+
+    /// Focus to a filter chip (`None` back to nowhere: the field or a
+    /// result takes it).
+    fn focus_chip(&mut self, chip: usize) {
+        if self.chip != Some(chip) {
+            sound::play(if self.chip.is_none() { Sound::Shelf } else { Sound::Move });
+        }
+        self.chip = Some(chip);
+        self.focus = None;
+        self.chip_ring.focus_at(Some(chip), Instant::now());
+    }
+
+    /// The chip that stands for the filter in use of the group `chip` is in
+    /// (the kind's, or the order's): where focus lands on the row.
+    fn chosen_chip(&self) -> usize {
+        self.filters.0
+    }
+
+    /// Whether the Add page should read its next page: focus within a few
+    /// rows of the end and more to read.
+    fn wants_more(&self) -> bool {
+        let Some(focus) = self.focus else { return false };
+        if self.scope != Scope::Add || self.reading_more || self.page >= self.pages {
+            return false;
+        }
+        let lines = self.lines();
+        let (row, _) = self.place(&lines, focus);
+        row + MORE_WITHIN + 1 >= lines.len()
     }
 
     /// Leaves out the results `gone` picks (put in the trash meanwhile);
@@ -214,18 +307,21 @@ impl Search {
 
     /// Moves focus, remembering where it was for the animations.
     fn move_to(&mut self, focus: Option<usize>) {
-        if focus == self.focus {
+        if focus == self.focus && self.chip.is_none() {
             return;
         }
         sound::play(if focus.is_none() || self.focus.is_none() { Sound::Shelf } else { Sound::Move });
         self.focus = focus;
+        self.chip = None;
+        self.chip_ring.focus_at(None::<usize>, Instant::now());
         // Keep the focused row on screen, with the row after it when there
         // is one. Focus is only in the results with the keyboard down.
         let lines = self.lines();
         let row = focus.map_or(0, |index| self.place(&lines, index).0);
         let end = (row + 1).min(lines.len().saturating_sub(1));
         let mut top = self.top_row.min(row);
-        while top < row && height(&lines[top..=end]) > RESULTS_BOTTOM - RESULTS_TOP {
+        let room = RESULTS_BOTTOM - self.results_top();
+        while top < row && height(&lines[top..=end]) > room {
             top += 1;
         }
         self.top_row = top;
@@ -245,6 +341,11 @@ impl Search {
         fn kind(item: &Item) -> &str {
             item.media.as_ref().map_or("", |media| media.kind.as_str())
         }
+        // The Add page's results are one group, unnamed.
+        if self.scope == Scope::Add {
+            let all = 0..self.results.len();
+            return all.step_by(ADD_COLUMNS).map(|start| Line { items: start..(start + ADD_COLUMNS).min(self.results.len()), heading: None, tiles: ADD_ROW_H }).collect();
+        }
         let more = self.more_at();
         let here = &self.results[..more];
         let split = here.iter().position(|item| kind(item) == "Episode").unwrap_or(more);
@@ -261,6 +362,7 @@ impl Search {
         for (group, name, named) in [(0..split, name, both), (split..more, "Episodes", both), (more..self.results.len(), NOT_HERE, true)] {
             for start in group.clone().step_by(COLUMNS) {
                 lines.push(Line {
+                    tiles: ROW_H,
                     items: start..(start + COLUMNS).min(group.end),
                     heading: (named && start == group.start).then_some(name),
                 });
@@ -471,6 +573,90 @@ fn ask_jellyseerr(query: &str, asked: u64, latest: Arc<AtomicU64>, events: futur
     });
 }
 
+/// Asks Jellyseerr for page `page` of the Add page: its lists for the
+/// filters, or what the text finds within them (after `DEBOUNCE` when it
+/// was just typed), then the pictures. Nothing when Jellyseerr is not set up.
+fn ask_add(query: String, filters: (usize, usize), page: u32, typed: bool, asked: u64, latest: Arc<AtomicU64>, events: futures::channel::mpsc::UnboundedSender<Event>) {
+    use crate::requests::{api, discover, servers};
+    std::thread::spawn(move || {
+        if typed {
+            std::thread::sleep(DEBOUNCE);
+        }
+        let current = || latest.load(Ordering::Relaxed) == asked;
+        if !current() {
+            return;
+        }
+        let server = servers::load().resolve(servers::Service::Jellyseerr);
+        if server.key.is_empty() {
+            let _ = events.unbounded_send(Event::AddFound(asked, page, Err("Jellyseerr is not set up: Downloads > Servers".into())));
+            return;
+        }
+        let (only, order) = (discover::ONLY[filters.0.min(discover::ONLY.len() - 1)], discover::ORDER[filters.1.min(discover::ORDER.len() - 1)]);
+        let found = if query.is_empty() { discover::browse(&server, only, order, page) } else { discover::search(&server, &query, only, order, page) };
+        let wanted: Vec<(u64, String)> = match &found {
+            Ok(found) => found.items.iter().filter_map(|found| Some((found.tmdb_id, found.backdrop.clone()?))).filter(|(_, path)| cached_backdrop(path).is_none()).collect(),
+            Err(_) => Vec::new(),
+        };
+        if !current() || events.unbounded_send(Event::AddFound(asked, page, found)).is_err() {
+            return;
+        }
+        // Their pictures, a few at a time, sent together.
+        let pictures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for chunk in wanted.chunks(wanted.len().div_ceil(4).max(1)) {
+                let (pictures, current) = (&pictures, &current);
+                scope.spawn(move || {
+                    for (id, path) in chunk {
+                        if !current() {
+                            return;
+                        }
+                        if let Some(file) = api::picture(api::Size::Backdrop, path) {
+                            pictures.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((*id, file));
+                        }
+                    }
+                });
+            }
+        });
+        let pictures = pictures.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !pictures.is_empty() && current() {
+            let _ = events.unbounded_send(Event::MorePictures(asked, pictures));
+        }
+    });
+}
+
+/// Under an Add page tile: the kind, year and score, and where it stands
+/// unless it is simply not here yet (everything on the page can be asked for).
+fn add_line(found: &crate::requests::api::Found) -> String {
+    use crate::requests::api::State;
+    let mut line = vec![found.kind.word().to_string()];
+    line.extend(found.year.clone());
+    line.extend(found.rating.map(|rating| format!("★ {rating:.1}")));
+    let state = match found.state {
+        State::New | State::Declined | State::Failed => None,
+        State::Pending => Some("Asked for"),
+        State::Processing => Some("On its way"),
+        State::Partial => Some("Partly here"),
+        State::Available => Some("In your library"),
+        State::Blocked => Some("Can't be asked for"),
+    };
+    line.extend(state.map(String::from));
+    line.join("  ·  ")
+}
+
+/// A show or movie Jellyseerr says is in the library, as Jellyfin's item:
+/// its details page opens instead of asking for it.
+fn library_media(found: &crate::requests::api::Found) -> Option<Media> {
+    use crate::requests::api::{MediaType, State};
+    if found.state != State::Available {
+        return None;
+    }
+    let kind = match found.kind {
+        MediaType::Tv => "Series",
+        MediaType::Movie => "Movie",
+    };
+    jellyfin::media(&serde_json::json!({ "Id": found.jellyfin_id.as_deref()?, "Type": kind, "Name": found.title }), None, false)
+}
+
 /// Of what Jellyseerr found, what is not in the library already (those are
 /// among Jellyfin's own results), at most `MORE_SHOWN`.
 fn not_here(found: Vec<crate::requests::api::Found>) -> Vec<crate::requests::api::Found> {
@@ -504,9 +690,7 @@ impl Home {
         match shelf.kind {
             Kind::Home => Some(Scope::Apps),
             Kind::Games | Kind::GameLibrary => Some(Scope::Games),
-            // The popular lists search everything, including what is not
-            // in the library.
-            Kind::Lists | Kind::Discover => self.jellyfin.is_some().then_some(Scope::Jellyfin),
+            Kind::Lists => self.jellyfin.is_some().then_some(Scope::Jellyfin),
             Kind::Library => match (&shelf.library, &self.jellyfin) {
                 (Some(id), Some(_)) => Some(Scope::Library { id: id.clone(), name: shelf.name.clone() }),
                 (None, Some(_)) => Some(Scope::Jellyfin),
@@ -521,13 +705,14 @@ impl Home {
         let scope = match name.to_lowercase().as_str() {
             "apps" => Scope::Apps,
             "games" => Scope::Games,
+            "add" => Scope::Add,
             "" | "1" | "jellyfin" => Scope::Jellyfin,
             _ => {
                 self.preview_library = Some(name.to_string());
                 return self.on_libraries(cx);
             }
         };
-        let typing = scope != Scope::Apps;
+        let typing = !matches!(scope, Scope::Apps | Scope::Add);
         self.open_search(scope, typing, cx);
     }
 
@@ -580,6 +765,8 @@ impl Home {
     /// What a scope matched here can find: every app, or the installed games.
     fn pool(&self, scope: &Scope) -> Vec<Item> {
         match scope {
+            // Jellyseerr's, asked for as it opens.
+            Scope::Add => Vec::new(),
             Scope::Apps => library::all_apps(),
             Scope::Games => self
                 .shelves
@@ -635,7 +822,12 @@ impl Home {
                 None => ask = true,
             }
         }
-        if scope.local() {
+        if scope == Scope::Add {
+            // Always asked again: the lists change, and a kept answer would
+            // not know how many pages it had.
+            search.results.clear();
+            ask = true;
+        } else if scope.local() {
             search.match_here();
         } else if search.query.trim().is_empty() {
             // What the libraries hold now, not what they held last time.
@@ -685,6 +877,11 @@ impl Home {
             if let Ok(mut last) = LAST.lock() {
                 last.insert(search.scope.key(), (search.query.clone(), results));
             }
+            if search.scope == Scope::Add
+                && let Ok(mut filters) = FILTERS.lock()
+            {
+                *filters = search.filters;
+            }
             // It fades away over the home screen.
             search.shown.hide_at(Instant::now());
             self.search_leaving = Some(search);
@@ -705,6 +902,39 @@ impl Home {
         let keyboard = self.keyboard.is_some();
         let Some(search) = self.search.as_mut() else { return };
         let count = search.results.len();
+        // The Add page's filters take the presses while focus is on them.
+        if let Some(chip) = search.chip {
+            let chips = chip_words().len();
+            match nav {
+                Nav::Left if chip > 0 => search.focus_chip(chip - 1),
+                Nav::Right if chip + 1 < chips => search.focus_chip(chip + 1),
+                Nav::Left | Nav::Right => sound::play(Sound::Bump),
+                Nav::Up | Nav::Back => {
+                    if nav == Nav::Back {
+                        sound::play(Sound::Back);
+                    }
+                    search.move_to(None);
+                }
+                Nav::Down if count > 0 => search.move_to(Some(0)),
+                Nav::Down => sound::play(Sound::Bump),
+                Nav::Select => {
+                    let before = search.filters;
+                    if chip < KINDS {
+                        search.filters.0 = chip;
+                    } else {
+                        search.filters.1 = chip - KINDS;
+                    }
+                    sound::play(Sound::Select);
+                    if search.filters != before {
+                        self.ask();
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        let add = search.scope == Scope::Add;
         match (search.focus, nav) {
             // B puts the keyboard away first, then goes from the results back
             // to the field (the text and results stay), then leaves the page.
@@ -720,6 +950,12 @@ impl Home {
             // A on the field brings the keyboard back. Enter (Start on the
             // keyboard) or down puts it away and goes to the results.
             (None, Nav::Select) if !keyboard => self.open_keyboard(cx),
+            // The Add page: down from the field is its filters.
+            (None, Nav::Down) if add => {
+                let chip = search.chosen_chip();
+                search.focus_chip(chip);
+                self.close_keyboard(cx);
+            }
             (None, Nav::Select | Nav::Down) => {
                 if count > 0 {
                     search.move_to(Some(0));
@@ -729,8 +965,17 @@ impl Home {
                 }
             }
             (Some(index), Nav::Left | Nav::Right | Nav::Up | Nav::Down) => {
-                if let Some(to) = search.step(index, nav) {
-                    search.move_to(to);
+                match search.step(index, nav) {
+                    // Up from the Add page's first row: its filters.
+                    Some(None) if add => {
+                        let chip = search.chosen_chip();
+                        search.focus_chip(chip);
+                    }
+                    Some(to) => search.move_to(to),
+                    None => {}
+                }
+                if search.wants_more() {
+                    self.ask_more();
                 }
             }
             // Y: a result's page, an episode's too, as on the shelves.
@@ -755,7 +1000,11 @@ impl Home {
                 let Some(item) = search.results.get(index).cloned() else { return };
                 sound::play(Sound::Select);
                 if let Some(found) = item.request.clone() {
-                    self.open_request_title(*found, cx);
+                    // Already in the library: its own page, to play it.
+                    match library_media(&found) {
+                        Some(media) => self.open_details(media, cx),
+                        None => self.open_request_title(*found, cx),
+                    }
                     cx.notify();
                     return;
                 }
@@ -845,10 +1094,26 @@ impl Home {
     }
 
     /// Asks Jellyfin about the text once it has been still for `DEBOUNCE`,
-    /// or matches games and apps at once.
+    /// or matches games and apps at once. The Add page asks Jellyseerr.
     fn ask(&mut self) {
         let Some(search) = self.search.as_mut() else { return };
         let asked = search.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        if search.scope == Scope::Add {
+            search.looking = Looking::Waiting;
+            if !search.results.is_empty() {
+                search.changed = Instant::now();
+            }
+            search.results.clear();
+            search.focus = None;
+            search.top_row = 0;
+            search.scroll.jump(0.);
+            search.page = 0;
+            search.pages = 0;
+            search.reading_more = true;
+            let typed = !search.query.trim().is_empty();
+            ask_add(search.query.trim().to_string(), search.filters, 1, typed, asked, search.asked.clone(), self.events.clone());
+            return;
+        }
         if search.scope.local() {
             search.match_here();
             search.focus = None;
@@ -923,6 +1188,53 @@ impl Home {
                 browse::fetch_tiles(&session, missing, &events, current);
             }
         });
+    }
+
+    /// The Add page's next page, as focus nears the end of what it has.
+    fn ask_more(&mut self) {
+        let Some(search) = self.search.as_mut() else { return };
+        search.reading_more = true;
+        let asked = search.asked.load(Ordering::Relaxed);
+        ask_add(search.query.trim().to_string(), search.filters, search.page + 1, false, asked, search.asked.clone(), self.events.clone());
+    }
+
+    /// A page of the Add page's results for question number `asked`: the
+    /// first replaces what was there, later ones go after it.
+    pub(super) fn on_add_found(&mut self, asked: u64, page: u32, found: Result<crate::requests::discover::Page, String>) {
+        let keyboard = self.keyboard.is_some();
+        let Some(search) = self.search.as_mut().filter(|search| search.scope == Scope::Add) else { return };
+        if search.asked.load(Ordering::Relaxed) != asked {
+            return;
+        }
+        search.reading_more = false;
+        match found {
+            Ok(found) => {
+                let seen: std::collections::HashSet<_> = search.results.iter().filter_map(|item| item.request.as_ref().map(|found| found.key())).collect();
+                let items = found.items.into_iter().filter(|found| !seen.contains(&found.key())).map(|found| {
+                    let tile = found.backdrop.as_deref().and_then(cached_backdrop);
+                    let line = add_line(&found);
+                    library::Item { line, ..library::request_item(found, tile) }
+                });
+                if page <= 1 {
+                    search.results = items.collect();
+                    search.changed = Instant::now();
+                } else {
+                    search.results.extend(items);
+                }
+                search.page = page;
+                search.pages = found.pages;
+                search.looking = Looking::Found;
+                // Opened to look around: focus goes to the first, unless it
+                // has moved (or the keyboard is up) meanwhile.
+                if !search.placed && !keyboard && search.focus.is_none() && search.chip.is_none() && !search.results.is_empty() {
+                    search.focus = Some(0);
+                }
+                search.placed = true;
+            }
+            // A later page failing leaves what is there.
+            Err(error) if page <= 1 => search.looking = Looking::Failed(error),
+            Err(_) => {}
+        }
     }
 
     /// Fetches the pictures that results kept from an earlier visit are missing.
