@@ -57,10 +57,8 @@ impl Home {
         match news {
             News::Coming { title, part, words, .. } => self.notify(format!("A dub is out: getting {words}"), format!("{title}  ·  {part}"), LAVENDER),
             News::Arrived { series, title, part } => {
-                // Y is offered only where it can open the show (not under
-                // Settings, Quick settings or Downloads, which take it).
-                let hint = if self.covered() { "" } else { "  ·  Y opens it" };
-                self.notify(ARRIVED, format!("{title}  ·  {part}{hint}"), GREEN);
+                // "Y opens it" is added as it is drawn (`english_hint`).
+                self.notify(ARRIVED, format!("{title}  ·  {part}"), GREEN);
                 self.english_ready = Some((series, title));
                 // An open page shows the new version (reload_watch_data refreshes it).
                 self.reload_watch_data();
@@ -72,6 +70,14 @@ impl Home {
                 self.show_notice("No dub out yet", format!("{title}  ·  {count} switch once one is"), LAVENDER);
             }
         }
+    }
+
+    /// What the notice up adds to its words: "Y opens it", on "Now in
+    /// English" while Y would (not under Settings, Quick settings or
+    /// Downloads, which take Y).
+    pub(super) fn english_hint(&self) -> &'static str {
+        let arrived = self.english_ready.is_some() && self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED);
+        if arrived && !self.covered() { "  ·  Y opens it" } else { "" }
     }
 
     /// Whether a page the show's page cannot open over is in front.
