@@ -1,8 +1,10 @@
 //! Other versions, from a details page: X on an episode, a season's tab or
-//! a movie's buttons brings up a menu (Other versions, Move to the trash);
-//! Other versions lists what Sonarr or Radarr can find (versions.rs), and A
-//! on one asks whether to stream it or download it. The home screen does
-//! the swap (`Action::Swap`).
+//! a movie's buttons brings up a menu (Other versions, Switch to English
+//! when it's out, Move to the trash); Other versions lists what Sonarr or
+//! Radarr can find (versions.rs), and A on one asks whether to stream it or
+//! download it. The home screen does the swap (`Action::Swap`). An episode
+//! not in the library (missing.rs) has the same list, found from where
+//! Sonarr has it, and nothing to put in the trash.
 
 use super::*;
 use crate::{
@@ -21,22 +23,37 @@ pub(super) struct Menu {
     pub(super) ask: Ask,
     pub(super) choice: usize,
     pub(super) at: Instant,
+    /// On a show's page: the show (its id and name) and whether it switches
+    /// to English when it's out (english.rs).
+    pub(super) english: Option<(String, String, bool)>,
+    /// For an episode not in the library, whether it is out: nothing to put
+    /// in the trash, and versions only once it is out.
+    pub(super) missing: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Versions,
+    English,
     Trash,
     Cancel,
 }
 
 impl Menu {
     fn choices(&self) -> Vec<Choice> {
-        match self.ask.kind {
-            // A whole show has no versions of its own: its seasons do.
-            Kind::Show => vec![Choice::Trash, Choice::Cancel],
-            _ => vec![Choice::Versions, Choice::Trash, Choice::Cancel],
+        let mut choices = Vec::new();
+        // A whole show has no versions of its own: its seasons do.
+        if self.ask.kind != Kind::Show && self.missing != Some(false) {
+            choices.push(Choice::Versions);
         }
+        if self.english.is_some() {
+            choices.push(Choice::English);
+        }
+        if self.missing.is_none() {
+            choices.push(Choice::Trash);
+        }
+        choices.push(Choice::Cancel);
+        choices
     }
 }
 
@@ -72,7 +89,18 @@ impl Detail {
         match self.trash_target() {
             Some(ask) => {
                 sound::play(Sound::Open);
-                self.menu = Some(Menu { ask, choice: 0, at: Instant::now() });
+                let english = match (&self.details, self.series_id()) {
+                    (Some(details), Some(series)) if details.series => {
+                        let on = crate::english::is_on(&series);
+                        Some((series, details.title.clone(), on))
+                    }
+                    _ => None,
+                };
+                let missing = match self.row {
+                    Row::Episodes => self.current_episodes().get(self.episode).and_then(|episode| episode.missing).map(|missing| self.missing_is_out(&missing)),
+                    _ => None,
+                };
+                self.menu = Some(Menu { ask, choice: 0, at: Instant::now(), english, missing });
             }
             None => sound::play(Sound::Bump),
         }
@@ -94,9 +122,18 @@ impl Detail {
             Nav::Select => {
                 let ask = menu.ask.clone();
                 let choice = choices[menu.choice];
+                let english = menu.english.clone();
                 self.menu = None;
                 return match choice {
                     Choice::Versions => self.open_versions(ask),
+                    Choice::English => match english {
+                        Some((series, title, on)) => {
+                            sound::play(Sound::Select);
+                            crate::english::set(&series, &title, !on);
+                            Action::English { series, title, on: !on }
+                        }
+                        None => Action::None,
+                    },
                     Choice::Trash => self.ask_to_trash(Some(ask)),
                     Choice::Cancel => {
                         sound::play(Sound::Back);
@@ -117,9 +154,14 @@ impl Detail {
     pub(super) fn open_versions(&mut self, ask: Ask) -> Action {
         sound::play(Sound::Open);
         let (page, session, send, asked) = (self.page, self.session.clone(), self.send.clone(), ask.clone());
+        // Not in the library: found from where Sonarr has it.
+        let missing = self.place_of_missing(&ask.id);
         std::thread::spawn(move || {
-            let found = versions::find(&session, &asked).map(Box::new);
-            send(Update::Versions(page, asked.id.clone(), found));
+            let found = match missing {
+                Some(place) => versions::find_missing(place),
+                None => versions::find(&session, &asked),
+            };
+            send(Update::Versions(page, asked.id.clone(), found.map(Box::new)));
         });
         self.versions = Some(Panel { ask, shown: Shown::Looking, focus: 0, choosing: None, at: Instant::now() });
         Action::None
@@ -194,12 +236,19 @@ impl Detail {
             .into_iter()
             .enumerate()
             .map(|(index, choice)| {
+                let on = menu.english.as_ref().is_some_and(|(_, _, on)| *on);
                 let (label, sub, tone) = match choice {
+                    Choice::Versions if menu.missing.is_some() => ("Find a version", "Not downloaded yet: stream or download one", LAVENDER),
                     Choice::Versions => ("Other versions", "Another language, quality or size", LAVENDER),
+                    Choice::English => ("Switch to English when it's out", "Swaps in each English dub as it comes out", LAVENDER),
                     Choice::Trash => ("Move to the trash", "Put back from Downloads > Trash for 30 days", RED),
                     Choice::Cancel => ("Cancel", "", LAVENDER),
                 };
-                panel_row(label.into(), (!sub.is_empty()).then(|| sub.to_string()), index == menu.choice, tone, None, k)
+                let right = (choice == Choice::English).then(|| {
+                    let u = |x: f32| px(x * k);
+                    div().flex_none().text_size(u(32.)).text_color(rgb(if on { GREEN } else { OVERLAY })).child(if on { "On" } else { "Off" })
+                });
+                panel_row(label.into(), (!sub.is_empty()).then(|| sub.to_string()), index == menu.choice, tone, right, k)
             })
             .collect();
         Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.ask)), rows, &[(Button::A, "choose"), (Button::B, "back")], ease(menu.at, motion::QUICK), k))

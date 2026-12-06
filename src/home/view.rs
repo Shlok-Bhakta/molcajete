@@ -8,6 +8,7 @@ impl Home {
         let now = Instant::now();
         // With quick settings open, notices sit beside it rather than over it.
         let beside = if self.quick_in_front() { quick::WIDTH + 24. } else { 0. };
+        let hint = self.english_hint();
         let notice = self.notice.as_mut()?;
         if notice.since.elapsed() >= NOTICE_TIME {
             notice.shown.hide_at(now);
@@ -50,7 +51,7 @@ impl Home {
                     .overflow_hidden()
                     .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
                     .children((!notice.detail.is_empty()).then(|| {
-                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).truncate().child(notice.detail.clone())
+                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).truncate().child(format!("{}{hint}", notice.detail))
                     })),
             );
         Some(card.top(u(top)).right(u(right)).into_any_element())

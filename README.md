@@ -16,7 +16,7 @@ machine. Everything under "Planned" is not written yet.
 
 - Starts the Home row like an app launcher: Steam Big Picture first, then
   Jellyfin, YouTube and the browser, then up to four other installed players, games
-  and web apps, **All apps** and **Settings** last. The installed apps are
+  and web apps, **All apps**, **Add**, **Downloads** and **Settings** last. The installed apps are
   read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
   with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
   `Hidden`, other desktops' `OnlyShowIn`), terminals and terminal programs,
@@ -212,7 +212,7 @@ it or ask for it, and B there comes back to the search. B
 puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
 there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
-`apps`, `jellyfin`, or a library's name such as `Shows`) opens one at
+`apps`, `jellyfin`, `add`, or a library's name such as `Shows`) opens one at
 start, for screenshots.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
@@ -221,7 +221,9 @@ open their details page. While it plays: A pauses, left and right scrub (10
 second steps, growing to 30 and then 60 seconds while held), up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
 the controls and then stops: the home screen is back at once, while the player
-closes behind it (more B presses in that second do nothing). The audio and subtitles picked with X are kept
+closes behind it (more B presses in that second do nothing). An episode with
+no English sound says so in the tracks panel, and Y there switches its show
+to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
 kind of subtitles, and subtitles turned off stay off, also after a restart
 (`~/.local/state/molcajete/tracks.json`). Tracks are matched by language and
@@ -247,6 +249,16 @@ opens its details page: the backdrop, logo, facts and overview, Resume or
 Play, and for a show its seasons and episodes, with what has been watched
 ticked off. B from the seasons or episodes goes back up to the buttons, and
 from the buttons closes the page.
+
+A show's row also has the episodes Sonarr knows and the library does not,
+in their places and dimmed, as a frame with words instead of a picture:
+one still to come says when (*Friday*, *Fri 18 Dec*, or *No date yet*), and
+A on it says Sonarr gets it then; one that is out and not downloaded says
+so, and A on it lists its versions to stream or download, as Other versions
+does (below). Once it is in, it plays from its place like the rest.
+Episodes Jellyfin knows only by their file's name get Sonarr's names
+("Episode 8" becomes "Hemp and Folk Religion"). The show is found in Sonarr
+by its folder; a show Sonarr does not have shows only what Jellyfin has.
 A page is read ahead once focus has rested on its tile for a moment, and
 kept until something is watched, so it usually opens whole at once.
 
@@ -257,18 +269,26 @@ home screen builds.
 
 ## Finding new things, and downloads
 
-What is not in the library yet is found where shows and movies are looked
-at, not in a page of its own:
+What is not in the library yet is found from the home screen, without
+leaving it for a page of tabs:
 
+- **The Add page** (its tile after All apps): a search field, a row of
+  filters under it, and everything they find from
+  [Jellyseerr](https://github.com/fallenbagel/jellyseerr) as a grid of wide
+  pictures across the screen, three rows of six at a time. The filters are
+  **Everything**, **Shows**, **Movies** or **Anime** (animated and
+  Japanese), and **Popular**, **Top rated**, **Newest** (out already) or
+  **Coming soon**. With nothing typed it browses those lists; typed text is
+  searched within them. More come as focus nears the end ("120 so far").
+  Down from the field goes to the filters, A on one picks it, and down again
+  goes to the grid. Each tile says what it is, its year and score, and where
+  it stands when it is asked for, on its way or in the library. The filters
+  are kept for the next time.
 - **The search page** finds it as you type, under **Not in your library**
   (see Search above).
-- **Shelves of what is popular**, after the libraries: **Trending**,
-  **Popular movies** and **Popular shows**, from
-  [Jellyseerr](https://github.com/fallenbagel/jellyseerr), each leaving
-  out what the library has. They are read at start and every half hour,
-  with their wide pictures behind the screen as on any shelf.
 
-A (or Y) on one of those opens its page alone, and B comes back.
+A (or Y) on one of those opens its page alone (one in the library opens its
+details page instead), and B comes back.
 
 The **Downloads** tile, just before Settings, opens a full-screen page with
 its tabs down the left, starting in **Downloads** (below):
@@ -280,7 +300,7 @@ its tabs down the left, starting in **Downloads** (below):
   every five seconds while the page is open, and a request that becomes
   available raises a notice.
 
-**A title's own page** (from the search, a popular shelf or a request):
+**A title's own page** (from the Add page, the search or a request):
 its wide picture, age rating, year, length or seasons, score, genres, what
 it is about and who made it. Under that:
 
@@ -348,7 +368,8 @@ category, and an adult title's page does not open.
 ### Other versions
 
 **X** on an episode, a season's tab or a movie (or a movie's **Other
-versions** button) brings up a menu: *Other versions* or *Move to the trash*.
+versions** button) brings up a menu: *Other versions*, *Switch to English
+when it's out* (on a show's page) or *Move to the trash*.
 Other versions lists what the indexers have for it in about a second
 (Prowlarr asked directly, by the show's or movie's id and by name at once;
 without Prowlarr, Sonarr's or Radarr's own search, which takes a minute):
@@ -360,7 +381,24 @@ drive) or **Download it**. What was there goes in the trash (Sonarr or
 Radarr still watching for it), the release is handed to them to fetch, and
 the episode stays on its page, dimmed, *On its way* with how far it has got,
 until the new one is in. Each episode's line says what languages its sound
-is in.
+is in. An episode not in the library yet has the same list (*Find a
+version*), with nothing to put in the trash.
+
+### English when it's out
+
+Dubs come out a week or a few after the original. *Switch to English when
+it's out*, in X's menu on a show's page (or Y in the tracks panel over one
+of its episodes), turns it on for that show, kept in
+`~/.local/state/molcajete/english.json`. Every half hour, and at once when
+turned on, the episodes in the library whose sound is read and none of it
+English are looked for through the indexers; a version with English sound
+that names that very episode (`S03E08`, not an absolute "- 08" that may be
+another season's) is downloaded instead, English and Japanese together
+first, 1080p first. The old file goes in the trash as with Other versions.
+A notice says when one is on its way, and again when it is in, with **Y**
+to open the show while it is up. An episode looked for in vain waits six
+hours before the next look, and only a few are looked for each round. The
+same menu turns it off.
 
 **Asking for something** (Stream or Request on a title's page) asks which
 size first: 1080p (the usual), 4K or 720p, sent as Sonarr's or Radarr's

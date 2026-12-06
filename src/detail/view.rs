@@ -309,6 +309,13 @@ impl Detail {
         let focused = list.get(self.episode);
         let info = focused.map(|episode| {
             let mut line = vec![];
+            if let Some(missing) = &episode.missing {
+                line.push(self.missing_line(missing));
+            }
+            // Switching to English when it's out, and this one is not yet.
+            if crate::english::lacks_english(&episode.audio) && self.series_id().is_some_and(|series| crate::english::is_on(&series)) {
+                line.push("English once a dub is out".into());
+            }
             if episode.runtime_ticks > 0 {
                 line.push(jellyfin::duration(episode.runtime_ticks / 10_000_000));
             }
@@ -406,6 +413,8 @@ impl Detail {
         let u = |x: f32| px(x * k);
         let lavender: gpui::Hsla = rgb(LAVENDER).into();
         let face = match &episode.still {
+            // Not in the library: a frame saying when, or that it is out.
+            _ if episode.missing.is_some() => episode.missing.as_ref().map(|missing| self.missing_face(missing, k)).unwrap_or_else(div),
             Some(still) => div()
                 .size_full()
                 .overflow_hidden()
@@ -459,6 +468,8 @@ impl Detail {
             None => episode.name.clone(),
         };
         let brightness = if in_row { 0.55 + 0.45 * focus } else { 0.6 };
+        // Not in the library: dimmer, even focused.
+        let brightness = if episode.missing.is_some() { brightness * 0.75 } else { brightness };
         div()
             .flex_none()
             .w(u(STILL_W + 20.))

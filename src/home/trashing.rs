@@ -57,7 +57,9 @@ impl Home {
     pub(super) fn on_swapped(&mut self, ask: trash::Ask, result: Result<String, String>, cx: &mut Context<Self>) {
         match result {
             Ok(words) => {
-                self.notify(words, "The version before is in Downloads > Trash", LAVENDER);
+                // An episode that was not in the library had no version before.
+                let after = if crate::detail::is_missing(&ask.id) { "It plays from its row once it is in" } else { "The version before is in Downloads > Trash" };
+                self.notify(words, after, LAVENDER);
                 // An episode stays on its page, on its way (coming.rs).
                 if let Some(page) = self.detail.as_mut().filter(|page| page.is_open()) {
                     if ask.kind == trash::Kind::Episode {

@@ -92,6 +92,8 @@ impl Detail {
             // file a few seconds after it lands.
             self.load_season(season.clone(), Duration::from_secs(1));
             self.load_season(season, Duration::from_secs(8));
+            // Sonarr has the file now too.
+            self.load_schedule(Duration::from_secs(8));
         } else {
             self.coming[at].state = state;
         }

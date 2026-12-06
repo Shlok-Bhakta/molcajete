@@ -416,6 +416,14 @@ impl PlayerView {
             return None;
         }
         let u = |x: f32| px(x * k);
+        // No English sound: Y switches the show when it's out (english.rs).
+        let lacks = self.lacks_english();
+        let on = lacks && self.media.series_id.as_deref().is_some_and(crate::english::is_on);
+        let english = lacks.then_some(if on { "No English sound in this version. Switching to English once a dub is out." } else { "No English sound in this version." });
+        let mut hints: Vec<(&[crate::icons::Button], &str)> = vec![(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B][..], "close")];
+        if lacks && !on {
+            hints.push((&[crate::icons::Button::Y][..], "English when it's out"));
+        }
         // At most this many rows show; the list scrolls to keep the focus in view.
         let fits = 9;
         let column = |index: usize, heading: &str| {
@@ -498,7 +506,8 @@ impl PlayerView {
                         .flex_col()
                         .gap(u(36.))
                         .child(div().flex().gap(u(40.)).child(column(0, "Audio")).child(column(1, "Subtitles")))
-                        .child(crate::icons::hints([(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B][..], "close")], u(24.), rgb(SUBTEXT))),
+                        .children(english.map(|words| div().max_w(u(760.)).text_size(u(26.)).text_color(rgb(SUBTEXT)).child(words)))
+                        .child(crate::icons::hints(hints, u(24.), rgb(SUBTEXT))),
                 )
                 .into_any_element(),
         )

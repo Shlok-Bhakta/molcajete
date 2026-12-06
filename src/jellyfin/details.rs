@@ -45,6 +45,20 @@ pub struct Episode {
     pub still: Option<PathBuf>,
     /// The languages of its sound, where read ("English", "Japanese").
     pub audio: Vec<String>,
+    /// For an episode Sonarr has and the library does not (schedule.rs):
+    /// none for one in the library.
+    pub missing: Option<Missing>,
+}
+
+/// An episode not in the library, as the details page shows it (dimmed, in
+/// its place in the row): no file, so nothing to play.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Missing {
+    /// Sonarr's id for it.
+    pub sonarr: u64,
+    /// When it comes out (or came out), in seconds since 1970; none before
+    /// it is announced.
+    pub airs: Option<u64>,
 }
 
 impl Episode {
@@ -393,6 +407,19 @@ pub fn episodes(session: &Session, series_id: &str, season_id: &str) -> Result<V
     Ok(episodes)
 }
 
+/// Every episode of a show that is in the library, with the languages of
+/// its sound and without pictures: what english.rs looks through. Call it
+/// off the interface thread.
+pub fn all_episodes(session: &Session, series_id: &str) -> Result<Vec<Episode>> {
+    if !safe_id(series_id) {
+        return Err(NOT_FOUND.into());
+    }
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let reply = get(&format!("/Shows/{series_id}/Episodes?userId={user}&isMissing=false&Fields=Path,ParentId,MediaStreams"), token)?;
+    Ok(list(&reply["Items"]).iter().filter_map(|item| episode(item, token)).collect())
+}
+
 /// The episode after `current` in its show, with its picture: what plays
 /// next when it ends. None for the last episode and for anything that is not
 /// an episode. Call it off the interface thread.
@@ -438,8 +465,15 @@ pub(super) fn episode(item: &Value, token: Option<&str>) -> Option<Episode> {
         played: item["UserData"]["Played"].as_bool().unwrap_or(false),
         still: None,
         audio: audio_languages(item),
+        missing: None,
         media,
     })
+}
+
+/// An episode as an item reads, for tests elsewhere.
+#[cfg(test)]
+pub fn episode_of(item: &Value) -> Option<Episode> {
+    episode(item, None)
 }
 
 /// An episode's name, or "Episode 7" where Jellyfin has only the file's

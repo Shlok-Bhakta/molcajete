@@ -4,8 +4,8 @@
 mod apps;
 pub(crate) mod backdrop;
 mod browse;
-mod discover;
 mod browser;
+mod english;
 mod cast_watch;
 mod connect;
 mod corner;
@@ -314,6 +314,10 @@ pub struct Home {
     /// Since when something else has been in front of the home screen, and
     /// whether its unseen pictures have been let go of since (listen.rs).
     away: Option<(Instant, bool)>,
+    /// The thread that switches shows to English when it's out, and the
+    /// show (id, name) whose episode just did, for Y (english.rs).
+    english: Option<crate::english::Watcher>,
+    english_ready: Option<(String, String)>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -347,13 +351,15 @@ enum Event {
     Preview(String, f64, std::path::PathBuf),
     /// News for the details page. Boxed: a page's details are large.
     Detail(Box<detail::Update>),
+    /// Switching shows to English when it's out (english.rs).
+    English(crate::english::News),
     /// Fresh game shelves from Steam's files, and the games that just
     /// finished downloading (games.rs).
     Games(Vec<Shelf>, Vec<(String, bool)>),
-    /// Shelves of what is popular and not in the library (discover.rs),
-    /// and later their pictures by TMDB id.
-    Discover(Vec<(String, Vec<crate::requests::api::Found>)>),
-    DiscoverPictures(Vec<(u64, std::path::PathBuf)>),
+    /// A page of the Add page's results for the question with this
+    /// number (search.rs, `Scope::Add`): its number, and the results with
+    /// how many pages there are, or why not.
+    AddFound(u64, u32, Result<crate::requests::discover::Page, String>),
     /// News for the Settings page from its background threads.
     /// Boxed: Settings' news is large and most events are small.
     Settings(u64, Box<crate::settings::Update>),
@@ -570,10 +576,12 @@ impl Home {
             cast_watch: cast_watch::CastWatch::default(),
             away: None,
             sleep_asks: Arc::new(AtomicU64::new(0)),
+            english: None,
+            english_ready: None,
         };
         home.start_jellyfin();
+        home.start_english();
         games::watch(home.events.clone());
-        discover::watch(home.events.clone());
         let events = home.events.clone();
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
         home.open_previews(cx);
@@ -762,8 +770,9 @@ impl Home {
     /// Opens the details page for something picked from a library shelf or
     /// from search; an episode opens its show with that season chosen.
     fn open_details(&mut self, media: jellyfin::Media, _cx: &mut Context<Self>) {
-        if let Some(session) = self.jellyfin.clone() {
-            self.open_detail(session, media);
+        match self.jellyfin.clone() {
+            Some(session) => self.open_detail(session, media),
+            None => self.jellyfin_not_yet(),
         }
     }
 

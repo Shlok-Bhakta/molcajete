@@ -28,10 +28,12 @@ use crate::{
 
 mod ahead;
 mod coming;
+mod missing;
 mod trashing;
 mod versions;
 mod view;
 
+pub use missing::is_missing;
 pub use versions::Swap;
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
@@ -95,6 +97,8 @@ pub enum Update {
     Versions(u64, String, Result<Box<crate::versions::Found>, String>),
     /// How the version on its way for this episode is doing.
     Coming(u64, String, crate::versions::Coming),
+    /// What Sonarr has of the show (missing.rs), or why not.
+    Schedule(u64, Result<Box<crate::schedule::Schedule>, String>),
 }
 
 /// What the home screen should do after a press on the page.
@@ -103,6 +107,11 @@ pub enum Action {
     Play(Box<Media>),
     /// Nothing to go to: say why (no episodes, or not read yet).
     Say(&'static str),
+    /// The same, in words made on the spot ("Comes out on Friday").
+    Tell(String),
+    /// Switch the show to English when it's out, or stop (english.rs):
+    /// the home screen says so and has it looked at now.
+    English { series: String, title: String, on: bool },
     /// Put this in the trash (asked and answered on the page).
     Trash(Box<crate::trash::Ask>),
     /// Take another version instead (chosen on the page).
@@ -204,6 +213,8 @@ pub struct Detail {
     watched: Arc<std::sync::Mutex<Vec<(String, crate::versions::Place)>>>,
     watching: Arc<std::sync::atomic::AtomicBool>,
     alive: Arc<std::sync::atomic::AtomicBool>,
+    /// What Sonarr has of the show: its missing episodes (missing.rs).
+    schedule: Option<crate::schedule::Schedule>,
 }
 
 impl Drop for Detail {
@@ -255,6 +266,7 @@ impl Detail {
             watched: Arc::default(),
             watching: Arc::default(),
             alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            schedule: None,
         };
         match cached {
             // Opened before: shown at once as it was, and read again behind it.
@@ -282,6 +294,9 @@ impl Detail {
         // thread asks for its episodes as soon as it knows.
         let ask_season = page.details.is_none() && page.early_season.is_none();
         page.load_details(Duration::ZERO, ask_season);
+        if page.is_series() {
+            page.load_schedule(Duration::ZERO);
+        }
         page
     }
 
@@ -326,6 +341,9 @@ impl Detail {
         self.load_details(Duration::from_secs(2), false);
         if let Some(season) = self.season_id() {
             self.load_season(season, Duration::from_secs(2));
+        }
+        if self.is_series() {
+            self.load_schedule(Duration::from_secs(2));
         }
     }
 
@@ -427,6 +445,7 @@ impl Detail {
                 Update::SeasonFailed(_, season, error) => format!("season {season} failed {error}"),
                 Update::Versions(_, id, found) => format!("versions {id} {}", if found.is_ok() { "found" } else { "failed" }),
                 Update::Coming(_, id, state) => format!("coming {id} {state:?}"),
+                Update::Schedule(_, schedule) => format!("schedule {}", if schedule.is_ok() { "read" } else { "failed" }),
             };
             format!("page +{:.0} ms {what}", crate::timing::ms(self.opened_at))
         });
@@ -484,6 +503,7 @@ impl Detail {
             }
             Update::Episodes(page, season, mut list) if page == self.page => {
                 self.keep_coming(&season, &mut list);
+                self.fill_in(&mut list);
                 // Keep pictures already fetched for these episodes.
                 if let Some(old) = self.episodes.get(&season) {
                     for episode in &mut list {
@@ -518,6 +538,7 @@ impl Detail {
             }
             Update::Versions(page, id, found) if page == self.page => self.versions_arrived(&id, found),
             Update::Coming(page, id, state) if page == self.page => self.coming_news(&id, state),
+            Update::Schedule(page, schedule) if page == self.page => self.schedule_arrived(schedule),
             _ => {}
         }
     }
@@ -693,6 +714,9 @@ impl Detail {
                             sound::play(Sound::Bump);
                             return Action::Say("Still on its way: it plays here once it is in");
                         }
+                        if let Some(missing) = episode.missing {
+                            return self.missing_pressed(missing);
+                        }
                         return Action::Play(Box::new(episode.media.clone()));
                     }
                 }
@@ -793,12 +817,12 @@ impl Detail {
 }
 
 /// Where focus starts in a season's episodes: the one Play would start,
-/// else the first not yet watched, else the first.
+/// else the first not yet watched (of those in the library), else the first.
 fn start_at(list: &[Episode], details: Option<&Details>) -> usize {
     let next = details.and_then(|details| details.up_next.as_ref()).map(|next| next.media.id.as_str());
     list.iter()
         .position(|episode| Some(episode.media.id.as_str()) == next)
-        .or_else(|| list.iter().position(|episode| !episode.played))
+        .or_else(|| list.iter().position(|episode| !episode.played && episode.missing.is_none()))
         .unwrap_or(0)
 }
 
@@ -876,6 +900,7 @@ mod tests {
             played,
             still: None,
             audio: Vec::new(),
+            missing: None,
         }
     }
 

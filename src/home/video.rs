@@ -168,6 +168,7 @@ impl Home {
         let session = self.jellyfin.clone();
         let events = self.events.clone();
         let mut play_next = None;
+        let mut english = None;
         let mut close = false;
         let mut leave = false;
         let _ = handle.update(cx, |view, _, cx| {
@@ -193,6 +194,14 @@ impl Home {
                 return;
             }
 
+            // Y in the tracks panel, over an episode with no English sound:
+            // its show switches to English when it's out (home/english.rs).
+            if view.tracks_open() && nav == Nav::Details && view.lacks_english() {
+                if !demo {
+                    english = Some(view.media.clone());
+                }
+                return sound::play(Sound::Select);
+            }
             // The tracks panel takes every press while it is open.
             if view.tracks_open() {
                 match view.tracks_nav(nav) {
@@ -306,6 +315,9 @@ impl Home {
                 _ => {}
             }
         });
+        if let Some(media) = english {
+            self.english_from_player(&media);
+        }
         if let (Some(media), Some(session)) = (play_next, self.jellyfin.clone()) {
             self.play(session, media, cx);
         } else if leave {
@@ -383,6 +395,7 @@ impl Home {
             played: false,
             still,
             audio: Vec::new(),
+            missing: None,
         };
         let track = |id: i64, audio: bool, lang: &str, title: Option<&str>, channels: Option<u64>, forced: bool, selected: bool| {
             jellyfin::Track { id, audio, title: title.map(String::from), lang: Some(lang.into()), channels, forced, selected }

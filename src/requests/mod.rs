@@ -1,9 +1,9 @@
 //! The Downloads page (once the Requests page): what is on its way, what
 //! was asked for, the trash and the servers. Finding something new and
-//! asking for it moved to where shows and movies are looked at: the search
-//! page finds what is not in the library, and shelves on the home screen
-//! show what is popular (home/discover.rs); both open a title's page here,
-//! alone (`open_alone`).
+//! asking for it moved to where shows and movies are looked at: the Add
+//! page (home/search.rs, `Scope::Add`) browses and searches Jellyseerr with
+//! filters, and the search page finds what is not in the library; both
+//! open a title's page here, alone (`open_alone`).
 //!
 //! A full-screen page like Settings, with its tabs down the left:
 //! - Downloads: progress, speed and time left for each download, and the
