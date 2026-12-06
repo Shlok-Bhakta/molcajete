@@ -175,6 +175,8 @@ fn filter_search(body: &Value, only: Only, order: Order, today: &str) -> Page {
         .filter_map(|item| Some((item, api::found(item)?)))
         .filter(|(_, found)| only.kinds().contains(&found.kind))
         .filter(|(item, _)| order != Order::ComingSoon || date(item).as_str() > today)
+        // Newest is of what is out already, as when browsing.
+        .filter(|(item, _)| order != Order::Newest || !date(item).is_empty() && date(item).as_str() <= today)
         .collect();
     match order {
         Order::Popular | Order::ComingSoon => {}
@@ -594,7 +596,8 @@ mod tests {
         // Anime: animated and Japanese (not Arcane).
         assert_eq!(ids(Only::Anime, Order::Popular), [1, 2]);
         assert_eq!(ids(Only::Everything, Order::TopRated), [1, 3, 2, 4]);
-        assert_eq!(ids(Only::Everything, Order::Newest), [4, 1, 3, 2]);
+        // Newest is of what is out: next year's title is Coming soon's.
+        assert_eq!(ids(Only::Everything, Order::Newest), [1, 3, 2]);
         assert_eq!(ids(Only::Everything, Order::ComingSoon), [4]);
         assert_eq!(filter_search(&body, Only::Everything, Order::Popular, "x").pages, MAX_PAGES);
         for value in crate::fuzz::values(&body) {

@@ -2,13 +2,14 @@
 //! (english.rs): the thread started with the home screen and told of the
 //! sign-in, the switch turned on or off from a details page or the tracks
 //! panel, and notices as episodes switch. Once one is in, Y opens its show
-//! while the notice is up.
+//! while the notice is up, whatever page is in front.
 
 use super::*;
 use crate::english::{self, News};
 
-/// How long after "Now in English" Y opens the show.
-const OPEN_WITHIN: Duration = Duration::from_secs(20);
+/// The notice an episode in English is announced with; Y opens its show
+/// while it is up.
+const ARRIVED: &str = "Now in English";
 
 impl Home {
     /// Starts the thread; it waits for the sign-in.
@@ -56,12 +57,9 @@ impl Home {
         match news {
             News::Coming { title, part, words, .. } => self.notify(format!("A dub is out: getting {words}"), format!("{title}  ·  {part}"), LAVENDER),
             News::Arrived { series, title, part } => {
-                self.notify("Now in English", format!("{title}  ·  {part}  ·  Y opens it"), GREEN);
-                self.english_ready = Some((series.clone(), title, Instant::now()));
-                // Its page, if open, shows the new version.
-                if let Some(page) = self.detail.as_ref().filter(|page| page.is_open() && page.shows(&series)) {
-                    page.refresh();
-                }
+                self.notify(ARRIVED, format!("{title}  ·  {part}  ·  Y opens it"), GREEN);
+                self.english_ready = Some((series, title));
+                // An open page shows the new version (reload_watch_data refreshes it).
                 self.reload_watch_data();
             }
             News::Failed { title, part, why } => self.notify("Could not switch to English", format!("{title}  ·  {part}: {why}"), RED),
@@ -73,10 +71,11 @@ impl Home {
         }
     }
 
-    /// Y on the shelves just after "Now in English": opens that show.
+    /// Y while "Now in English" is up: opens that show.
     pub(super) fn open_english_ready(&mut self) -> bool {
-        let Some((series, title, at)) = self.english_ready.clone() else { return false };
-        if at.elapsed() > OPEN_WITHIN {
+        let Some((series, title)) = self.english_ready.clone() else { return false };
+        let up = self.notice.as_ref().is_some_and(|notice| notice.title == ARRIVED && notice.since.elapsed() < NOTICE_TIME);
+        if !up {
             self.english_ready = None;
             return false;
         }

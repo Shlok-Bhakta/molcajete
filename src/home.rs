@@ -317,7 +317,7 @@ pub struct Home {
     /// The thread that switches shows to English when it's out, and the
     /// show (id, name) whose episode just did, for Y (english.rs).
     english: Option<crate::english::Watcher>,
-    english_ready: Option<(String, String, Instant)>,
+    english_ready: Option<(String, String)>,
 }
 
 /// News from background work: Jellyfin sign-in and library loading.
@@ -770,8 +770,9 @@ impl Home {
     /// Opens the details page for something picked from a library shelf or
     /// from search; an episode opens its show with that season chosen.
     fn open_details(&mut self, media: jellyfin::Media, _cx: &mut Context<Self>) {
-        if let Some(session) = self.jellyfin.clone() {
-            self.open_detail(session, media);
+        match self.jellyfin.clone() {
+            Some(session) => self.open_detail(session, media),
+            None => self.jellyfin_not_yet(),
         }
     }
 

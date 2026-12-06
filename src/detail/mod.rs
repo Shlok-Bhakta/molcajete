@@ -411,11 +411,6 @@ impl Detail {
         series_of(&self.opened)
     }
 
-    /// Whether this is the page of the show with this Jellyfin id.
-    pub fn shows(&self, series: &str) -> bool {
-        self.series_id().as_deref() == Some(series)
-    }
-
     fn season_id(&self) -> Option<String> {
         self.details.as_ref()?.seasons.get(self.season).map(|season| season.id.clone())
     }

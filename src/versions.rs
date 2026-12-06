@@ -85,6 +85,9 @@ pub fn sound(title: &str, languages: &[String]) -> Sound {
     let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
     let has = |word: &str| words.contains(&word);
     let phrase = |a: &str, b: &str| words.windows(2).any(|pair| pair[0] == a && pair[1] == b);
+    // "English Subs", "Eng Sub", "EngSub": the words on screen, not the sound.
+    let subtitles = |word: &str| matches!(word, "sub" | "subs" | "subbed" | "subtitle" | "subtitles" | "subtitled" | "softsub" | "softsubs" | "hardsub" | "hardsubs");
+    let spoken = |word: &str| words.iter().enumerate().any(|(at, &said)| said == word && !words.get(at + 1).is_some_and(|&next| subtitles(next)));
     let other = languages.iter().find(|language| language.as_str() != "English").cloned().unwrap_or_else(|| "original".into());
     if phrase("dual", "audio") || has("dual") || has("dualaudio") {
         return Sound::EnglishAnd(other);
@@ -92,7 +95,7 @@ pub fn sound(title: &str, languages: &[String]) -> Sound {
     if has("multi") || has("multiaudio") {
         return Sound::Several;
     }
-    if phrase("english", "dub") || phrase("eng", "dub") || has("dubbed") || has("dub") || has("english") || has("eng") {
+    if phrase("english", "dub") || phrase("eng", "dub") || has("dubbed") || has("dub") || spoken("english") || spoken("eng") {
         return Sound::English;
     }
     if has("jpn") || has("japanese") || has("jap") {
@@ -334,18 +337,12 @@ fn search(place: &Place) -> Result<Vec<Version>, String> {
 /// another season's), English and the original over English alone (the
 /// original stays a track away), 1080p over the rest, then the newest.
 pub fn english_first<'a>(place: &Place, versions: &'a [Version]) -> Vec<&'a Version> {
-    let resolution = |version: &Version| match version.quality.rsplit(' ').next() {
-        Some("1080p") => 0,
-        Some("2160p") => 1,
-        Some("720p") => 2,
-        _ => 3,
-    };
     let named = |version: &Version| match (place.season, place.number) {
         (Some(season), Some(number)) => names_episode(&version.title, season, number) == Some(true),
         _ => true,
     };
     let mut english: Vec<&Version> = versions.iter().filter(|version| version.sound.has_english()).collect();
-    english.sort_by_key(|version| (!named(version), resolution(version), !matches!(version.sound, Sound::EnglishAnd(_)), version.age_days));
+    english.sort_by_key(|version| (!named(version), resolution(&version.quality), !matches!(version.sound, Sound::EnglishAnd(_)), version.age_days));
     english
 }
 
@@ -459,6 +456,22 @@ pub fn quality_of(title: &str) -> String {
     [source, resolution].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+/// For sorting by quality: 1080p first, then 2160p, then 720p, then the
+/// rest. Read from the end of the quality's name, as names from a release
+/// (`WEB-DL 1080p`) and Sonarr's own (`WEBDL-1080p`) both end in it.
+fn resolution(quality: &str) -> u8 {
+    let lower = quality.to_lowercase();
+    if lower.ends_with("1080p") {
+        0
+    } else if lower.ends_with("2160p") {
+        1
+    } else if lower.ends_with("720p") {
+        2
+    } else {
+        3
+    }
+}
+
 /// Prowlarr's answers worth offering for `place`, best first: this episode
 /// (or this season's packs) only, no disc images, each name once; English
 /// sound first, then 1080p, then the newest.
@@ -498,13 +511,7 @@ pub fn offer_found(place: &Place, found: &Value) -> Vec<Version> {
         // Too small to be the whole thing: a sample, or a broken post.
         .filter(|version| version.download_url.is_some() && version.size >= if place.service == Service::Radarr { 500_000_000 } else { 200_000_000 })
         .collect();
-    let resolution = |version: &Version| match version.quality.rsplit(' ').next() {
-        Some("1080p") => 0,
-        Some("2160p") => 1,
-        Some("720p") => 2,
-        _ => 3,
-    };
-    versions.sort_by_key(|version| (version.sound.rank(), resolution(version), version.age_days));
+    versions.sort_by_key(|version| (version.sound.rank(), resolution(&version.quality), version.age_days));
     versions.truncate(MOST);
     versions
 }
@@ -719,6 +726,17 @@ mod tests {
         // "MSubs" and "Engine" are not English sound.
         assert_eq!(sound("Show.S01E01.Engine.1080p.MSubs", &japanese), Sound::Only("Japanese".into()));
         assert!(Sound::EnglishAnd("Japanese".into()).has_english() && !Sound::Several.has_english());
+        // English words on screen are not English sound.
+        assert_eq!(sound("[Erai-raws] Kusuriya no Hitorigoto - 32 JPN [English Subs] [1080p]", &japanese), Sound::Only("Japanese".into()));
+        assert_eq!(sound("Show.S03E08.1080p.WEB.Eng.Sub", &japanese), Sound::Only("Japanese".into()));
+        assert_eq!(sound("Show - 08 [English Dub] [English Subs]", &japanese), Sound::English);
+    }
+
+    #[test]
+    fn sonarrs_quality_names_sort_by_resolution_too() {
+        assert!(resolution("WEBDL-1080p") < resolution("WEBDL-720p"));
+        assert_eq!(resolution("WEB-DL 1080p"), resolution("Bluray-1080p"));
+        assert_eq!(resolution("Unknown"), 3);
     }
 
     fn release(title: &str, season: u64, episodes: &[u64], full: bool, quality: &str) -> Value {

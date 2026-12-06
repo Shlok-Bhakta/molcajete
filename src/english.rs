@@ -219,6 +219,10 @@ fn look(session: &Session, asked: Option<&str>, tell: &Tell) -> Result<(), ()> {
         let (wanted, mut waiting) = worth_looking(&series, &show, &episodes, &on_its_way, schedule::now());
         let mut switched = 0;
         for episode in wanted {
+            // Turned off while this round was searching: nothing more of it.
+            if !is_on(&series) {
+                break;
+            }
             if budget == 0 {
                 waiting += 1;
                 continue;
@@ -271,6 +275,11 @@ fn switch(session: &Session, series: &str, title: &str, episode: &Episode, tell:
     let ask = Ask { id: episode.media.id.clone(), kind: Kind::Episode, title: title.to_string(), part: part.clone(), picture: None };
     let found = versions::find(session, &ask)?;
     for version in versions::english_first(&found.place, &found.versions).into_iter().take(TRIES) {
+        // The search takes a minute or two: turned off meanwhile, the old
+        // file stays where it is.
+        if !is_on(series) {
+            return Ok(false);
+        }
         match versions::take(session, &ask, &found, version, false) {
             Ok(_) => {
                 let key = code(episode).map(|code| format!("{series}/{code}")).unwrap_or_default();
@@ -279,7 +288,8 @@ fn switch(session: &Session, series: &str, title: &str, episode: &Episode, tell:
                 }
                 let news = News::Coming { series: series.to_string(), title: title.to_string(), part: part.clone(), words: version.sound.words() };
                 tell(news);
-                follow(found.place.clone(), key, News::Arrived { series: series.to_string(), title: title.to_string(), part }, tell.clone());
+                let coming = Following { session: session.clone(), place: found.place.clone(), key, series: series.to_string(), title: title.to_string(), part, episode: episode.clone() };
+                follow(coming, tell.clone());
                 return Ok(true);
             }
             // Another show's or episode's release under a matching name:
@@ -291,22 +301,51 @@ fn switch(session: &Session, series: &str, title: &str, episode: &Episode, tell:
     Ok(false)
 }
 
-/// Asks how the version on its way is doing until it is in (then says
-/// `arrived`) or the wait is too long.
-fn follow(place: versions::Place, key: String, arrived: News, tell: Tell) {
+/// An English version on its way, as `follow` keeps track of it.
+struct Following {
+    session: Session,
+    place: versions::Place,
+    /// `series/S3E8`, in `ON_ITS_WAY` until it is in or given up on.
+    key: String,
+    series: String,
+    title: String,
+    part: String,
+    episode: Episode,
+}
+
+/// Asks how the version on its way is doing until Jellyfin has the episode
+/// without other sound alone (then says it arrived) or the wait is too long (then
+/// says where the version before is). Sonarr having the file is not enough:
+/// Jellyfin may not have read it yet, and the name may have promised a dub
+/// the file does not have.
+fn follow(coming: Following, tell: Tell) {
     let _ = std::thread::Builder::new().name("english-coming".into()).spawn(move || {
         let start = std::time::Instant::now();
+        let mut arrived = false;
         while start.elapsed() < FOLLOW_FOR {
             std::thread::sleep(FOLLOW_EVERY);
-            if matches!(versions::coming(&place), Ok(versions::Coming::Arrived)) {
-                tell(arrived);
+            if matches!(versions::coming(&coming.place), Ok(versions::Coming::Arrived)) && in_english(&coming) {
+                arrived = true;
                 break;
             }
         }
         if let Ok(mut set) = ON_ITS_WAY.lock() {
-            set.get_or_insert_with(HashSet::new).remove(&key);
+            set.get_or_insert_with(HashSet::new).remove(&coming.key);
         }
+        let Following { series, title, part, .. } = coming;
+        tell(if arrived {
+            News::Arrived { series, title, part }
+        } else {
+            News::Failed { title, part, why: "it did not arrive in English in six hours; the version before is in Downloads > Trash".into() }
+        });
     });
+}
+
+/// Whether Jellyfin has the episode `coming` is for, its sound English or
+/// not named (a track with no language is left alone here, as in a round).
+fn in_english(coming: &Following) -> bool {
+    let Ok(episodes) = jellyfin::all_episodes(&coming.session, &coming.series) else { return false };
+    episodes.iter().any(|episode| episode.season_number == coming.episode.season_number && episode.number == coming.episode.number && !lacks_english(&episode.audio))
 }
 
 #[cfg(test)]

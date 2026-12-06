@@ -985,7 +985,7 @@ impl Home {
                     self.open_details(media, cx);
                 } else if let Some(found) = search.results.get(index).and_then(|item| item.request.clone()) {
                     sound::play(Sound::Select);
-                    self.open_request_title(*found, cx);
+                    self.open_found(*found, cx);
                 }
             }
             // X on a result still opening gives up on it, so A can retry.
@@ -1000,11 +1000,7 @@ impl Home {
                 let Some(item) = search.results.get(index).cloned() else { return };
                 sound::play(Sound::Select);
                 if let Some(found) = item.request.clone() {
-                    // Already in the library: its own page, to play it.
-                    match library_media(&found) {
-                        Some(media) => self.open_details(media, cx),
-                        None => self.open_request_title(*found, cx),
-                    }
+                    self.open_found(*found, cx);
                     cx.notify();
                     return;
                 }
@@ -1190,6 +1186,15 @@ impl Home {
         });
     }
 
+    /// A title Jellyseerr found, from A or Y: one in the library opens its
+    /// own page, to play it; the rest their Jellyseerr page, to get them.
+    fn open_found(&mut self, found: crate::requests::api::Found, cx: &mut Context<Self>) {
+        match library_media(&found) {
+            Some(media) => self.open_details(media, cx),
+            None => self.open_request_title(found, cx),
+        }
+    }
+
     /// The Add page's next page, as focus nears the end of what it has.
     fn ask_more(&mut self) {
         let Some(search) = self.search.as_mut() else { return };
@@ -1202,6 +1207,9 @@ impl Home {
     /// first replaces what was there, later ones go after it.
     pub(super) fn on_add_found(&mut self, asked: u64, page: u32, found: Result<crate::requests::discover::Page, String>) {
         let keyboard = self.keyboard.is_some();
+        // A page the filters left nothing of: the next is read at once, as
+        // focus would not move to ask for it.
+        let mut read_on = false;
         let Some(search) = self.search.as_mut().filter(|search| search.scope == Scope::Add) else { return };
         if search.asked.load(Ordering::Relaxed) != asked {
             return;
@@ -1210,20 +1218,27 @@ impl Home {
         match found {
             Ok(found) => {
                 let seen: std::collections::HashSet<_> = search.results.iter().filter_map(|item| item.request.as_ref().map(|found| found.key())).collect();
-                let items = found.items.into_iter().filter(|found| !seen.contains(&found.key())).map(|found| {
-                    let tile = found.backdrop.as_deref().and_then(cached_backdrop);
-                    let line = add_line(&found);
-                    library::Item { line, ..library::request_item(found, tile) }
-                });
+                let items: Vec<library::Item> = found
+                    .items
+                    .into_iter()
+                    .filter(|found| !seen.contains(&found.key()))
+                    .map(|found| {
+                        let tile = found.backdrop.as_deref().and_then(cached_backdrop);
+                        let line = add_line(&found);
+                        library::Item { line, ..library::request_item(found, tile) }
+                    })
+                    .collect();
+                read_on = items.is_empty() && page < found.pages;
                 if page <= 1 {
-                    search.results = items.collect();
+                    search.results = items;
                     search.changed = Instant::now();
                 } else {
                     search.results.extend(items);
                 }
                 search.page = page;
                 search.pages = found.pages;
-                search.looking = Looking::Found;
+                // Still looking while pages come back empty.
+                search.looking = if read_on && search.results.is_empty() { Looking::Waiting } else { Looking::Found };
                 // Opened to look around: focus goes to the first, unless it
                 // has moved (or the keyboard is up) meanwhile.
                 if !search.placed && !keyboard && search.focus.is_none() && search.chip.is_none() && !search.results.is_empty() {
@@ -1231,9 +1246,12 @@ impl Home {
                 }
                 search.placed = true;
             }
-            // A later page failing leaves what is there.
-            Err(error) if page <= 1 => search.looking = Looking::Failed(error),
+            // A later page failing leaves what is there (when there is any).
+            Err(error) if page <= 1 || search.results.is_empty() => search.looking = Looking::Failed(error),
             Err(_) => {}
+        }
+        if read_on {
+            self.ask_more();
         }
     }
 

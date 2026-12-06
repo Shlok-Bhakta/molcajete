@@ -58,6 +58,11 @@ impl Home {
         if self.settings_in_front() {
             return self.settings_nav(nav, cx);
         }
+        // Y while "Now in English" is up opens that show, over any page
+        // (english.rs).
+        if nav == Nav::Details && self.open_english_ready() {
+            return;
+        }
         if self.requests_in_front() {
             return self.requests_nav(nav, cx);
         }
@@ -156,8 +161,6 @@ impl Home {
                     sound::play(Sound::Back);
                 }
             }
-            // Y just after "Now in English" opens that show (english.rs).
-            Nav::Details if self.open_english_ready() => {}
             // Y: the details page of any Jellyfin tile.
             Nav::Details => {
                 match (self.focused().media.clone(), self.jellyfin.clone()) {
