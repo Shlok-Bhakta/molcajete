@@ -207,8 +207,8 @@ searches all of Jellyfin. Before anything is typed, a show-and-movie
 search shows everything it can find as one big grid, by name ("43 in
 all"), to browse. Shows and movies come first, then episodes, then, under
 **Not in your library**, the shows and movies Jellyseerr knows that are
-not here yet: A on one opens its page (with Stream and Download) to stream
-it or ask for it, and B there comes back to the search. B
+not here yet: A on one opens its page to watch it (streamed, episode by
+episode for a show) or download it, and B there comes back to the search. B
 puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
 there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
@@ -307,13 +307,19 @@ it is about and who made it. Under that:
 - Where it stands, in a word and a sentence, with its download's bar while
   there is one ("Downloading  62%  ·  12.5 MB/s  ·  4 min left"), read again
   every few seconds. A movie still to come out says when it does.
-- **Stream**, where the server can (below): it is in Jellyfin about a
-  minute later and nothing is kept on disk. The button beside it then reads
-  **Download**.
+- **Watch**, where the server can stream (below): a movie, or a show's
+  first episode out in the season focused (*Watch S1 E1*). It plays in
+  about twenty seconds, and nothing is kept on disk.
+- **Episodes:** under a show's row of seasons, the focused season's
+  episodes, each with its picture and name. A on one watches it, streamed,
+  the same way; one not out yet says when it is.
 - **Request**, for a movie; for a show, **Request all 5 seasons**, or as many
-  as are ticked in the row of seasons under it. Every season that can still
-  be asked for starts ticked; A on one unticks it. Seasons in Jellyfin, on
-  their way or asked for say so and cannot be ticked. Specials are left out.
+  as are ticked in the row of seasons. Where the server can stream it reads
+  **Download**, and no season starts ticked (seasons are only ever
+  downloaded, never streamed); otherwise every season that can still be
+  asked for starts ticked. A on a season ticks or unticks it. Seasons in
+  Jellyfin, on their way or asked for say so and cannot be ticked. Specials
+  are left out.
 - **Open in Jellyfin** once some of it is there, **Approve** and **Decline**
   for a request someone else made that is waiting, and **See downloads**.
 - **More like this:** a row of what Jellyseerr recommends beside it. A on one
@@ -324,12 +330,36 @@ it is about and who made it. Under that:
 download client for Sonarr and Radarr that never downloads: the release's
 files show in a mount, read from the Usenet provider as they are played, and
 the library gets a symlink. Give that client a tag named `stream` in Sonarr
-and Radarr and the Stream button appears by itself: Jellyseerr is asked
-which tags its servers have each time the page opens, and a request made
-with Stream carries the tag, so it goes to that client and anything else
-still goes to the one that downloads. While a title's page waits for an
-approved request to arrive, it asks Jellyseerr every ten seconds to look at
-what Jellyfin has added, instead of waiting for its five-minute scan.
+and Radarr and **Watch** appears by itself (Jellyseerr is asked which tags
+its servers have each time the page opens).
+
+Watching (`watch.rs`) is one episode, or one movie, at a time, and goes
+around Jellyseerr:
+
+1. The show or movie is put in Sonarr or Radarr if it is not there
+   (Jellyseerr's folder and size for requests, anime in its own folder),
+   tagged `stream`, watched for nothing, so neither ever fetches anything
+   for it on its own.
+2. Prowlarr is asked for that one episode. Only releases that Sonarr reads
+   as that episode alone are tried: never a season, never a pack of
+   seasons. English sound first (English and Japanese together before
+   English alone), then 1080p.
+3. The best one is handed to the streaming client. The episode is watched
+   for only until it is in the queue (Sonarr will not take a release for one
+   it is not watching for, and one left watched would be searched for again
+   by itself if a release failed).
+4. A release that fails (missing articles, in a few seconds) or cannot be
+   taken in is dropped, never offered again, and the next is tried, up to
+   six.
+5. Once it is in the library (15 to 30 seconds), Jellyfin is had to look
+   through the show (or its library, for a show it does not have yet) at
+   once rather than after its own delay, and the episode plays.
+
+A notice says how it is going meanwhile ("Starting My Hero Academia S1 E3
+· Starting English + Japanese WEB-DL 1080p… · 12s"). Starting another
+stops the one before. While an episode plays, the next one, if the library
+does not have it and Sonarr says it is out, is streamed in the same way, so
+it is there, and offered as the next episode, when this one ends.
 
 **Downloads make way.** While a Steam game is running, or a video is
 playing from such a mount, SABnzbd is held to just under 2 MB/s (2047 KB/s),
@@ -381,8 +411,9 @@ drive) or **Download it**. What was there goes in the trash (Sonarr or
 Radarr still watching for it), the release is handed to them to fetch, and
 the episode stays on its page, dimmed, *On its way* with how far it has got,
 until the new one is in. Each episode's line says what languages its sound
-is in. An episode not in the library yet has the same list (*Find a
-version*), with nothing to put in the trash.
+is in. An episode not in the library yet has the same list in X's menu,
+with nothing to put in the trash; A on it simply watches it, streamed (see
+*Streaming instead of downloading*).
 
 ### English when it's out
 

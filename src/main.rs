@@ -36,6 +36,7 @@ mod trash;
 mod tv;
 mod update;
 mod versions;
+mod watch;
 mod windows;
 mod youtube;
 

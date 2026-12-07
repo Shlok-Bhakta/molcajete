@@ -116,6 +116,8 @@ pub enum Action {
     Trash(Box<crate::trash::Ask>),
     /// Take another version instead (chosen on the page).
     Swap(Box<versions::Swap>),
+    /// Stream an episode not in the library and play it (watch.rs).
+    Watch(crate::watch::What),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

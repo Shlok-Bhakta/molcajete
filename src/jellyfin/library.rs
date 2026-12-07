@@ -315,6 +315,65 @@ pub fn item(session: &Session, id: &str) -> Result<Media> {
     media(&body, Some(&session.token), true).ok_or_else(|| "Jellyfin does not have it yet".to_string())
 }
 
+/// The id Jellyfin has for a file (a movie, or an episode), found by the
+/// file's name, which a library seen through another folder (a bind mount)
+/// still shares: among the episodes of the shows named `title` (a movie by
+/// its name), else among what it added last. None while it has not taken
+/// it in yet.
+pub fn find_file(session: &Session, kind: &str, title: &str, file_name: &str) -> Result<Option<String>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let named = |items: &Value| list(&items["Items"]).iter().find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name))).and_then(|item| item["Id"].as_str()).map(str::to_string);
+    let titles = if kind == "Episode" { "Series" } else { kind };
+    let found = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={titles}&searchTerm={}&limit=10&{LISTED_FIELDS}", encode(title)), token)?;
+    if kind != "Episode" {
+        if let Some(id) = named(&found) {
+            return Ok(Some(id));
+        }
+    } else {
+        for show in list(&found["Items"]) {
+            let Some(show) = show["Id"].as_str().filter(|id| safe_id(id)) else { continue };
+            let episodes = get(&format!("/Items?userId={user}&parentId={show}&recursive=true&includeItemTypes=Episode&{LISTED_FIELDS}"), token)?;
+            if let Some(id) = named(&episodes) {
+                return Ok(Some(id));
+            }
+        }
+    }
+    let latest = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=200&{LISTED_FIELDS}"), token)?;
+    Ok(named(&latest))
+}
+
+/// Has the server take in a file just added, now: its show looked through
+/// again if the server has the show, else its whole library. Telling it of
+/// the file alone (`files_changed`) waits out the server's own delay of a
+/// minute or so.
+pub fn take_in(session: &Session, file: &str, title: &str) -> Result<()> {
+    let path = std::path::Path::new(file);
+    // An episode's show folder is above its season folder; a movie's file
+    // is its own item.
+    let show = path.parent().filter(|season| season.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("Season") || name.starts_with("Specials"))).and_then(std::path::Path::parent);
+    let named = |item: &Value, wanted: &std::path::Path| item["Path"].as_str().is_some_and(|there| std::path::Path::new(there).file_name() == wanted.file_name());
+    if let Some(show) = show {
+        let reply = get(
+            &format!("/Items?userId={}&recursive=true&includeItemTypes=Series&searchTerm={}&{LISTED_FIELDS}", session.user_id, encode(title)),
+            Some(&session.token),
+        )?;
+        if let Some(id) = list(&reply["Items"]).iter().find(|item| named(item, show)).and_then(|item| item["Id"].as_str()) {
+            return refresh(session, id);
+        }
+    }
+    // Not there yet: the library whose folder it is in, by the folder's name
+    // (the server may see it through another path).
+    // A movie's folder is in the library's (or the file is, alone).
+    let root = show.or(path.parent()).and_then(std::path::Path::parent).and_then(|root| root.file_name()).and_then(|name| name.to_str()).unwrap_or("").to_string();
+    let folders = get("/Library/VirtualFolders", Some(&session.token))?;
+    let library = list(&folders).into_iter().find(|folder| list(&folder["Locations"]).iter().any(|place| place.as_str().is_some_and(|place| place.trim_end_matches('/').rsplit('/').next() == Some(root.as_str()))));
+    match library.as_ref().and_then(|folder| folder["ItemId"].as_str()) {
+        Some(id) => refresh(session, id),
+        None => files_changed(session, &[path.to_path_buf()], true),
+    }
+}
+
 /// What library and search listings ask for. Not chapters or preview
 /// pictures: the server looks those up item by item, and nothing on these
 /// lists is played straight from them. A tile opens its details page, whose

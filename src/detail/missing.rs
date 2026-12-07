@@ -1,8 +1,8 @@
 //! Episodes not in the library, in their place in a show's row: what
 //! Sonarr has (schedule.rs) and Jellyfin does not. One still to come says
 //! when ("Friday", "Fri 18 Dec"); one out and not downloaded says so, and A
-//! on it lists its versions to stream or download, as X's Other versions
-//! does for any episode. Both are drawn dimmed, as a frame with words in
+//! on it watches it, streamed in about twenty seconds (watch.rs). X's Other
+//! versions lists every version to stream or download, as for any episode. Both are drawn dimmed, as a frame with words in
 //! it rather than a picture.
 //!
 //! Sonarr also names episodes Jellyfin knows only by their file's name
@@ -81,14 +81,15 @@ impl Detail {
         missing.airs.is_some_and(|airs| airs <= schedule::now())
     }
 
-    /// A on a missing episode: one that is out lists its versions; one
+    /// A on a missing episode: one that is out is watched, streamed; one
     /// still to come says when.
     pub(super) fn missing_pressed(&mut self, missing: Missing) -> Action {
         if self.missing_is_out(&missing) {
-            return match self.trash_target() {
-                Some(ask) => self.open_versions(ask),
-                None => Action::None,
-            };
+            let Some(schedule) = &self.schedule else { return Action::None };
+            let Some(planned) = schedule.episodes.iter().find(|planned| planned.id == missing.sonarr) else { return Action::None };
+            sound::play(Sound::Select);
+            let show = crate::watch::Show { title: schedule.show.title.clone(), tvdb: schedule.show.tvdb, tmdb: None, anime: false };
+            return Action::Watch(crate::watch::What::Episode { show, season: planned.season, number: planned.number, aired: None });
         }
         sound::play(Sound::Bump);
         match missing.airs {
@@ -100,7 +101,7 @@ impl Detail {
     /// The line beside a missing episode's name above the row.
     pub(super) fn missing_line(&self, missing: &Missing) -> String {
         if self.missing_is_out(missing) {
-            "Out, not downloaded  ·  A finds a version".into()
+            "Out, not downloaded  ·  A watches it streamed".into()
         } else {
             match missing.airs {
                 Some(airs) => format!("Comes out {}", schedule::when_words(airs, schedule::now()).mid_sentence()),

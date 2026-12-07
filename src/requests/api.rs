@@ -404,6 +404,8 @@ pub fn requests(server: &Server, filter: &str) -> Result<Vec<Tracked>> {
 pub enum Size {
     Poster,
     Backdrop,
+    /// An episode's picture.
+    Still,
 }
 
 impl Size {
@@ -411,6 +413,7 @@ impl Size {
         match self {
             Size::Poster => "w342",
             Size::Backdrop => "w1280",
+            Size::Still => "w300",
         }
     }
 

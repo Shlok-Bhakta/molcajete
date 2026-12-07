@@ -195,6 +195,9 @@ impl Home {
             }
             Event::Trashed(ask, result) => self.on_trashed(*ask, result, cx),
             Event::Swapped(ask, result) => self.on_swapped(*ask, result, cx),
+            Event::WatchStep(number, step) => self.on_watch_step(number, step),
+            Event::Watched(number, result) => self.on_watched(number, result),
+            Event::WatchReady(number, media) => self.on_watch_ready(number, *media, cx),
             Event::Settings(page, update) => self.on_settings_update(page, *update),
             Event::Requests(page, update) => self.on_requests_update(page, *update, cx),
             Event::OpenMedia(media) => self.open_details(*media, cx),

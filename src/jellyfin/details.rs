@@ -439,6 +439,15 @@ pub fn next_episode(session: &Session, current: &Media) -> Option<Episode> {
     Some(next)
 }
 
+/// An episode's season and number in its show.
+pub fn place_in_show(session: &Session, id: &str) -> Option<(u64, u64)> {
+    if !safe_id(id) {
+        return None;
+    }
+    let item = get(&format!("/Users/{}/Items/{id}", session.user_id), Some(&session.token)).ok()?;
+    Some((item["ParentIndexNumber"].as_u64()?, item["IndexNumber"].as_u64()?))
+}
+
 /// An episode's own picture, cut to 16:9 and kept like the other pictures.
 /// None when the server has none for it (no tag): not a copy kept from
 /// before it was taken away.
