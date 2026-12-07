@@ -89,7 +89,7 @@ impl Detail {
             let Some(planned) = schedule.episodes.iter().find(|planned| planned.id == missing.sonarr) else { return Action::None };
             sound::play(Sound::Select);
             let show = crate::watch::Show { title: schedule.show.title.clone(), tvdb: schedule.show.tvdb, tmdb: None, anime: false };
-            return Action::Watch(crate::watch::What::Episode { show, season: planned.season, number: planned.number });
+            return Action::Watch(crate::watch::What::Episode { show, season: planned.season, number: planned.number, aired: None });
         }
         sound::play(Sound::Bump);
         match missing.airs {

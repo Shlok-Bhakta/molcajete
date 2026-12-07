@@ -22,6 +22,8 @@ impl Home {
     pub(super) fn watch(&mut self, what: What, cx: &mut Context<Self>) {
         let Some(session) = self.jellyfin.clone() else { return self.play_signed_out(cx) };
         let number = watch::begin();
+        // One that was about to play gives way to this.
+        self.watch_ready = None;
         let name = what.name();
         self.watching = Some(Watching { number, name: name.clone(), step: Step::Finding, since: Instant::now() });
         self.watch_notice();

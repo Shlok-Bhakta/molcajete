@@ -14,6 +14,9 @@ const ARRIVED: &str = "Now in English";
 impl Home {
     /// Starts the thread; it waits for the sign-in.
     pub(super) fn start_english(&mut self) {
+        // Also at start: what a copy that ended while starting a stream
+        // left watched for in Sonarr or Radarr is switched off (watch.rs).
+        let _ = std::thread::Builder::new().name("watch-tidy".into()).spawn(crate::watch::tidy);
         let events = self.events.clone();
         self.english = english::start(move |news| events.unbounded_send(Event::English(news)).is_ok());
     }

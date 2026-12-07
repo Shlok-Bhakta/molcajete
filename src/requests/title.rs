@@ -187,16 +187,15 @@ impl TitlePage {
             MediaType::Movie => Some(What::Movie { title: info.details.title.clone(), tmdb: info.details.tmdb_id, year: info.year.as_ref().and_then(|year| year.parse().ok()) }),
             MediaType::Tv => {
                 let today = discover::today();
-                let (season, number) = match self.season_episodes() {
-                    Some(Ok(list)) => list.iter().find(|episode| episode.out(&today)).map(|episode| (episode.season, episode.number))?,
-                    _ => (self.season_number()?, 1),
-                };
-                Some(self.episode_what(season, number))
+                match self.season_episodes() {
+                    Some(Ok(list)) => list.iter().find(|episode| episode.out(&today)).map(|episode| self.episode_what(episode)),
+                    _ => Some(self.episode_what(&Episode { season: self.season_number()?, number: 1, name: String::new(), overview: String::new(), aired: None, still: None })),
+                }
             }
         }
     }
 
-    fn episode_what(&self, season: u64, number: u64) -> What {
+    fn episode_what(&self, episode: &Episode) -> What {
         let info = self.info.as_ref();
         let show = watch::Show {
             title: self.title().to_string(),
@@ -204,7 +203,7 @@ impl TitlePage {
             tmdb: Some(self.key().1),
             anime: info.is_some_and(|info| info.anime),
         };
-        What::Episode { show, season, number }
+        What::Episode { show, season: episode.season, number: episode.number, aired: episode.aired.clone() }
     }
 
     /// What Watch says: "Watch now", "Watch S1 E1".
@@ -548,7 +547,7 @@ impl Requests {
                     self.say("Streaming is not set up: download the season instead", false);
                 } else if episode.out(&discover::today()) {
                     sound::play(Sound::Select);
-                    return Outcome::Watch(page.episode_what(episode.season, episode.number));
+                    return Outcome::Watch(page.episode_what(&episode));
                 } else {
                     sound::play(Sound::Bump);
                     let when = episode.aired.as_deref().map_or("No date yet".to_string(), |date| format!("Comes out {}", discover::date_words(date)));
@@ -778,7 +777,7 @@ mod tests {
         page.nav(Nav::Down, false);
         page.nav(Nav::Right, false);
         let watched = page.nav(Nav::Select, false);
-        assert!(matches!(watched, Outcome::Watch(What::Episode { season: 1, number: 2, ref show }) if show.tmdb == Some(606)));
+        assert!(matches!(watched, Outcome::Watch(What::Episode { season: 1, number: 2, ref show, ref aired }) if show.tmdb == Some(606) && aired.as_deref() == Some("2020-01-08")));
         // One not out yet says when instead.
         page.nav(Nav::Right, false);
         assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);

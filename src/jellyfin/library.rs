@@ -315,19 +315,32 @@ pub fn item(session: &Session, id: &str) -> Result<Media> {
     media(&body, Some(&session.token), true).ok_or_else(|| "Jellyfin does not have it yet".to_string())
 }
 
-/// The id Jellyfin gave a file just added (a movie, or an episode), found
-/// among what it added last by the file's name: the name is what a library
-/// seen through another folder (a bind mount) still shares. None while it
-/// has not taken it in yet.
-pub fn added(session: &Session, kind: &str, file_name: &str) -> Result<Option<String>> {
-    let reply = get(
-        &format!(
-            "/Items?userId={}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=60&{LISTED_FIELDS}",
-            session.user_id
-        ),
-        Some(&session.token),
-    )?;
-    Ok(list(&reply["Items"]).iter().find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name))).and_then(|item| item["Id"].as_str()).map(str::to_string))
+/// The id Jellyfin has for a file (a movie, or an episode), found by the
+/// file's name, which a library seen through another folder (a bind mount)
+/// still shares: among the episodes of the shows named `title` (a movie by
+/// its name), else among what it added last. None while it has not taken
+/// it in yet.
+pub fn find_file(session: &Session, kind: &str, title: &str, file_name: &str) -> Result<Option<String>> {
+    let user = &session.user_id;
+    let token = Some(session.token.as_str());
+    let named = |items: &Value| list(&items["Items"]).iter().find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name))).and_then(|item| item["Id"].as_str()).map(str::to_string);
+    let titles = if kind == "Episode" { "Series" } else { kind };
+    let found = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={titles}&searchTerm={}&limit=10&{LISTED_FIELDS}", encode(title)), token)?;
+    if kind != "Episode" {
+        if let Some(id) = named(&found) {
+            return Ok(Some(id));
+        }
+    } else {
+        for show in list(&found["Items"]) {
+            let Some(show) = show["Id"].as_str().filter(|id| safe_id(id)) else { continue };
+            let episodes = get(&format!("/Items?userId={user}&parentId={show}&recursive=true&includeItemTypes=Episode&{LISTED_FIELDS}"), token)?;
+            if let Some(id) = named(&episodes) {
+                return Ok(Some(id));
+            }
+        }
+    }
+    let latest = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=200&{LISTED_FIELDS}"), token)?;
+    Ok(named(&latest))
 }
 
 /// Has the server take in a file just added, now: its show looked through
@@ -351,7 +364,8 @@ pub fn take_in(session: &Session, file: &str, title: &str) -> Result<()> {
     }
     // Not there yet: the library whose folder it is in, by the folder's name
     // (the server may see it through another path).
-    let root = show.unwrap_or(path).parent().and_then(|root| root.file_name()).and_then(|name| name.to_str()).unwrap_or("").to_string();
+    // A movie's folder is in the library's (or the file is, alone).
+    let root = show.or(path.parent()).and_then(std::path::Path::parent).and_then(|root| root.file_name()).and_then(|name| name.to_str()).unwrap_or("").to_string();
     let folders = get("/Library/VirtualFolders", Some(&session.token))?;
     let library = list(&folders).into_iter().find(|folder| list(&folder["Locations"]).iter().any(|place| place.as_str().is_some_and(|place| place.trim_end_matches('/').rsplit('/').next() == Some(root.as_str()))));
     match library.as_ref().and_then(|folder| folder["ItemId"].as_str()) {

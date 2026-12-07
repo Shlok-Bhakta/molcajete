@@ -44,9 +44,11 @@ impl Home {
             if media.kind == "Episode" {
                 let (send, receive) = futures::channel::oneshot::channel();
                 let (session, current) = (session.clone(), media.clone());
+                // A watch asked for after this starts stops the one ahead.
+                let number = crate::watch::latest();
                 std::thread::spawn(move || {
                     // Not in the library: streamed in now, if it is out.
-                    let next = jellyfin::next_episode(&session, &current).or_else(|| crate::watch::bring_next(&session, &current).then(|| jellyfin::next_episode(&session, &current)).flatten());
+                    let next = jellyfin::next_episode(&session, &current).or_else(|| crate::watch::bring_next(&session, &current, number).then(|| jellyfin::next_episode(&session, &current)).flatten());
                     let _ = send.send(next);
                 });
                 cx.spawn(async move |_, cx| {
