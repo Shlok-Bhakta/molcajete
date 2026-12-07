@@ -319,13 +319,21 @@ pub fn item(session: &Session, id: &str) -> Result<Media> {
 /// file's name, which a library seen through another folder (a bind mount)
 /// still shares: among the episodes of the shows named `title` (a movie by
 /// its name), else among what it added last. None while it has not taken
-/// it in yet.
+/// it in yet, or does not know yet how long it is.
 pub fn find_file(session: &Session, kind: &str, title: &str, file_name: &str) -> Result<Option<String>> {
     let user = &session.user_id;
     let token = Some(session.token.as_str());
-    let named = |items: &Value| list(&items["Items"]).iter().find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name))).and_then(|item| item["Id"].as_str()).map(str::to_string);
+    // Only once the server knows how long it is: played before that, a stop
+    // anywhere counts as watched to the end (it cannot tell how far it got).
+    let named = |items: &Value| {
+        list(&items["Items"])
+            .iter()
+            .find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name)) && item["RunTimeTicks"].as_u64().is_some_and(|ticks| ticks > 0))
+            .and_then(|item| item["Id"].as_str())
+            .map(str::to_string)
+    };
     let titles = if kind == "Episode" { "Series" } else { kind };
-    let found = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={titles}&searchTerm={}&limit=10&{LISTED_FIELDS}", encode(title)), token)?;
+    let found = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={titles}&searchTerm={}&limit=10&fields=Path,ParentId,RunTimeTicks", encode(title)), token)?;
     if kind != "Episode" {
         if let Some(id) = named(&found) {
             return Ok(Some(id));
@@ -333,13 +341,13 @@ pub fn find_file(session: &Session, kind: &str, title: &str, file_name: &str) ->
     } else {
         for show in list(&found["Items"]) {
             let Some(show) = show["Id"].as_str().filter(|id| safe_id(id)) else { continue };
-            let episodes = get(&format!("/Items?userId={user}&parentId={show}&recursive=true&includeItemTypes=Episode&{LISTED_FIELDS}"), token)?;
+            let episodes = get(&format!("/Items?userId={user}&parentId={show}&recursive=true&includeItemTypes=Episode&fields=Path,ParentId,RunTimeTicks"), token)?;
             if let Some(id) = named(&episodes) {
                 return Ok(Some(id));
             }
         }
     }
-    let latest = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=200&{LISTED_FIELDS}"), token)?;
+    let latest = get(&format!("/Items?userId={user}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=200&fields=Path,ParentId,RunTimeTicks"), token)?;
     Ok(named(&latest))
 }
 

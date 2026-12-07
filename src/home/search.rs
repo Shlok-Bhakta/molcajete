@@ -525,7 +525,7 @@ pub(super) fn cached_backdrop(path: &str) -> Option<std::path::PathBuf> {
 /// Asks Jellyseerr about the text once it has been still for `DEBOUNCE`:
 /// the shows and movies that are not in the library, then their pictures.
 /// Nothing when Jellyseerr is not set up.
-fn ask_jellyseerr(query: &str, asked: u64, latest: Arc<AtomicU64>, events: futures::channel::mpsc::UnboundedSender<Event>) {
+fn ask_jellyseerr(query: &str, asked: u64, latest: Arc<AtomicU64>, here: std::collections::HashSet<String>, events: futures::channel::mpsc::UnboundedSender<Event>) {
     use crate::requests::{api, servers};
     let query = query.to_string();
     std::thread::spawn(move || {
@@ -539,7 +539,7 @@ fn ask_jellyseerr(query: &str, asked: u64, latest: Arc<AtomicU64>, events: futur
             return;
         }
         let Ok(found) = api::search(&server, &query) else { return };
-        let found = not_here(found);
+        let found = not_here(found, &here);
         if found.is_empty() || !current() || events.unbounded_send(Event::FoundMore(asked, found.clone())).is_err() {
             return;
         }
@@ -658,12 +658,19 @@ fn library_media(found: &crate::requests::api::Found) -> Option<Media> {
 }
 
 /// Of what Jellyseerr found, what is not in the library already (those are
-/// among Jellyfin's own results), at most `MORE_SHOWN`.
-fn not_here(found: Vec<crate::requests::api::Found>) -> Vec<crate::requests::api::Found> {
+/// among Jellyfin's own results), at most `MORE_SHOWN`. In the library is
+/// what the libraries hold now (`here`, Jellyfin ids): Jellyseerr's own word
+/// for it lags, and stays wrong for a while after something is deleted.
+/// Before the libraries are read, its word is all there is.
+fn not_here(found: Vec<crate::requests::api::Found>, here: &std::collections::HashSet<String>) -> Vec<crate::requests::api::Found> {
     use crate::requests::api::State;
     found
         .into_iter()
-        .filter(|found| found.jellyfin_id.is_none() && !matches!(found.state, State::Available | State::Partial))
+        .filter(|found| match &found.jellyfin_id {
+            _ if here.is_empty() => found.jellyfin_id.is_none() && !matches!(found.state, State::Available | State::Partial),
+            Some(id) => !here.contains(id),
+            None => true,
+        })
         .take(MORE_SHOWN)
         .collect()
 }
@@ -1159,7 +1166,16 @@ impl Home {
             };
             return;
         };
-        ask_jellyseerr(&query, asked, search.asked.clone(), self.events.clone());
+        // What is really in the libraries now: Jellyseerr's word ("in
+        // Jellyfin") can be minutes old, or wrong for something deleted.
+        let here: std::collections::HashSet<String> = self
+            .shelves
+            .iter()
+            .filter(|shelf| shelf.kind == Kind::Library)
+            .flat_map(|shelf| &shelf.items)
+            .filter_map(|item| item.media.as_ref().map(|media| media.id.clone()))
+            .collect();
+        ask_jellyseerr(&query, asked, search.asked.clone(), here, self.events.clone());
         let events = self.events.clone();
         let latest = search.asked.clone();
         let library = match &search.scope {
@@ -1505,15 +1521,22 @@ mod tests {
     #[test]
     fn only_what_the_library_lacks_is_offered() {
         use crate::requests::api::State;
-        let offered = super::not_here(vec![
+        let none = std::collections::HashSet::new();
+        let all = || vec![
             wanted("New", State::New, None),
             wanted("Here", State::Available, Some("abc")),
             wanted("Some seasons", State::Partial, Some("def")),
             wanted("On its way", State::Processing, None),
-        ]);
-        let names: Vec<_> = offered.iter().map(|found| found.title.as_str()).collect();
-        assert_eq!(names, ["New", "On its way"]);
-        let many = super::not_here((0..40).map(|at| wanted(&format!("{at}"), State::New, None)).collect());
+            wanted("Deleted since", State::Available, Some("gone")),
+        ];
+        // Before the libraries are read: Jellyseerr's word.
+        let names = |offered: Vec<crate::requests::api::Found>| offered.iter().map(|found| found.title.clone()).collect::<Vec<_>>();
+        assert_eq!(names(super::not_here(all(), &none)), ["New", "On its way"]);
+        // After: what the libraries hold. One Jellyseerr still calls there
+        // but deleted since is offered.
+        let here: std::collections::HashSet<String> = ["abc".to_string(), "def".to_string()].into();
+        assert_eq!(names(super::not_here(all(), &here)), ["New", "On its way", "Deleted since"]);
+        let many = super::not_here((0..40).map(|at| wanted(&format!("{at}"), State::New, None)).collect(), &none);
         assert_eq!(many.len(), super::MORE_SHOWN);
     }
 

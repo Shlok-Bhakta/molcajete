@@ -5,6 +5,10 @@
 //! versions lists every version to stream or download, as for any episode. Both are drawn dimmed, as a frame with words in
 //! it rather than a picture.
 //!
+//! A season Sonarr has and Jellyfin has nothing of yet is added to the
+//! show's seasons, its episodes all missing, so any episode of the show can
+//! be watched from its page.
+//!
 //! Sonarr also names episodes Jellyfin knows only by their file's name
 //! ("Episode 8" becomes "Hemp and Folk Religion"), and gives an overview
 //! where Jellyfin has none.
@@ -23,7 +27,23 @@ const PREFIX: &str = "sonarr-";
 
 /// Whether an episode id is one of these (not on the server).
 pub fn is_missing(id: &str) -> bool {
-    id.starts_with(PREFIX)
+    id.starts_with(PREFIX) && !is_sonarr_season(id)
+}
+
+/// What the id of a season only Sonarr has starts with.
+const SEASON_PREFIX: &str = "sonarr-season-";
+
+/// Whether a season id is one only Sonarr has (nothing of it on the server).
+pub fn is_sonarr_season(id: &str) -> bool {
+    id.starts_with(SEASON_PREFIX)
+}
+
+/// A season's number from its name ("Season 3" is 3, "Specials" 0).
+fn season_number(name: &str) -> Option<u64> {
+    if name.eq_ignore_ascii_case("specials") {
+        return Some(0);
+    }
+    name.rsplit(' ').next()?.parse().ok()
 }
 
 impl Detail {
@@ -45,14 +65,42 @@ impl Detail {
         let focused = self.current_episodes().get(self.episode).map(|episode| episode.media.id.clone());
         self.schedule = Some(*schedule);
         let mut lists = std::mem::take(&mut self.episodes);
-        for list in lists.values_mut() {
-            self.fill_in(list);
+        for (season, list) in lists.iter_mut() {
+            // Those made from Sonarr are made again below.
+            if !is_sonarr_season(season) {
+                self.fill_in(list);
+            }
         }
         self.episodes = lists;
+        self.add_sonarr_seasons();
         if let Some(at) = focused.and_then(|id| self.current_episodes().iter().position(|episode| episode.media.id == id)) {
             self.episode = at;
         }
         self.show_episodes(false);
+    }
+
+    /// Adds the seasons Sonarr has and the server has nothing of, in order
+    /// among the others, each with its episodes; focus stays on the season
+    /// it was on. Called again whenever the details are read again.
+    pub(super) fn add_sonarr_seasons(&mut self) {
+        let (Some(schedule), Some(series)) = (&self.schedule, self.series_id()) else { return };
+        let Some(details) = self.details.as_mut() else { return };
+        let focused = details.seasons.get(self.season).map(|season| season.id.clone());
+        details.seasons.retain(|season| !is_sonarr_season(&season.id));
+        let here: Vec<u64> = details.seasons.iter().filter_map(|season| season_number(&season.name)).collect();
+        let mut numbers: Vec<u64> = schedule.episodes.iter().map(|planned| planned.season).filter(|season| !here.contains(season)).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let id = format!("{SEASON_PREFIX}{number}");
+            let at = details.seasons.iter().position(|season| season_number(&season.name).is_some_and(|other| other > number)).unwrap_or(details.seasons.len());
+            details.seasons.insert(at, jellyfin::Season { id: id.clone(), name: format!("Season {number}") });
+            let list: Vec<Episode> = schedule.missing(number, &[]).into_iter().filter_map(|planned| episode_for(&series, planned)).collect();
+            self.episodes.insert(id, list);
+        }
+        if let Some(at) = focused.and_then(|id| details.seasons.iter().position(|season| season.id == id)) {
+            self.season = at;
+        }
     }
 
     /// Puts a season's missing episodes in its list, in order, and Sonarr's
@@ -101,7 +149,7 @@ impl Detail {
     /// The line beside a missing episode's name above the row.
     pub(super) fn missing_line(&self, missing: &Missing) -> String {
         if self.missing_is_out(missing) {
-            "Out, not downloaded  ·  A watches it streamed".into()
+            "Not in the library  ·  A streams it".into()
         } else {
             match missing.airs {
                 Some(airs) => format!("Comes out {}", schedule::when_words(airs, schedule::now()).mid_sentence()),
@@ -114,7 +162,7 @@ impl Detail {
     pub(super) fn missing_face(&self, missing: &Missing, k: f32) -> gpui::Div {
         let u = |x: f32| px(x * k);
         let (big, small) = match missing.airs {
-            _ if self.missing_is_out(missing) => ("Not downloaded".to_string(), "Out".to_string()),
+            _ if self.missing_is_out(missing) => ("Stream it".to_string(), "Not in the library".to_string()),
             Some(airs) => (schedule::when_words(airs, schedule::now()), "Comes out".to_string()),
             None => ("No date yet".to_string(), "Coming".to_string()),
         };

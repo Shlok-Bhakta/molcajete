@@ -411,7 +411,9 @@ drive) or **Download it**. What was there goes in the trash (Sonarr or
 Radarr still watching for it), the release is handed to them to fetch, and
 the episode stays on its page, dimmed, *On its way* with how far it has got,
 until the new one is in. Each episode's line says what languages its sound
-is in. An episode not in the library yet has the same list in X's menu,
+is in. A season Sonarr knows and the library has nothing of yet is in the
+row of seasons too, every episode in it ready to stream. An episode not in
+the library yet has the same list in X's menu,
 with nothing to put in the trash; A on it simply watches it, streamed (see
 *Streaming instead of downloading*).
 

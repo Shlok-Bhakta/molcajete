@@ -34,6 +34,7 @@ mod versions;
 mod view;
 
 pub use missing::is_missing;
+use missing::is_sonarr_season;
 pub use versions::Swap;
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
@@ -372,6 +373,10 @@ impl Detail {
     }
 
     fn load_season(&self, season: String, delay: Duration) {
+        // Only Sonarr has it: its episodes are made from Sonarr's list.
+        if is_sonarr_season(&season) {
+            return;
+        }
         let Some(series) = self.series_id() else { return };
         self.loaded.borrow_mut().insert(season.clone());
         self.season_failed.borrow_mut().remove(&season);
@@ -399,7 +404,7 @@ impl Detail {
         let (Some(details), Some(series)) = (&self.details, self.series_id()) else { return };
         let around = [self.season.checked_sub(1), Some(self.season + 1)];
         for season in around.into_iter().flatten().filter_map(|index| details.seasons.get(index)) {
-            if self.episodes.contains_key(&season.id) || jellyfin::has_cached_episodes(&self.session, &season.id) {
+            if self.episodes.contains_key(&season.id) || is_sonarr_season(&season.id) || jellyfin::has_cached_episodes(&self.session, &season.id) {
                 continue;
             }
             let (session, series, season) = (self.session.clone(), series.clone(), season.id.clone());
@@ -475,6 +480,8 @@ impl Detail {
                 }
                 self.failed = None;
                 self.details = Some(*details);
+                // Read again: Sonarr's own seasons go back in.
+                self.add_sonarr_seasons();
                 if first && let Some(season) = self.season_id() {
                     if self.episodes.contains_key(&season) {
                         // Asked for as the page opened, and already in.
