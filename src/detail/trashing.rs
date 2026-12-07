@@ -35,7 +35,8 @@ impl Detail {
             }),
             Row::Buttons => Some(Ask { id: self.opened.id.clone(), kind: Kind::Movie, title: details.title.clone(), part: String::new(), picture: backdrop }),
             Row::Seasons => {
-                let season = details.seasons.get(self.season)?;
+                // A season only Sonarr has has nothing to put in the trash.
+                let season = details.seasons.get(self.season).filter(|season| !is_sonarr_season(&season.id))?;
                 Some(Ask { id: season.id.clone(), kind: Kind::Season, title: details.title.clone(), part: season.name.clone(), picture: backdrop })
             }
             Row::Episodes => {
