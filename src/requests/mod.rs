@@ -158,6 +158,8 @@ pub enum Update {
     Info(u64, Result<Box<Info>, String>),
     /// What is like the title on page number `u64`.
     Similar(u64, Vec<Found>),
+    /// A season's episodes, for the show on page number `u64`.
+    Episodes(u64, u64, Result<Vec<discover::Episode>, String>),
     /// A request for this title was sent: to be streamed (true) or downloaded.
     Requested(Key, String, bool, Result<(), String>),
     /// Which of Sonarr and Radarr can stream.
@@ -188,6 +190,8 @@ pub enum Outcome {
     CloseKeyboard,
     /// Open this Jellyfin item's page.
     Play(String),
+    /// Stream this and play it (watch.rs).
+    Watch(crate::watch::What),
 }
 
 pub struct Requests {

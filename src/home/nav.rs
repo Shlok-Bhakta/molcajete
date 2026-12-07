@@ -90,6 +90,7 @@ impl Home {
                 (detail::Action::Trash(_), None) => self.play_signed_out(cx),
                 (detail::Action::Swap(swap), Some(session)) => self.swap_media(session, *swap),
                 (detail::Action::Swap(_), None) => self.play_signed_out(cx),
+                (detail::Action::Watch(what), _) => self.watch(what, cx),
                 (detail::Action::None, _) => {}
             }
             cx.notify();

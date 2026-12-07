@@ -315,6 +315,51 @@ pub fn item(session: &Session, id: &str) -> Result<Media> {
     media(&body, Some(&session.token), true).ok_or_else(|| "Jellyfin does not have it yet".to_string())
 }
 
+/// The id Jellyfin gave a file just added (a movie, or an episode), found
+/// among what it added last by the file's name: the name is what a library
+/// seen through another folder (a bind mount) still shares. None while it
+/// has not taken it in yet.
+pub fn added(session: &Session, kind: &str, file_name: &str) -> Result<Option<String>> {
+    let reply = get(
+        &format!(
+            "/Items?userId={}&recursive=true&includeItemTypes={kind}&sortBy=DateCreated&sortOrder=Descending&limit=60&{LISTED_FIELDS}",
+            session.user_id
+        ),
+        Some(&session.token),
+    )?;
+    Ok(list(&reply["Items"]).iter().find(|item| item["Path"].as_str().is_some_and(|path| path.rsplit('/').next() == Some(file_name))).and_then(|item| item["Id"].as_str()).map(str::to_string))
+}
+
+/// Has the server take in a file just added, now: its show looked through
+/// again if the server has the show, else its whole library. Telling it of
+/// the file alone (`files_changed`) waits out the server's own delay of a
+/// minute or so.
+pub fn take_in(session: &Session, file: &str, title: &str) -> Result<()> {
+    let path = std::path::Path::new(file);
+    // An episode's show folder is above its season folder; a movie's file
+    // is its own item.
+    let show = path.parent().filter(|season| season.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("Season") || name.starts_with("Specials"))).and_then(std::path::Path::parent);
+    let named = |item: &Value, wanted: &std::path::Path| item["Path"].as_str().is_some_and(|there| std::path::Path::new(there).file_name() == wanted.file_name());
+    if let Some(show) = show {
+        let reply = get(
+            &format!("/Items?userId={}&recursive=true&includeItemTypes=Series&searchTerm={}&{LISTED_FIELDS}", session.user_id, encode(title)),
+            Some(&session.token),
+        )?;
+        if let Some(id) = list(&reply["Items"]).iter().find(|item| named(item, show)).and_then(|item| item["Id"].as_str()) {
+            return refresh(session, id);
+        }
+    }
+    // Not there yet: the library whose folder it is in, by the folder's name
+    // (the server may see it through another path).
+    let root = show.unwrap_or(path).parent().and_then(|root| root.file_name()).and_then(|name| name.to_str()).unwrap_or("").to_string();
+    let folders = get("/Library/VirtualFolders", Some(&session.token))?;
+    let library = list(&folders).into_iter().find(|folder| list(&folder["Locations"]).iter().any(|place| place.as_str().is_some_and(|place| place.trim_end_matches('/').rsplit('/').next() == Some(root.as_str()))));
+    match library.as_ref().and_then(|folder| folder["ItemId"].as_str()) {
+        Some(id) => refresh(session, id),
+        None => files_changed(session, &[path.to_path_buf()], true),
+    }
+}
+
 /// What library and search listings ask for. Not chapters or preview
 /// pictures: the server looks those up item by item, and nothing on these
 /// lists is played straight from them. A tile opens its details page, whose

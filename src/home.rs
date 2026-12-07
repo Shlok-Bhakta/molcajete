@@ -26,6 +26,7 @@ mod sleep;
 mod trashing;
 mod video;
 mod view;
+mod watching;
 
 use corner::{clock, clock_at};
 
@@ -179,6 +180,10 @@ pub struct Home {
     screen: Snapshot,
     notice: Option<Notice>,
     notices_shown: usize,
+    /// Something streamed starting now (watching.rs).
+    watching: Option<watching::Watching>,
+    /// The watch whose item is being read, to play.
+    watch_ready: Option<u64>,
     last_input: Instant,
     /// Apps just started and not yet seen, by the window they will open and
     /// the command that starts them, and when: their tiles say "Opening"
@@ -392,6 +397,12 @@ enum Event {
     /// Another version was asked for in place of this: what is happening,
     /// or why not (trashing.rs).
     Swapped(Box<crate::trash::Ask>, Result<String, String>),
+    /// How watch number `u64` is getting on (watching.rs).
+    WatchStep(u64, crate::watch::Step),
+    /// Watch number `u64` is in the library (the Jellyfin id) or could not be.
+    Watched(u64, Result<String, String>),
+    /// Watch number `u64`'s item, read: play it.
+    WatchReady(u64, Box<jellyfin::Media>),
 }
 
 impl Home {
@@ -515,6 +526,8 @@ impl Home {
             focus,
             screen: Snapshot::default(),
             notice: None,
+            watching: None,
+            watch_ready: None,
             notices_shown: 0,
             last_input: Instant::now(),
             opening: Vec::new(),

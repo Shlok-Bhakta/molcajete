@@ -1,17 +1,22 @@
 //! A title's own page, opened over the tabs with A on any poster or
-//! request: what it is, where it stands, asking for it (a show by its
+//! request: what it is, where it stands, watching it (a show episode by
+//! episode, streamed in a minute: watch.rs), downloading it (a show by its
 //! seasons), saying yes or no to a request that is waiting, its download as
 //! it goes, and a row of what is like it, each of which opens the same way.
 //! B goes back to where it was opened from.
 
+use std::collections::HashMap;
+
 use super::*;
-use discover::Season;
+use crate::watch::{self, What};
+use discover::{Episode, Season};
 
 pub const OPEN: Duration = motion::ENTER;
 pub const CLOSE: Duration = motion::LEAVE;
 /// Seasons and similar posters that fit across the page.
 pub const SEASONS_ACROSS: usize = 7;
 pub const LIKE_ACROSS: usize = 10;
+pub const EPISODES_ACROSS: usize = 5;
 /// How often Jellyseerr is asked to look at Jellyfin again while a title's
 /// page waits for it to arrive.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
@@ -23,13 +28,15 @@ const DEEPEST: usize = 12;
 pub enum Row {
     Buttons,
     Seasons,
+    Episodes,
     Like,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
-    /// Asks for it to be streamed: there in a minute, nothing kept on disk.
-    Stream,
+    /// Streams it and plays it: a movie, or a show's first episode out in
+    /// the season chosen. There in a minute, nothing kept on disk.
+    Watch,
     Request,
     Open,
     Approve,
@@ -54,6 +61,11 @@ pub struct TitlePage {
     pub like_scroll: Tween,
     /// The seasons ticked to be asked for.
     pub chosen: Vec<u64>,
+    /// Each season's episodes, as they are read.
+    pub episodes: HashMap<u64, Result<Vec<Episode>, String>>,
+    pub episode: usize,
+    pub episodes_first: usize,
+    pub episodes_scroll: Tween,
     /// A request or a decision is on its way.
     pub busy: bool,
     /// The tag that has this kind of title streamed, where there is one.
@@ -92,6 +104,10 @@ impl TitlePage {
             like_first: 0,
             like_scroll: Tween::new(0., motion::SLIDE),
             chosen: Vec::new(),
+            episodes: HashMap::new(),
+            episode: 0,
+            episodes_first: 0,
+            episodes_scroll: Tween::new(0., motion::SLIDE),
             busy: false,
             stream: None,
             looked_at: now,
@@ -118,6 +134,7 @@ impl TitlePage {
             || self.art_at.is_some_and(|at| at.elapsed() < motion::CROSSFADE)
             || self.seasons_scroll.moving()
             || self.like_scroll.moving()
+            || self.episodes_scroll.moving()
     }
 
     /// Where it stands: as its own page read it, else as the list said.
@@ -141,6 +158,63 @@ impl TitlePage {
         self.info.as_ref().map_or(&[], |info| info.seasons.as_slice())
     }
 
+    /// The season focused in the row of seasons, whose episodes show.
+    pub fn season_number(&self) -> Option<u64> {
+        self.seasons().get(self.season).map(|season| season.number)
+    }
+
+    /// The focused season's episodes: None while they are read.
+    pub fn season_episodes(&self) -> Option<&Result<Vec<Episode>, String>> {
+        self.episodes.get(&self.season_number()?)
+    }
+
+    fn episode_list(&self) -> &[Episode] {
+        match self.season_episodes() {
+            Some(Ok(list)) => list,
+            _ => &[],
+        }
+    }
+
+    pub fn is_show(&self) -> bool {
+        self.key().0 == MediaType::Tv
+    }
+
+    /// What Watch plays: the movie, or the first episode out in the season
+    /// focused (the first season's first, until its episodes are read).
+    fn to_watch(&self) -> Option<What> {
+        let info = self.info.as_ref()?;
+        match info.details.kind {
+            MediaType::Movie => Some(What::Movie { title: info.details.title.clone(), tmdb: info.details.tmdb_id, year: info.year.as_ref().and_then(|year| year.parse().ok()) }),
+            MediaType::Tv => {
+                let today = discover::today();
+                let (season, number) = match self.season_episodes() {
+                    Some(Ok(list)) => list.iter().find(|episode| episode.out(&today)).map(|episode| (episode.season, episode.number))?,
+                    _ => (self.season_number()?, 1),
+                };
+                Some(self.episode_what(season, number))
+            }
+        }
+    }
+
+    fn episode_what(&self, season: u64, number: u64) -> What {
+        let info = self.info.as_ref();
+        let show = watch::Show {
+            title: self.title().to_string(),
+            tvdb: info.and_then(|info| info.tvdb),
+            tmdb: Some(self.key().1),
+            anime: info.is_some_and(|info| info.anime),
+        };
+        What::Episode { show, season, number }
+    }
+
+    /// What Watch says: "Watch now", "Watch S1 E1".
+    pub fn watch_words(&self) -> String {
+        match self.to_watch() {
+            Some(What::Episode { season, number, .. }) => format!("Watch S{season} E{number}"),
+            _ => "Watch now".into(),
+        }
+    }
+
     /// The buttons, the one A most likely wants first.
     pub fn buttons(&self) -> Vec<Button> {
         let Some(info) = &self.info else { return Vec::new() };
@@ -148,10 +222,13 @@ impl TitlePage {
         if info.details.state.playable() && info.details.jellyfin_id.is_some() {
             buttons.push(Button::Open);
         }
+        // Streaming is there (a client with the stream tag), and there is
+        // something out to watch: a movie not in the library, or a show.
+        let movie_out = info.details.kind == MediaType::Movie && info.release.is_none() && !info.details.state.playable();
+        if self.stream.is_some() && (movie_out || info.details.kind == MediaType::Tv) {
+            buttons.push(Button::Watch);
+        }
         if info.requestable() {
-            if self.stream.is_some() {
-                buttons.push(Button::Stream);
-            }
             buttons.push(Button::Request);
         }
         if !info.waiting.is_empty() {
@@ -164,16 +241,12 @@ impl TitlePage {
         buttons
     }
 
-    /// What a button that asks for it says, by what is ticked. Where it
-    /// could also be streamed, the two say which: Stream and Download.
-    pub fn request_words(&self, button: Button) -> String {
-        let verb = match (button, self.stream) {
-            (Button::Stream, _) => "Stream",
-            (_, Some(_)) => "Download",
-            (_, None) => "Request",
-        };
+    /// What the button that asks for it says, by what is ticked: Download
+    /// where it could also be watched streamed, else Request.
+    pub fn request_words(&self) -> String {
+        let verb = if self.stream.is_some() { "Download" } else { "Request" };
         let Some(info) = &self.info else { return verb.into() };
-        let again = if info.details.state == State::Declined && button != Button::Stream { " again" } else { "" };
+        let again = if info.details.state == State::Declined { " again" } else { "" };
         if info.details.kind == MediaType::Movie || info.seasons.is_empty() {
             return format!("{verb}{again}");
         }
@@ -194,6 +267,9 @@ impl TitlePage {
         if !self.seasons().is_empty() {
             rows.push(Row::Seasons);
         }
+        if !self.episode_list().is_empty() {
+            rows.push(Row::Episodes);
+        }
         if !self.similar.is_empty() {
             rows.push(Row::Like);
         }
@@ -209,6 +285,9 @@ impl TitlePage {
         self.button = self.button.min(self.buttons().len().saturating_sub(1));
         self.season = self.season.min(self.seasons().len().saturating_sub(1));
         self.like = self.like.min(self.similar.len().saturating_sub(1));
+        self.episode = self.episode.min(self.episode_list().len().saturating_sub(1));
+        self.episodes_first = self.episodes_first.min(self.episode).max((self.episode + 1).saturating_sub(EPISODES_ACROSS));
+        self.episodes_scroll.set(self.episodes_first as f32);
         self.seasons_first = self.seasons_first.min(self.season).max((self.season + 1).saturating_sub(SEASONS_ACROSS));
         self.seasons_scroll.set(self.seasons_first as f32);
         self.like_first = self.like_first.min(self.like).max((self.like + 1).saturating_sub(LIKE_ACROSS));
@@ -334,10 +413,11 @@ impl Requests {
         }
         let first = page.info.is_none();
         let open = info.open_seasons();
-        // Every season still open starts ticked; later reads keep the
-        // ticks, less what can no longer be asked for.
+        // Every season still open starts ticked, unless its episodes can be
+        // watched streamed (then none is downloaded unless ticked); later
+        // reads keep the ticks, less what can no longer be asked for.
         if first {
-            page.chosen = open;
+            page.chosen = if page.stream.is_some() { Vec::new() } else { open };
         } else {
             page.chosen.retain(|season| open.contains(season));
         }
@@ -345,6 +425,31 @@ impl Requests {
         page.info = Some(info);
         page.failed = None;
         page.settle();
+        self.want_episodes();
+    }
+
+    /// Reads the focused season's episodes on the page in front, once.
+    fn want_episodes(&mut self) {
+        let Some(page) = self.title_mut() else { return };
+        let Some(season) = page.season_number().filter(|_| page.is_show()) else { return };
+        if page.episodes.contains_key(&season) {
+            return;
+        }
+        // Asked for: the entry is filled in when they come.
+        page.episodes.insert(season, Err(String::new()));
+        let (id, tmdb) = (page.id, page.key().1);
+        let (server, send) = (self.jellyseerr(), self.send.clone());
+        std::thread::spawn(move || send(Update::Episodes(id, season, discover::season(&server, tmdb, season))));
+    }
+
+    pub(super) fn on_episodes(&mut self, id: u64, season: u64, result: Result<Vec<Episode>, String>) {
+        let Some(page) = self.pages.iter_mut().find(|page| page.id == id) else { return };
+        let stills: Vec<String> = result.as_ref().map(|list| list.iter().filter_map(|episode| episode.still.clone()).collect()).unwrap_or_default();
+        page.episodes.insert(season, result.map_err(|error| if error.is_empty() { "Could not read them".into() } else { error }));
+        page.settle();
+        for (index, still) in stills.iter().enumerate() {
+            self.fetcher.want(Size::Still, still, index < EPISODES_ACROSS);
+        }
     }
 
     pub(super) fn on_similar(&mut self, id: u64, similar: Vec<Found>) {
@@ -361,7 +466,7 @@ impl Requests {
 
     pub(super) fn title_nav(&mut self, nav: Nav) -> Outcome {
         let Some(page) = self.title_mut() else { return Outcome::Stay };
-        let before = (page.row, page.button, page.season, page.like);
+        let before = (page.row, page.button, page.season, page.like, page.episode);
         let rows = page.rows();
         let place = rows.iter().position(|row| *row == page.row);
         let mut outcome = Outcome::Stay;
@@ -383,11 +488,13 @@ impl Requests {
                 let count = match page.row {
                     Row::Buttons => page.buttons().len(),
                     Row::Seasons => page.seasons().len(),
+                    Row::Episodes => page.episode_list().len(),
                     Row::Like => page.similar.len(),
                 };
                 let at = match page.row {
                     Row::Buttons => &mut page.button,
                     Row::Seasons => &mut page.season,
+                    Row::Episodes => &mut page.episode,
                     Row::Like => &mut page.like,
                 };
                 if nav == Nav::Left && *at > 0 {
@@ -402,16 +509,26 @@ impl Requests {
             _ => {}
         }
         let Some(page) = self.title_mut() else { return outcome };
+        // Another season: its episodes, from the first.
+        if page.season != before.2 {
+            page.episode = 0;
+            page.episodes_first = 0;
+        }
         page.settle();
-        if (page.row, page.button, page.season, page.like) != before {
+        if (page.row, page.button, page.season, page.like, page.episode) != before {
             page.moved_at = Instant::now();
             sound::play(if page.row != before.0 { Sound::Shelf } else { Sound::Move });
         }
         // The posters coming into view along the row.
         let posters: Vec<String> = page.similar.iter().skip(page.like_first).take(LIKE_ACROSS * 2).filter_map(|found| found.poster.clone()).collect();
+        let stills: Vec<String> = page.episode_list().iter().skip(page.episodes_first).take(EPISODES_ACROSS * 2).filter_map(|episode| episode.still.clone()).collect();
         for poster in posters {
             self.fetcher.want(Size::Poster, &poster, false);
         }
+        for still in stills {
+            self.fetcher.want(Size::Still, &still, false);
+        }
+        self.want_episodes();
         outcome
     }
 
@@ -422,6 +539,20 @@ impl Requests {
             Row::Like => {
                 if let Some(found) = page.similar.get(page.like).cloned() {
                     self.open_title(found);
+                }
+            }
+            Row::Episodes => {
+                let Some(episode) = page.episode_list().get(page.episode).cloned() else { return Outcome::Stay };
+                if page.stream.is_none() {
+                    sound::play(Sound::Bump);
+                    self.say("Streaming is not set up: download the season instead", false);
+                } else if episode.out(&discover::today()) {
+                    sound::play(Sound::Select);
+                    return Outcome::Watch(page.episode_what(episode.season, episode.number));
+                } else {
+                    sound::play(Sound::Bump);
+                    let when = episode.aired.as_deref().map_or("No date yet".to_string(), |date| format!("Comes out {}", discover::date_words(date)));
+                    self.say(when, false);
                 }
             }
             Row::Seasons => {
@@ -454,10 +585,20 @@ impl Requests {
                     return Outcome::Stay;
                 }
                 match button {
-                    Button::Stream | Button::Request => match page.request() {
+                    Button::Watch => match page.to_watch() {
+                        Some(what) => {
+                            sound::play(Sound::Select);
+                            return Outcome::Watch(what);
+                        }
+                        None => {
+                            sound::play(Sound::Bump);
+                            self.say("Nothing in this season is out yet", false);
+                        }
+                    },
+                    Button::Request => match page.request() {
                         // Which size first (quality.rs).
-                        Some(details) => self.open_popup(Popup::Quality { details: Box::new(details), stream: button == Button::Stream, choice: 0 }),
-                        None => self.say("Tick the seasons to ask for first", false),
+                        Some(details) => self.open_popup(Popup::Quality { details: Box::new(details), stream: false, choice: 0 }),
+                        None => self.say("Tick the seasons to download first", false),
                     },
                     Button::Open => {
                         if let Some(id) = page.info.as_ref().and_then(|info| info.details.jellyfin_id.clone()) {
@@ -527,7 +668,7 @@ mod tests {
         assert!(page.pages[0].buttons().is_empty());
         page.update(Update::Info(id, Ok(info("movie"))));
         let title = page.title().unwrap();
-        assert_eq!((title.buttons(), title.request_words(Button::Request).as_str(), title.title()), (vec![Button::Request], "Request", "Salt Road"));
+        assert_eq!((title.buttons(), title.request_words().as_str(), title.title()), (vec![Button::Request], "Request", "Salt Road"));
         // A asks which size, already on 1080p; A again asks for it.
         assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
         assert!(matches!(page.popup, Some(Popup::Quality { stream: false, choice: 0, .. })));
@@ -554,7 +695,7 @@ mod tests {
         // Partly there: play it, ask for the rest, or answer the request that is waiting.
         assert_eq!(title.buttons(), [Button::Open, Button::Request, Button::Approve, Button::Decline, Button::Downloads]);
         // Only season 4 is open, and it starts ticked.
-        assert_eq!((title.chosen.clone(), title.request_words(Button::Request).as_str()), (vec![4], "Request season 4"));
+        assert_eq!((title.chosen.clone(), title.request_words().as_str()), (vec![4], "Request season 4"));
         // Down to the seasons: A on one in the library says so, A on the open one unticks it.
         page.nav(Nav::Down, false);
         assert_eq!(page.title().unwrap().row, Row::Seasons);
@@ -564,7 +705,7 @@ mod tests {
             page.nav(Nav::Right, false);
         }
         page.nav(Nav::Select, false);
-        assert_eq!(page.title().unwrap().request_words(Button::Request), "Tick a season below");
+        assert_eq!(page.title().unwrap().request_words(), "Tick a season below");
         // Nothing ticked: Request asks for nothing.
         page.nav(Nav::Up, false);
         page.nav(Nav::Right, false);
@@ -581,34 +722,72 @@ mod tests {
     }
 
     #[test]
-    fn where_it_can_be_streamed_that_comes_first() {
+    fn where_it_can_be_streamed_watch_comes_first() {
         let mut page = page();
         page.open_title(unknown(MediaType::Movie, 909));
         let id = page.pages[0].id;
-        page.update(Update::Info(id, Ok(info("movie"))));
+        // Out already (the recorded one is still to come, and has no Watch).
+        let mut out = info("movie");
+        out.release = None;
+        page.update(Update::Info(id, Ok(out)));
         assert_eq!(page.title().unwrap().buttons(), [Button::Request]);
-        // Radarr can stream, Sonarr cannot: the open movie's page gains the
-        // button, in front, and the other one now says what it does.
+        // Radarr can stream, Sonarr cannot: the open movie's page gains
+        // Watch, in front, and the other button now says what it does.
         page.update(Update::Streaming(StreamTags { movie: Some(7), tv: None }));
         let title = page.title().unwrap();
-        assert_eq!(title.buttons(), [Button::Stream, Button::Request]);
-        assert_eq!((title.request_words(Button::Stream), title.request_words(Button::Request)), ("Stream".to_string(), "Download".to_string()));
-        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
-        assert!(matches!(page.popup, Some(Popup::Quality { stream: true, .. })));
-        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
-        assert!(page.pages[0].busy);
-        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), true, Ok(())));
-        assert!(page.note.as_ref().is_some_and(|(text, _, _)| text == "Salt Road will be ready to play in a minute or so"));
+        assert_eq!(title.buttons(), [Button::Watch, Button::Request]);
+        assert_eq!((title.watch_words(), title.request_words()), ("Watch now".to_string(), "Download".to_string()));
+        // Watch plays it, streamed: no request, no size to choose.
+        assert_eq!(page.nav(Nav::Select, false), Outcome::Watch(What::Movie { title: "Salt Road".into(), tmdb: 909, year: page.pages[0].info.as_ref().unwrap().year.as_ref().and_then(|year| year.parse().ok()) }));
+        assert!(page.popup.is_none() && !page.pages[0].busy);
         // A show's page opened after: no streaming there.
         page.open_title(unknown(MediaType::Tv, 606));
         let id = page.pages[1].id;
         page.update(Update::Info(id, Ok(info("tv"))));
-        assert!(!page.title().unwrap().buttons().contains(&Button::Stream));
-        // With a tag for shows, by the seasons ticked.
+        assert!(!page.title().unwrap().buttons().contains(&Button::Watch));
+        // With a tag for shows: Watch, and seasons are only downloaded.
         page.update(Update::Streaming(StreamTags { movie: Some(7), tv: Some(3) }));
         let title = page.title().unwrap();
-        assert_eq!(title.buttons()[..3], [Button::Open, Button::Stream, Button::Request]);
-        assert_eq!((title.request_words(Button::Stream), title.request_words(Button::Request)), ("Stream season 4".to_string(), "Download season 4".to_string()));
+        assert_eq!(title.buttons()[..3], [Button::Open, Button::Watch, Button::Request]);
+        // Nothing is downloaded unless it is ticked.
+        assert_eq!((title.watch_words(), title.request_words()), ("Watch S1 E1".to_string(), "Tick a season below".to_string()));
+    }
+
+    #[test]
+    fn a_shows_episodes_are_watched_one_at_a_time() {
+        let mut page = page();
+        page.update(Update::Streaming(StreamTags { movie: None, tv: Some(3) }));
+        page.open_title(unknown(MediaType::Tv, 606));
+        let id = page.pages[0].id;
+        page.update(Update::Info(id, Ok(info("tv"))));
+        // The first season's episodes are asked for; until they come there
+        // is no row of them.
+        assert!(page.pages[0].episodes.contains_key(&1));
+        assert!(!page.pages[0].rows().contains(&Row::Episodes));
+        let season = serde_json::json!({ "episodes": [
+            { "seasonNumber": 1, "episodeNumber": 1, "name": "Pilot", "airDate": "2020-01-01", "stillPath": "https://image.tmdb.org/t/p/original//one.jpg" },
+            { "seasonNumber": 1, "episodeNumber": 2, "name": "Second", "airDate": "2020-01-08", "stillPath": null },
+            { "seasonNumber": 1, "episodeNumber": 3, "name": "Later", "airDate": "2099-01-01" },
+        ]});
+        let episodes = discover::parse_season(&season);
+        assert_eq!(episodes[0].still.as_deref(), Some("/one.jpg"));
+        page.update(Update::Episodes(id, 1, Ok(episodes)));
+        assert_eq!(page.pages[0].rows(), [Row::Buttons, Row::Seasons, Row::Episodes]);
+        // Down twice to the episodes, right to the second: A watches it.
+        page.nav(Nav::Down, false);
+        page.nav(Nav::Down, false);
+        page.nav(Nav::Right, false);
+        let watched = page.nav(Nav::Select, false);
+        assert!(matches!(watched, Outcome::Watch(What::Episode { season: 1, number: 2, ref show }) if show.tmdb == Some(606)));
+        // One not out yet says when instead.
+        page.nav(Nav::Right, false);
+        assert_eq!(page.nav(Nav::Select, false), Outcome::Stay);
+        assert!(page.note.as_ref().is_some_and(|(text, _, _)| text.starts_with("Comes out")));
+        // Another season: its episodes are asked for, the row starts at its first.
+        page.nav(Nav::Up, false);
+        page.nav(Nav::Right, false);
+        assert!(page.pages[0].episodes.contains_key(&2));
+        assert_eq!(page.pages[0].episode, 0);
     }
 
     #[test]

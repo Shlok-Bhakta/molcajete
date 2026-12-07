@@ -45,7 +45,9 @@ impl Home {
                 let (send, receive) = futures::channel::oneshot::channel();
                 let (session, current) = (session.clone(), media.clone());
                 std::thread::spawn(move || {
-                    let _ = send.send(jellyfin::next_episode(&session, &current));
+                    // Not in the library: streamed in now, if it is out.
+                    let next = jellyfin::next_episode(&session, &current).or_else(|| crate::watch::bring_next(&session, &current).then(|| jellyfin::next_episode(&session, &current)).flatten());
+                    let _ = send.send(next);
                 });
                 cx.spawn(async move |_, cx| {
                     if let Ok(Some(next)) = receive.await {

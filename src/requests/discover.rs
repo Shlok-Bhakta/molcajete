@@ -251,6 +251,10 @@ pub struct Info {
     pub waiting: Vec<u64>,
     /// What is downloading for it, as Jellyseerr knows.
     pub downloads: Vec<Value>,
+    /// A show's TVDB id, which Sonarr knows it by.
+    pub tvdb: Option<u64>,
+    /// Anime (TMDB's keyword), which Sonarr keeps apart.
+    pub anime: bool,
 }
 
 impl Info {
@@ -397,7 +401,70 @@ pub fn parse_info(kind: MediaType, body: &Value, today: &str) -> Option<Info> {
         seasons,
         waiting: media_info["requests"].as_array().into_iter().flatten().filter(|request| request["status"].as_u64() == Some(1)).filter_map(|request| request["id"].as_u64()).collect(),
         downloads: media_info["downloadStatus"].as_array().cloned().unwrap_or_default(),
+        tvdb: body["externalIds"]["tvdbId"].as_u64().filter(|id| *id > 0),
+        anime: kind == MediaType::Tv && body["keywords"].as_array().into_iter().flatten().any(|keyword| keyword["id"].as_u64() == Some(crate::watch::ANIME_KEYWORD)),
     })
+}
+
+/// One episode of a show, as TMDB has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Episode {
+    pub season: u64,
+    pub number: u64,
+    pub name: String,
+    pub overview: String,
+    /// Year-month-day it came out.
+    pub aired: Option<String>,
+    /// TMDB's path of its picture.
+    pub still: Option<String>,
+}
+
+impl Episode {
+    /// Out already (one with no date is not).
+    pub fn out(&self, today: &str) -> bool {
+        self.aired.as_deref().is_some_and(|aired| aired <= today)
+    }
+}
+
+/// A season's episodes. Call it off the interface thread.
+pub fn season(server: &Server, tmdb_id: u64, season: u64) -> Result<Vec<Episode>> {
+    let body = call(server, "GET", &format!("/api/v1/tv/{tmdb_id}/season/{season}?language=en"), None)?;
+    Ok(parse_season(&body))
+}
+
+pub fn parse_season(body: &Value) -> Vec<Episode> {
+    let mut episodes: Vec<Episode> = body["episodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|episode| {
+            Some(Episode {
+                season: episode["seasonNumber"].as_u64()?,
+                number: episode["episodeNumber"].as_u64()?,
+                name: episode["name"].as_str().unwrap_or("").trim().to_string(),
+                overview: episode["overview"].as_str().unwrap_or("").trim().to_string(),
+                aired: episode["airDate"].as_str().filter(|date| date.len() == 10).map(str::to_string),
+                still: still_path(&episode["stillPath"]),
+            })
+        })
+        .collect();
+    episodes.sort_by_key(|episode| episode.number);
+    episodes
+}
+
+/// A picture's TMDB path from a still, which Jellyseerr gives as a whole
+/// address (`https://image.tmdb.org/t/p/original//abc.jpg`).
+fn still_path(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let path = match text.find("/t/p/") {
+        Some(at) => {
+            let rest = &text[at + 5..];
+            &rest[rest.find('/')?..]
+        }
+        None => text,
+    };
+    let path = format!("/{}", path.trim_start_matches('/'));
+    (path.len() > 1).then_some(path)
 }
 
 /// Today as year-month-day (UTC), for telling what is still to come out.

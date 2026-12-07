@@ -95,6 +95,10 @@ impl Home {
             Outcome::Stay => {}
             Outcome::Close | Outcome::CloseKeyboard => self.close_keyboard(cx),
             Outcome::OpenKeyboard => self.open_keyboard(cx),
+            Outcome::Watch(what) => {
+                self.close_keyboard(cx);
+                self.watch(what, cx);
+            }
             Outcome::Play(id) => {
                 self.close_keyboard(cx);
                 let Some(session) = self.jellyfin.clone() else {

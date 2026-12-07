@@ -17,10 +17,17 @@ impl Requests {
             }
             Update::Info(page, result) => self.on_info(page, result),
             Update::Similar(page, similar) => self.on_similar(page, similar),
+            Update::Episodes(page, season, result) => self.on_episodes(page, season, result),
             Update::Streaming(tags) => {
                 self.stream = tags;
                 for page in &mut self.pages {
+                    let could = page.stream.is_some();
                     page.stream = tags.of(page.key().0);
+                    // Where episodes can be watched streamed, no season is
+                    // downloaded unless it is ticked.
+                    if !could && page.stream.is_some() {
+                        page.chosen.clear();
+                    }
                     page.settle();
                 }
             }
