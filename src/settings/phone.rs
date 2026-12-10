@@ -291,7 +291,7 @@ pub fn preview(what: &str) -> Bluetooth {
     };
     let mic_in_use = what == "call";
     Bluetooth {
-        phone: Some(Phone { name: "Shlok’s iPhone".into(), streams, volume: 0.7, muted: false, call }),
+        phone: Some(Phone { name: "Sam’s iPhone".into(), streams, volume: 0.7, muted: false, call }),
         headset: Some(Headset { device: 72, mic_in_use, music_profile: Some(131079) }),
         phone_nodes: vec![120, 121, 122],
     }
@@ -323,7 +323,7 @@ mod tests {
                 } } },
             { "id": 77, "type": "PipeWire:Interface:Node", "info": { "props": { "device.id": 72, "media.class": "Audio/Sink", "api.bluez5.profile": "headset-head-unit" }, "params": {} } },
             { "id": 88, "type": "PipeWire:Interface:Device", "info": {
-                "props": { "device.api": "bluez5", "device.description": "Shlok’s iPhone", "device.form-factor": "phone" },
+                "props": { "device.api": "bluez5", "device.description": "Sam’s iPhone", "device.form-factor": "phone" },
                 "params": {
                     "EnumProfile": [ { "index": 0, "name": "off" }, { "index": 65536, "name": "audio-gateway" } ],
                     "Profile": [ { "index": 65536, "name": "audio-gateway" } ]
@@ -344,7 +344,7 @@ mod tests {
     fn the_phone_and_headset_are_read() {
         let bluetooth = parse_dump(&dump().to_string());
         let phone = bluetooth.phone.expect("a phone");
-        assert_eq!(phone.name, "Shlok’s iPhone");
+        assert_eq!(phone.name, "Sam’s iPhone");
         assert_eq!(phone.streams, vec![120, 121]);
         assert!((phone.volume - 0.7).abs() < 1e-3);
         assert!(!phone.muted);
@@ -388,7 +388,7 @@ mod tests {
     }
 
     /// The root's reply, as read from guac: the gateways, not their calls.
-    const ROOT: &str = r#"{"type":"a{oa{sa{sv}}}","data":[{"/org/pipewire/Telephony/ag1":{"org.pipewire.Telephony.AudioGateway1":{"Address":{"type":"s","data":"C4:F7:C1:B1:96:84"},"SpeakerVolume":{"type":"y","data":15},"MicrophoneVolume":{"type":"y","data":15}},"org.pipewire.Telephony.AudioGatewayTransport1":{"Codec":{"type":"y","data":127},"State":{"type":"s","data":"idle"},"RejectSCO":{"type":"b","data":false}}}}]}"#;
+    const ROOT: &str = r#"{"type":"a{oa{sa{sv}}}","data":[{"/org/pipewire/Telephony/ag1":{"org.pipewire.Telephony.AudioGateway1":{"Address":{"type":"s","data":"00:11:22:33:44:55"},"SpeakerVolume":{"type":"y","data":15},"MicrophoneVolume":{"type":"y","data":15}},"org.pipewire.Telephony.AudioGatewayTransport1":{"Codec":{"type":"y","data":127},"State":{"type":"s","data":"idle"},"RejectSCO":{"type":"b","data":false}}}}]}"#;
 
     #[test]
     fn the_gateways_are_on_the_root_and_their_calls_on_each() {
