@@ -76,6 +76,21 @@ left and right change it.
   such as the TV and a Bluetooth headset that is connected. The sound is
   read again every few seconds while the panel is up, so a headset that
   connects meanwhile shows up.
+- **Phone**, while a phone is connected over Bluetooth. A phone paired with
+  this machine uses it as a speaker and a car kit: whatever it plays comes
+  out of the TV or the headset, mixed in with the game or video, and on a
+  call the other end is heard there too while the headset's mic (or, with
+  no headset, the laptop's) goes back to the phone. WirePlumber routes all
+  of it on its own; the row says whether it is playing, left
+  and right set its level in the mix, and A mutes it. While a call rings
+  it says who is calling and A answers (the panel opens at it); on a call,
+  A twice hangs up.
+- **Headset mic**, while a Bluetooth headset is connected: on (as it starts),
+  anything that records, a call or a game's voice chat, switches the headset
+  to its mic, and its sound drops to call quality (mono) while it does. Off
+  keeps the headset on full-quality sound, and calls use the laptop's mic.
+  The choice is WirePlumber's own (`bluetooth.autoswitch-to-headset-profile`)
+  and is kept. More rows than fit scroll.
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
@@ -93,7 +108,7 @@ left and right change it.
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
-`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `tv`, `sleepnow`) opens
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `tv`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
 with that many seconds left (in a test copy only), for screenshots. A test
 copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
@@ -626,7 +641,8 @@ a dry one, so none of them can act on the TV's own copy.
 | **Screenshots and tests** (`PREVIEW_`) | |
 | `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
-| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `sleep`, `tv`, `sleepnow` |
+| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `phone`, `mic`, `sleep`, `tv`, `sleepnow` |
+| `PREVIEW_PHONE` | Made-up sound with a phone and a headset, for quick settings: `playing`, `call`, `ringing`, `nomic` (headset mic off), or anything else for a quiet phone |
 | `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `tv`, `network:password` |
 | `PREVIEW_REQUESTS` | The Downloads page at a tab (`downloads`, `requests`, `trash`, `servers`) or at a title's page (`title:tv:1396`) |
 | `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |

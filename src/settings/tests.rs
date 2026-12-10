@@ -35,6 +35,7 @@ fn page() -> Settings {
         outputs: vec![audio::Output { id: 79, name: "HDMI".into(), default: true }, audio::Output { id: 81, name: "Soundbar".into(), default: false }],
         volume: 0.5,
         muted: false,
+        ..Default::default()
     }));
     page.state.power = Some(power::Power {
         charge_limit: Some(60),

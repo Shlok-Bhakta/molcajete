@@ -12,7 +12,7 @@
 //!  ├─ Sources:
 //! ```
 
-use super::run;
+use super::{phone, run};
 use crate::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,10 @@ pub struct Audio {
     /// The default output's volume, 0 to 1 (it can go above 1; shown as 100).
     pub volume: f32,
     pub muted: bool,
+    /// A phone and a headset over Bluetooth (phone.rs).
+    pub bluetooth: phone::Bluetooth,
+    /// Whatever records switches a Bluetooth headset to its mic.
+    pub headset_mic: bool,
 }
 
 pub fn parse_status(text: &str) -> Vec<Output> {
@@ -106,7 +110,35 @@ pub fn icon(friendly: &str) -> Icon {
 pub fn read() -> Result<Audio, String> {
     let outputs = parse_status(&run::read("wpctl", &["status"])?);
     let (volume, muted) = parse_volume(&run::read("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap_or_default()).unwrap_or((0., false));
-    Ok(Audio { outputs, volume, muted })
+    Ok(Audio { outputs, volume, muted, headset_mic: true, ..Default::default() })
+}
+
+/// `read`, with a Bluetooth phone and headset too, for quick settings.
+pub fn read_all() -> Result<Audio, String> {
+    if crate::dry_launch()
+        && let Ok(what) = std::env::var("MOLCAJETE_PREVIEW_PHONE")
+    {
+        return Ok(preview(&what));
+    }
+    let mut audio = read()?;
+    audio.bluetooth = phone::read();
+    // A phone on a call takes sound from here, but is not somewhere to
+    // send the TV's.
+    audio.outputs.retain(|output| !audio.bluetooth.phone_nodes.contains(&output.id));
+    audio.headset_mic = audio.bluetooth.headset.is_none() || phone::headset_mic_on();
+    Ok(audio)
+}
+
+/// Made-up sound for screenshots (`MOLCAJETE_PREVIEW_PHONE`, phone.rs).
+fn preview(what: &str) -> Audio {
+    let output = |id, name: &str, default| Output { id, name: name.into(), default };
+    Audio {
+        outputs: vec![output(71, "GA106 High Definition Audio Controller Digital Stereo (HDMI)", false), output(77, "MOMENTUM 4", true)],
+        volume: 0.45,
+        muted: false,
+        bluetooth: phone::preview(what),
+        headset_mic: what != "nomic",
+    }
 }
 
 /// Volume as wpctl takes it: "0.65".
