@@ -2,8 +2,11 @@
 //! button opens over whatever the home screen shows, like a TV's own quick
 //! menu. The things worth changing from the couch without going into
 //! Settings: the volume, mute, where the sound goes (a Bluetooth headset,
-//! say), the sleep timer, turning the TV off (once it is paired, tv.rs) and
+//! say), a paired phone's sound mixed in and its calls, the headset's mic,
+//! the sleep timer, turning the TV off (once it is paired, tv.rs) and
 //! sleeping now. Settings itself is one row away.
+//!
+//! More rows than fit scroll, keeping the focused one in view.
 //!
 //! True black with a thin line around it; focus is a short coloured mark
 //! and brighter words, as on the Settings page.
@@ -23,7 +26,7 @@ use crate::{
     icons::{self, Button},
     input::Nav,
     motion::{self, Presence, ease},
-    settings::{audio, power},
+    settings::{audio, phone, power},
     sound::{self, Sound},
 };
 
@@ -43,6 +46,10 @@ const VOLUME_STEP: f32 = 0.05;
 pub(super) const WIDTH: f32 = 680.;
 /// The longest a stopping video can hold off sleep.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How tall the rows may be together: what is left of the panel under its
+/// heading and over its last line. More scroll.
+const ROWS_HEIGHT: f32 = 648.;
+const ROW_GAP: f32 = 10.;
 /// The panel untouched for this long has been left open, not left in use.
 const LEFT_OPEN: Duration = Duration::from_secs(10 * 60);
 
@@ -59,6 +66,9 @@ pub(super) enum Row {
     Volume,
     Mute,
     Output,
+    /// A paired phone: its sound in the mix, or its call.
+    Phone,
+    HeadsetMic,
     Timer,
     Settings,
     TurnOffTv,
@@ -72,6 +82,8 @@ impl Row {
             "volume" => Row::Volume,
             "mute" => Row::Mute,
             "output" => Row::Output,
+            "phone" => Row::Phone,
+            "mic" => Row::HeadsetMic,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
             "tv" => Row::TurnOffTv,
@@ -80,6 +92,9 @@ impl Row {
         })
     }
 }
+
+/// A level for the phone's sound: its streams, and the level.
+type PhoneLevel = (Vec<u32>, f32);
 
 pub(super) struct Quick {
     row: Row,
@@ -90,11 +105,18 @@ pub(super) struct Quick {
     /// Set when PipeWire could not be asked.
     no_audio: bool,
     volume_changed: Option<Instant>,
-    /// When "Sleep now" was pressed once.
-    confirm: Option<Instant>,
+    /// The phone's level was just changed here.
+    phone_changed: Option<Instant>,
+    /// When "Sleep now", or the phone row on a call (to hang up), was
+    /// pressed once.
+    confirm: Option<(Row, Instant)>,
     /// The volume to set next, taken by a thread of its own, so holding a
     /// direction sends one change at a time instead of a pile of them.
     volume_wanted: Arc<Mutex<Option<f32>>>,
+    /// The same for the phone's level: its streams and the level.
+    phone_wanted: Arc<Mutex<Option<PhoneLevel>>>,
+    /// How far the rows are scrolled, so the focused one is in view.
+    scroll: f32,
     alive: Arc<AtomicBool>,
     /// What logind says about sleeping (`SLEEP_ASKING`...): when it is off,
     /// Sleep now says so instead of offering it.
@@ -113,6 +135,13 @@ impl Quick {
         if outputs > 1 {
             rows.push(Row::Output);
         }
+        let bluetooth = self.audio.as_ref().map(|audio| &audio.bluetooth);
+        if bluetooth.is_some_and(|bluetooth| bluetooth.phone.is_some()) {
+            rows.push(Row::Phone);
+        }
+        if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
+            rows.push(Row::HeadsetMic);
+        }
         rows.push(Row::Timer);
         // Opened over the Settings page, "All settings" would only close
         // it and open it again.
@@ -130,8 +159,12 @@ impl Quick {
         self.shown.up()
     }
 
-    fn confirming(&self) -> bool {
-        self.confirm.is_some_and(|at| at.elapsed() < CONFIRM_TIME)
+    fn confirming(&self, row: Row) -> bool {
+        self.confirm.is_some_and(|(pressed, at)| pressed == row && at.elapsed() < CONFIRM_TIME)
+    }
+
+    fn phone(&self) -> Option<&phone::Phone> {
+        self.audio.as_ref()?.bluetooth.phone.as_ref()
     }
 }
 
@@ -163,7 +196,20 @@ impl Home {
         let volume_wanted = Arc::new(Mutex::new(None));
         {
             let (wanted, alive) = (volume_wanted.clone(), alive.clone());
-            std::thread::spawn(move || volume_loop(wanted, alive));
+            std::thread::spawn(move || {
+                volume_loop(wanted, alive, |volume| {
+                    let _ = audio::set_volume(volume);
+                })
+            });
+        }
+        let phone_wanted = Arc::new(Mutex::new(None));
+        {
+            let (wanted, alive) = (phone_wanted.clone(), alive.clone());
+            std::thread::spawn(move || {
+                volume_loop(wanted, alive, |(streams, volume): PhoneLevel| {
+                    let _ = phone::set_volume(&streams, volume);
+                })
+            });
         }
         self.read_quick_audio(alive.clone());
         // Kept on the home screen after the panel closes: a timer set before
@@ -197,8 +243,11 @@ impl Home {
             audio: None,
             no_audio: false,
             volume_changed: None,
+            phone_changed: None,
             confirm: None,
             volume_wanted,
+            phone_wanted,
+            scroll: 0.,
             alive,
             sleep,
             tv: crate::tv::paired(),
@@ -236,7 +285,7 @@ impl Home {
         let events = self.events.clone();
         std::thread::spawn(move || {
             while alive.load(Ordering::Relaxed) {
-                if events.unbounded_send(Event::QuickAudio(alive.clone(), audio::read())).is_err() {
+                if events.unbounded_send(Event::QuickAudio(alive.clone(), audio::read_all())).is_err() {
                     return;
                 }
                 std::thread::sleep(AUDIO_EVERY);
@@ -264,7 +313,28 @@ impl Home {
             audio.volume = old.volume;
             audio.muted = old.muted;
         }
+        // The same for the phone's level, while the same sound is coming.
+        if let (Some(old), Some(new), Some(at)) =
+            (quick.audio.as_ref().and_then(|audio| audio.bluetooth.phone.as_ref()), audio.bluetooth.phone.as_mut(), quick.phone_changed)
+            && at.elapsed() < VOLUME_SETTLE
+            && old.streams == new.streams
+        {
+            new.volume = old.volume;
+            new.muted = old.muted;
+        }
+        // A first A to hang up was for the call shown then: another call
+        // (one on hold taking its place) needs its own.
+        let call = |audio: Option<&audio::Audio>| audio.and_then(|audio| audio.bluetooth.phone.as_ref()?.call.clone());
+        if quick.confirm.is_some_and(|(row, _)| row == Row::Phone) && call(quick.audio.as_ref()) != call(Some(&audio)) {
+            quick.confirm = None;
+        }
+        // A call ringing when the panel opens is what it was opened for.
+        let first = quick.audio.is_none();
+        let ringing = audio.bluetooth.phone.as_ref().and_then(|phone| phone.call.as_ref()).is_some_and(|call| call.state == phone::CallState::Ringing);
         quick.audio = Some(audio);
+        if first && ringing && quick.row == Row::Volume {
+            quick.row = Row::Phone;
+        }
         if !quick.rows().contains(&quick.row) {
             quick.row = Row::Timer;
         }
@@ -344,7 +414,29 @@ impl Home {
                             std::thread::spawn(move || {
                                 let _ = audio::set_default(id);
                                 // The volume is the new output's own.
-                                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read()));
+                                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
+                            });
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    Row::Phone => self.phone_press(nav, step, now),
+                    Row::HeadsetMic => {
+                        if let Some(audio) = quick.audio.as_mut() {
+                            audio.headset_mic = match nav {
+                                Nav::Left => false,
+                                Nav::Right => true,
+                                _ => !audio.headset_mic,
+                            };
+                            let on = audio.headset_mic;
+                            if let Some(shown) = audio.bluetooth.headset.as_mut().filter(|_| !on) {
+                                shown.mic_in_use = false;
+                            }
+                            let (events, panel) = (self.events.clone(), quick.alive.clone());
+                            std::thread::spawn(move || {
+                                if let Err(error) = phone::set_headset_mic(on) {
+                                    eprintln!("molcajete: could not turn the headset mic {}: {error}", if on { "on" } else { "off" });
+                                }
+                                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
                             });
                             sound::play(Sound::Select);
                         }
@@ -380,13 +472,13 @@ impl Home {
                         let sleep = quick.sleep.load(Ordering::Relaxed);
                         // Off, or still being asked when the second A comes:
                         // stopping a video for a sleep that may not come.
-                        if sleep == SLEEP_OFF || (sleep == SLEEP_ASKING && quick.confirming()) {
+                        if sleep == SLEEP_OFF || (sleep == SLEEP_ASKING && quick.confirming(Row::SleepNow)) {
                             sound::play(Sound::Bump);
-                        } else if quick.confirming() {
+                        } else if quick.confirming(Row::SleepNow) {
                             self.close_quick();
                             self.go_to_sleep(cx);
                         } else {
-                            quick.confirm = Some(now);
+                            quick.confirm = Some((Row::SleepNow, now));
                             sound::play(Sound::Select);
                         }
                     }
@@ -396,6 +488,63 @@ impl Home {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// A press on the phone row. On a call, A answers one ringing, or ends
+    /// the call when pressed twice. Otherwise left and right set the level
+    /// of the phone's sound in the mix (a call's too), and A mutes it.
+    fn phone_press(&mut self, nav: Nav, step: i32, now: Instant) {
+        let events = self.events.clone();
+        let Some(quick) = self.quick.as_mut() else { return };
+        let confirming = quick.confirming(Row::Phone);
+        let Some(phone) = quick.audio.as_mut().and_then(|audio| audio.bluetooth.phone.as_mut()) else { return };
+        if nav == Nav::Select
+            && let Some(call) = phone.call.clone()
+        {
+            if call.state != phone::CallState::Ringing && !confirming {
+                quick.confirm = Some((Row::Phone, now));
+                sound::play(Sound::Select);
+                return;
+            }
+            quick.confirm = None;
+            let panel = quick.alive.clone();
+            std::thread::spawn(move || {
+                if let Err(error) = phone::answer_or_end(&call) {
+                    eprintln!("molcajete: could not answer or end the call: {error}");
+                }
+                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
+            });
+            sound::play(Sound::Select);
+            return;
+        }
+        // Nothing coming from it: nothing to set.
+        if phone.streams.is_empty() {
+            sound::play(Sound::Bump);
+            return;
+        }
+        if nav == Nav::Select {
+            phone.muted = !phone.muted;
+            let (streams, muted) = (phone.streams.clone(), phone.muted);
+            quick.phone_changed = Some(now);
+            std::thread::spawn(move || phone::set_mute(&streams, muted));
+            sound::play(Sound::Select);
+            return;
+        }
+        let Some(to) = next_volume(phone.volume, phone.muted, step) else {
+            sound::play(Sound::Bump);
+            return;
+        };
+        if step > 0 && phone.muted {
+            phone.muted = false;
+            let streams = phone.streams.clone();
+            std::thread::spawn(move || phone::set_mute(&streams, false));
+        }
+        if to != phone.volume {
+            phone.volume = to;
+            *quick.phone_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((phone.streams.clone(), to));
+        }
+        quick.phone_changed = Some(now);
+        sound::play(Sound::Move);
     }
 
     /// Stops the video, so Jellyfin keeps its place and nothing plays on
@@ -427,7 +576,12 @@ impl Home {
         let moved = ease(quick.moved_at, MOVE_TIME);
         let rows = quick.rows();
         let focus = if rows.contains(&quick.row) { quick.row } else { rows[0] };
-        let row_views: Vec<Div> = rows.iter().map(|row| self.quick_row(*row, *row == focus, moved, k)).collect();
+        let (row_views, heights): (Vec<Div>, Vec<f32>) = rows.iter().map(|row| self.quick_row(*row, *row == focus, moved, k)).unzip();
+        let at = rows.iter().position(|row| *row == focus).unwrap_or(0);
+        let scroll = scroll_to(quick.scroll, &heights, at);
+        if let Some(quick) = self.quick.as_mut() {
+            quick.scroll = scroll;
+        }
 
         let status = &self.status;
         let header = div()
@@ -473,7 +627,13 @@ impl Home {
                     .flex_col()
                     .gap(u(40.))
                     .child(header)
-                    .child(div().flex().flex_col().gap(u(10.)).children(row_views)),
+                    // Wider than the rows on the left, so the focus mark
+                    // beside them is not cut off with what scrolls out.
+                    .child(
+                        div().h(u(ROWS_HEIGHT)).ml(u(-48.)).pl(u(48.)).overflow_hidden().child(
+                            div().relative().top(u(-scroll)).flex().flex_col().gap(u(ROW_GAP)).children(row_views),
+                        ),
+                    ),
             )
             .child(icons::line([Button::B.into(), "or".into(), Button::Home.into(), "to close".into()], u(26.), rgb(OVERLAY)));
         // The screen behind steps back while the panel is up.
@@ -489,7 +649,8 @@ impl Home {
         )
     }
 
-    fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> Div {
+    /// One row, and how tall it is (for scrolling).
+    fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> (Div, f32) {
         let u = |x: f32| px(x * k);
         let quick = self.quick.as_ref().expect("the panel is open");
         let sleep_off = quick.sleep.load(Ordering::Relaxed) == SLEEP_OFF;
@@ -500,21 +661,28 @@ impl Home {
         let arrows = |value: String| if focused { format!("‹  {value}  ›") } else { value };
         let audio = quick.audio.as_ref();
         let waiting = || text(if quick.no_audio { "Not available".into() } else { "…".into() });
-        let (label, sub, right): (&str, Option<String>, Div) = match row {
+        let level = |volume: f32, muted: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(u(18.))
+                .child(meter(if muted { 0. } else { volume }, hue, focused, k))
+                .child(div().w(u(56.)).flex().justify_end().child(text(format!("{:.0}", volume * 100.))))
+        };
+        let more = || text(if focused { "›".into() } else { String::new() });
+        // A line under the label with a button drawn in it: "Press (A) to answer".
+        let mut hint: Option<[icons::Part; 3]> = None;
+        let mut confirming = false;
+        let (label_text, sub, right): (String, Option<String>, Div) = match row {
             Row::Volume => (
-                "Volume",
+                "Volume".into(),
                 None,
                 match audio {
-                    Some(audio) => div()
-                        .flex()
-                        .items_center()
-                        .gap(u(18.))
-                        .child(meter(if audio.muted { 0. } else { audio.volume }, hue, focused, k))
-                        .child(div().w(u(56.)).flex().justify_end().child(text(format!("{:.0}", audio.volume * 100.)))),
+                    Some(audio) => level(audio.volume, audio.muted),
                     None => waiting(),
                 },
             ),
-            Row::Mute => ("Mute", None, match audio {
+            Row::Mute => ("Mute".into(), None, match audio {
                 Some(audio) => switch(audio.muted, hue, k),
                 None => waiting(),
             }),
@@ -535,10 +703,51 @@ impl Home {
                     .children(arrow("‹"))
                     .child(div().min_w_0().truncate().child(name))
                     .children(arrow("›"));
-                ("Sound to", None, value)
+                ("Sound to".into(), None, value)
+            }
+            Row::Phone => match quick.phone() {
+                None => ("Phone".into(), None, waiting()),
+                Some(phone) => match &phone.call {
+                    Some(call) if call.state == phone::CallState::Ringing => {
+                        hint = Some(["Press".into(), Button::A.into(), "to answer".into()]);
+                        let label = if call.who.is_empty() { "Phone call".to_string() } else { format!("Call from {}", call.who) };
+                        (label, None, more())
+                    }
+                    Some(call) => {
+                        confirming = quick.confirming(Row::Phone);
+                        if confirming {
+                            hint = Some(["Press".into(), Button::A.into(), "again to hang up".into()]);
+                        } else if focused {
+                            hint = Some(["Press".into(), Button::A.into(), "to hang up".into()]);
+                        }
+                        let label = match call.state {
+                            phone::CallState::Calling => "Calling…",
+                            phone::CallState::Held => "Call on hold",
+                            _ => "On a call",
+                        };
+                        let sub = (!call.who.is_empty()).then(|| call.who.clone());
+                        let right = if phone.streams.is_empty() { text(String::new()) } else { level(phone.volume, phone.muted) };
+                        (label.into(), sub, right)
+                    }
+                    None if phone.streams.is_empty() => ("Phone".into(), Some(format!("Nothing playing on {}", phone.name)), text(String::new())),
+                    None => {
+                        // Short, beside the meter: which phone is said while it is quiet.
+                        ("Phone".into(), Some(if phone.muted { "Muted" } else { "Playing" }.into()), level(phone.volume, phone.muted))
+                    }
+                },
+            },
+            Row::HeadsetMic => {
+                let on = audio.is_some_and(|audio| audio.headset_mic);
+                let in_use = audio.and_then(|audio| audio.bluetooth.headset.as_ref()).is_some_and(|headset| headset.mic_in_use);
+                let sub = match (on, in_use) {
+                    (true, true) => "In use: sound is at call quality",
+                    (true, false) => "Calls and voice chat use it",
+                    (false, _) => "Off: sound stays at full quality",
+                };
+                ("Headset mic".into(), Some(sub.into()), switch(on, hue, k))
             }
             Row::Timer if sleep_off && self.sleep.choice() == 0 => {
-                ("Sleep timer", Some("This machine's settings don't allow sleep".to_string()), text("Off".into()))
+                ("Sleep timer".into(), Some("This machine's settings don't allow sleep".to_string()), text("Off".into()))
             }
             Row::Timer => {
                 let now = Instant::now();
@@ -546,44 +755,49 @@ impl Home {
                     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) + left.as_secs();
                     format!("Sleeps at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
                 });
-                ("Sleep timer", sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
+                ("Sleep timer".into(), sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
             }
-            Row::Settings => ("All settings", None, text(if focused { "›".into() } else { String::new() })),
-            Row::TurnOffTv => ("Turn off TV", None, text(if focused { "›".into() } else { String::new() })),
+            Row::Settings => ("All settings".into(), None, more()),
+            Row::TurnOffTv => ("Turn off TV".into(), None, more()),
             Row::SleepNow if sleep_off => {
-                ("Sleep now", Some("This machine's settings don't allow it".to_string()), text("Off".into()))
+                ("Sleep now".into(), Some("This machine's settings don't allow it".to_string()), text("Off".into()))
             }
             Row::SleepNow => {
-                ("Sleep now", None, text(if focused { "›".into() } else { String::new() }))
+                // A press before logind answered may have started the
+                // confirmation: with sleep off it is not shown.
+                confirming = quick.confirming(Row::SleepNow);
+                if confirming {
+                    hint = Some(["Press".into(), Button::A.into(), "again to sleep".into()]);
+                }
+                ("Sleep now".into(), None, more())
             }
         };
-        // A press before logind answered may have started the confirmation:
-        // with sleep off it is not shown.
-        let confirming = row == Row::SleepNow && quick.confirming() && !sleep_off;
         let label_color = if confirming { rgb(RED) } else { words };
         let grow = if focused { moved } else { 0. };
-        // "Press (A) again to sleep" under Sleep now, with the button drawn.
-        let confirm = confirming
-            .then(|| icons::line(["Press".into(), Button::A.into(), "again to sleep".into()], u(26.), rgb(TEXT).opacity(0.5)));
-        let height = if sub.is_some() || confirm.is_some() { 112. } else { 84. };
-        div()
+        let hint = hint.map(|parts| icons::line(parts, u(26.), rgb(TEXT).opacity(0.5)));
+        let height = 84. + 28. * (sub.is_some() as u8 + hint.is_some() as u8) as f32;
+        let view = div()
             .relative()
             .h(u(height))
             .flex()
             .items_center()
             .justify_between()
             .gap(u(24.))
-            .child(div().absolute().left(u(-36.)).top(u(height / 2. - 5.)).w(u(22. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)))
+            .child(div().absolute().left(u(-36.)).top(u(height / 2. - 5.)).w(u(22. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)));
+        // Sound to's value (a headset's own long name) is what gives way;
+        // on the other rows the words do, cut short, and the meter stays.
+        let label = div().flex().flex_col();
+        let label = if row == Row::Output { label.flex_none() } else { label.min_w_0() };
+        let right = if row == Row::Output { div().min_w_0().child(right) } else { div().flex_none().child(right) };
+        let view = view
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .child(div().text_size(u(40.)).text_color(label_color).child(label))
-                    .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).child(sub)))
-                    .children(confirm),
+                label
+                    .child(div().text_size(u(40.)).text_color(label_color).truncate().child(label_text))
+                    .children(sub.map(|sub| div().text_size(u(26.)).text_color(rgb(TEXT).opacity(0.5)).truncate().child(sub)))
+                    .children(hint),
             )
-            .child(div().min_w_0().child(right))
+            .child(right);
+        (view, height)
     }
 }
 
@@ -669,14 +883,28 @@ fn switch(on: bool, hue: u32, k: f32) -> Div {
         .child(div().absolute().top(u(7.)).left(u(if on { 38. } else { 8. })).size(u(22.)).rounded_full().bg(tone))
 }
 
-/// Sets the volume to the latest wanted until the panel closes.
-fn volume_loop(wanted: Arc<Mutex<Option<f32>>>, alive: Arc<AtomicBool>) {
+/// How far to scroll rows `heights` tall (with `ROW_GAP` between), from
+/// `scroll`, so the one `at` is all in view: as little as that takes.
+fn scroll_to(scroll: f32, heights: &[f32], at: usize) -> f32 {
+    let total = heights.iter().sum::<f32>() + ROW_GAP * heights.len().saturating_sub(1) as f32;
+    let top: f32 = heights.iter().take(at).map(|height| height + ROW_GAP).sum();
+    let bottom = top + heights.get(at).copied().unwrap_or(0.);
+    let scroll = scroll.clamp(0., (total - ROWS_HEIGHT).max(0.));
+    if top < scroll {
+        top
+    } else if bottom > scroll + ROWS_HEIGHT {
+        bottom - ROWS_HEIGHT
+    } else {
+        scroll
+    }
+}
+
+/// Sets the latest level wanted (`set`) until the panel closes.
+fn volume_loop<T>(wanted: Arc<Mutex<Option<T>>>, alive: Arc<AtomicBool>, set: impl Fn(T)) {
     loop {
         let next = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         match next {
-            Some(volume) => {
-                let _ = audio::set_volume(volume);
-            }
+            Some(volume) => set(volume),
             // Only once nothing is left to set: a change made just before
             // closing still lands.
             None if !alive.load(Ordering::Relaxed) => return,
@@ -728,6 +956,25 @@ mod tests {
         assert_eq!(next_volume(1.2, false, 1), None);
         assert_eq!(next_volume(1.2, true, 1), Some(1.2));
         assert_eq!(next_volume(1.2, false, -1), Some(1.));
+    }
+
+    #[test]
+    fn rows_scroll_only_as_far_as_the_focused_one_needs() {
+        // Seven short rows fit: nothing scrolls.
+        let short = [84.; 7];
+        assert_eq!(scroll_to(0., &short, 6), 0.);
+        // Ten rows, two of them taller.
+        let heights = [84., 84., 84., 112., 112., 84., 112., 84., 84., 84.];
+        let total: f32 = heights.iter().sum::<f32>() + ROW_GAP * 9.;
+        // Going down to the last one brings its bottom to the bottom.
+        assert_eq!(scroll_to(0., &heights, 9), total - ROWS_HEIGHT);
+        // Coming back up a row still in view moves nothing.
+        assert_eq!(scroll_to(total - ROWS_HEIGHT, &heights, 8), total - ROWS_HEIGHT);
+        // The first row brings the top back.
+        assert_eq!(scroll_to(total - ROWS_HEIGHT, &heights, 0), 0.);
+        // A scroll left from more rows than there are now comes back.
+        assert_eq!(scroll_to(500., &short, 0), 0.);
+        assert_eq!(scroll_to(0., &[], 0), 0.);
     }
 
     #[test]
