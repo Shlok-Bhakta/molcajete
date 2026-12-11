@@ -500,11 +500,7 @@ impl Games {
             self.looked = Some(std::time::Instant::now());
             let programs = game_programs();
             for window in snapshot.windows.iter().filter(|window| unknown(window)) {
-                let game = programs
-                    .iter()
-                    .find(|(program, _)| program.eq_ignore_ascii_case(&window.app_id))
-                    .map(|(_, id)| format!("steam_app_{id}"));
-                self.named.insert(window.app_id.clone(), game);
+                self.named.insert(window.app_id.clone(), game_of(window, &programs));
             }
         }
         // Forget windows that have closed: the same program may be another
@@ -514,6 +510,32 @@ impl Games {
             window.game = self.named.get(&window.app_id).cloned().flatten();
         }
     }
+}
+
+/// The Steam game (`steam_app_<id>`) a window belongs to, from the running
+/// games' program names. Most windows are named after their program; some
+/// engines name every game's window after themselves (Godot's "Godot_Engine"
+/// for Slay the Spire 2, whose program is "SlayTheSpire2"), and those carry
+/// the game's name as their title instead.
+fn game_of(window: &Window, programs: &[(String, String)]) -> Option<String> {
+    let title = squash(&window.title);
+    programs
+        .iter()
+        .find(|(program, _)| program.eq_ignore_ascii_case(&window.app_id))
+        .or_else(|| {
+            programs.iter().find(|(program, _)| {
+                // Without an extension ("Game.x86_64"), and never an empty name.
+                let stem = program.split_once('.').map_or(program.as_str(), |(stem, _)| stem);
+                !title.is_empty() && (squash(program) == title || squash(stem) == title)
+            })
+        })
+        .map(|(_, id)| format!("steam_app_{id}"))
+}
+
+/// Letters and digits only, in lower case: "Slay the Spire 2" and
+/// "SlayTheSpire2" both become "slaythespire2".
+fn squash(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// The program names of the running Steam games, with each one's game id.
@@ -576,10 +598,30 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, known, only_home_left, quote};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, game_of, known, only_home_left, quote};
 
     fn window(app_id: &str, title: &str, game: Option<&str>) -> Window {
         Window { app_id: app_id.into(), title: title.into(), game: game.map(Into::into) }
+    }
+
+    #[test]
+    fn a_game_window_is_found_by_its_program_or_its_title() {
+        let programs = vec![
+            ("SlayTheSpire2".to_string(), "2868840".to_string()),
+            ("crashpad_handler".to_string(), "2868840".to_string()),
+            ("Terraria.bin.x86_64".to_string(), "105600".to_string()),
+            ("Celeste.bin.x86_64".to_string(), "504230".to_string()),
+        ];
+        let game = |app_id: &str, title: &str| game_of(&window(app_id, title, None), &programs);
+        // Named after its program.
+        assert_eq!(game("Terraria.bin.x86_64", "Terraria: Journey's End").as_deref(), Some("steam_app_105600"));
+        // Named after its engine, titled with the game's name.
+        assert_eq!(game("Godot_Engine", "Slay the Spire 2").as_deref(), Some("steam_app_2868840"));
+        // A program with an extension, by its title.
+        assert_eq!(game("UnityPlayer", "Celeste").as_deref(), Some("steam_app_504230"));
+        // Neither: not a game.
+        assert_eq!(game("Godot_Engine", "Some Other Game"), None);
+        assert_eq!(game("org.gnome.Nautilus", ""), None);
     }
 
     #[test]
