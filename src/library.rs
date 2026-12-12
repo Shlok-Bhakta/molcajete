@@ -341,13 +341,26 @@ fn browser_command() -> String {
 /// small, and made for a mouse. So a stopped Steam is started straight into
 /// Big Picture with the link, and a running one is switched to Big Picture
 /// before the link is passed on.
+///
+/// Steam can believe Big Picture is open while its window never reached the
+/// screen (XWayland made it, the compositor never showed it), and then
+/// ignores every request for it until it restarts. So if the window has not
+/// come within 20 seconds of asking, Steam is shut down and started again
+/// in Big Picture with the link, unless a game is running.
 fn steam_command(url: &str) -> String {
     let big_picture = "wlrctl toplevel find app_id:steamwebhelper 'title:Steam Big Picture Mode'";
+    // The brackets keep pgrep from finding this command's own shell.
+    let game_running = "pgrep -f '[r]eaper SteamLaunch' > /dev/null";
     format!(
         "if ! pgrep -x steam > /dev/null; then exec steam -gamepadui {url}; fi; \
          if ! {big_picture}; then \
            steam steam://open/bigpicture; \
-           for i in $(seq 60); do {big_picture} && break; sleep 0.5; done; \
+           for i in $(seq 40); do {big_picture} && break; sleep 0.5; done; \
+           if ! {big_picture} && ! {game_running}; then \
+             steam -shutdown; \
+             for i in $(seq 60); do pgrep -x steam > /dev/null || break; sleep 0.5; done; \
+             exec steam -gamepadui {url}; \
+           fi; \
          fi; \
          exec steam {url}"
     )
@@ -900,6 +913,12 @@ mod tests {
     /// Runs a launch command with `steam`, `pgrep` and `wlrctl` replaced by
     /// stubs, and returns what `steam` was asked to do.
     fn run_launch(command: &str, steam_running: bool, big_picture_open: bool) -> Vec<String> {
+        run_launch_with(command, steam_running, big_picture_open, false, false)
+    }
+
+    /// As `run_launch`; with `stuck`, Steam ignores requests for Big Picture
+    /// until it restarts, and with `game`, a game is running.
+    fn run_launch_with(command: &str, steam_running: bool, big_picture_open: bool, stuck: bool, game: bool) -> Vec<String> {
         use std::os::unix::fs::PermissionsExt;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -914,10 +933,22 @@ mod tests {
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        // Big Picture's window shows up once Steam has been asked for it.
-        stub("steam", &format!("echo \"$*\" >> '{0}'; [ \"$1\" = steam://open/bigpicture ] && touch '{0}.bp'; true", log.display()));
-        stub("pgrep", if steam_running { "exit 0" } else { "exit 1" });
+        // Big Picture's window shows up once Steam has been asked for it,
+        // unless Steam is stuck; a stuck Steam is fine once restarted.
+        let open = if stuck { "true" } else { "[ \"$1\" = steam://open/bigpicture ] && touch \"$log.bp\"" };
+        stub(
+            "steam",
+            &format!(
+                "log='{}'; echo \"$*\" >> \"$log\"; {open}; [ \"$1\" = -shutdown ] && rm -f \"$log.running\"; true",
+                log.display()
+            ),
+        );
+        stub("pgrep", &format!("[ \"$1\" = -f ] && exit {}; [ -e '{}.running' ]", if game { 0 } else { 1 }, log.display()));
         stub("wlrctl", &format!("[ -e '{}.bp' ]", log.display()));
+        stub("sleep", "true");
+        if steam_running {
+            fs::write(dir.join("steam.log.running"), "").unwrap();
+        }
         if big_picture_open {
             fs::write(dir.join("steam.log.bp"), "").unwrap();
         }
@@ -940,6 +971,15 @@ mod tests {
         assert_eq!(said, ["steam://open/bigpicture", "steam://rungameid/504230"]);
         let said = run_launch(&game_command_with("504230", None), true, true);
         assert_eq!(said, ["steam://rungameid/504230"]);
+    }
+
+    #[test]
+    fn steam_that_will_not_show_big_picture_is_restarted_into_it() {
+        let said = run_launch_with(&game_command_with("504230", None), true, false, true, false);
+        assert_eq!(said, ["steam://open/bigpicture", "-shutdown", "-gamepadui steam://rungameid/504230"]);
+        // Never with a game running: that would end it.
+        let said = run_launch_with(&game_command_with("504230", None), true, false, true, true);
+        assert_eq!(said, ["steam://open/bigpicture", "steam://rungameid/504230"]);
     }
 
     #[test]
