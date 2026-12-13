@@ -48,6 +48,13 @@ impl Mics {
     pub fn current(&self) -> Option<&Mic> {
         self.mics.iter().find(|mic| mic.default)
     }
+
+    /// The nodes a change of level goes to, by id: the default mic, then
+    /// its linked ones. By id, not as "the default", so a change still on
+    /// its way when another mic is picked cannot land on that one.
+    pub fn nodes(&self) -> Vec<u32> {
+        self.current().map(|mic| mic.id).into_iter().chain(self.linked.iter().copied()).collect()
+    }
 }
 
 /// A node's level and mute from its `Props`: the channel volumes are the
@@ -140,24 +147,26 @@ pub fn silent(mics: &Mics) -> bool {
     mics.current().is_some() && (mics.muted || mics.volume < 0.005)
 }
 
-/// Sets the default mic's level, and its real one's (`Mics::linked`).
-pub fn set_volume(linked: &[u32], volume: f32) -> Result<String, String> {
+/// Sets the level of `nodes` (`Mics::nodes`): the mic and its real one.
+pub fn set_volume(nodes: &[u32], volume: f32) -> Result<String, String> {
     let level = super::audio::volume_arg(volume);
-    for id in linked {
-        let _ = run::change("wpctl", &["set-volume", &id.to_string(), &level], None);
+    let mut out = Ok(String::new());
+    for id in nodes {
+        out = run::change("wpctl", &["set-volume", &id.to_string(), &level], None);
     }
-    run::change("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &level], None)
+    out
 }
 
-pub fn set_mute(linked: &[u32], muted: bool) -> Result<String, String> {
+/// Mutes or unmutes `nodes` (`Mics::nodes`). Unmuting unmutes the real one
+/// too; muting the one in front is enough.
+pub fn set_mute(nodes: &[u32], muted: bool) -> Result<String, String> {
     let to = if muted { "1" } else { "0" };
-    // Unmuting unmutes the real one too; muting the one in front is enough.
-    if !muted {
-        for id in linked {
-            let _ = run::change("wpctl", &["set-mute", &id.to_string(), to], None);
-        }
+    let nodes = if muted { &nodes[..nodes.len().min(1)] } else { nodes };
+    let mut out = Ok(String::new());
+    for id in nodes {
+        out = run::change("wpctl", &["set-mute", &id.to_string(), to], None);
     }
-    run::change("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", to], None)
+    out
 }
 
 pub fn set_default(id: u32) -> Result<String, String> {
@@ -193,6 +202,8 @@ pub fn preview(what: &str) -> Mics {
 /// How long the test records, and then plays back.
 pub const TEST_TIME: Duration = Duration::from_secs(5);
 const RATE: usize = 48_000;
+/// How much longer than the recording playing it back may take.
+const PLAY_SPARE: Duration = Duration::from_secs(3);
 /// The meter's reading is the loudest sample in each slice this long.
 const SLICE: usize = RATE / 25;
 
@@ -357,7 +368,9 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
     let peaks: Vec<f32> = peaks(samples).collect();
     let started = Instant::now();
     let length = Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
-    while started.elapsed() < length + Duration::from_millis(300) && !stop.load(Ordering::Relaxed) {
+    // It ends on its own once it has played what it was given (a Bluetooth
+    // output can take a while to start); the cap is for one that stalls.
+    while started.elapsed() < length + PLAY_SPARE && !stop.load(Ordering::Relaxed) {
         let at = (started.elapsed().as_secs_f32() * RATE as f32 / SLICE as f32) as usize;
         level.store(shown(peaks.get(at).copied().unwrap_or(0.)).to_bits(), Ordering::Relaxed);
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -365,7 +378,7 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    // Played through (or the panel closed): stopped before the writer is
+    // Played through, stalled, or the panel closed: stopped before the writer is
     // waited for, since a writer blocked on a stalled pw-play only ends once
     // its pipe closes.
     stop_child(&mut child);
@@ -432,6 +445,7 @@ mod tests {
         assert_eq!(mics.volume, 0.);
         assert!(mics.muted);
         assert_eq!(mics.linked, vec![82]);
+        assert_eq!(mics.nodes(), vec![89, 82]);
         assert!(silent(&mics));
         // At 50 and unmuted it caps the front one's 80; muted, it mutes it.
         let mut dump = dump();

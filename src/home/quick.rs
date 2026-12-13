@@ -104,7 +104,7 @@ impl Row {
 }
 
 /// A level for the phone's sound: its streams, and the level. The same for
-/// the mic: the nodes whose level goes with the default one's.
+/// the mic: its nodes (`mic::Mics::nodes`).
 type PhoneLevel = (Vec<u32>, f32);
 
 pub(super) struct Quick {
@@ -245,8 +245,8 @@ impl Home {
         {
             let (wanted, alive) = (mic_wanted.clone(), alive.clone());
             std::thread::spawn(move || {
-                volume_loop(wanted, alive, |(linked, volume): PhoneLevel| {
-                    let _ = mic::set_volume(&linked, volume);
+                volume_loop(wanted, alive, |(nodes, volume): PhoneLevel| {
+                    let _ = mic::set_volume(&nodes, volume);
                 })
             });
         }
@@ -485,20 +485,20 @@ impl Home {
                         if let Some(mics) = quick.audio.as_mut().map(|audio| &mut audio.mics) {
                             if nav == Nav::Select {
                                 mics.muted = !mics.muted;
-                                let (linked, muted) = (mics.linked.clone(), mics.muted);
-                                std::thread::spawn(move || mic::set_mute(&linked, muted));
+                                let (nodes, muted) = (mics.nodes(), mics.muted);
+                                std::thread::spawn(move || mic::set_mute(&nodes, muted));
                                 quick.mic_changed = Some(now);
                                 sound::play(Sound::Select);
                             } else if let Some(to) = next_volume(mics.volume, mics.muted, step) {
                                 // Turning it up means wanting to be heard.
                                 if step > 0 && mics.muted {
                                     mics.muted = false;
-                                    let linked = mics.linked.clone();
-                                    std::thread::spawn(move || mic::set_mute(&linked, false));
+                                    let nodes = mics.nodes();
+                                    std::thread::spawn(move || mic::set_mute(&nodes, false));
                                 }
                                 if to != mics.volume {
                                     mics.volume = to;
-                                    *quick.mic_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((mics.linked.clone(), to));
+                                    *quick.mic_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((mics.nodes(), to));
                                 }
                                 quick.mic_changed = Some(now);
                                 sound::play(Sound::Move);
