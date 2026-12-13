@@ -229,8 +229,8 @@ impl Home {
             let (wanted, alive, events) = (volume_wanted.clone(), alive.clone(), self.events.clone());
             std::thread::spawn(move || {
                 volume_loop(wanted, alive.clone(), |(of, volume): audio::OutputLevel| {
-                    // Sound that went elsewhere meanwhile: its own level is read.
-                    if audio::set_volume(of, volume).is_err_and(|error| error == audio::MOVED) {
+                    // Not set (the sound went elsewhere, or the output went away): what is there now is read.
+                    if audio::set_volume(of, volume).is_err() {
                         let _ = events.unbounded_send(Event::QuickAudio(alive.clone(), audio::read_all()));
                     }
                 })
@@ -1102,10 +1102,10 @@ fn volume_loop<T>(wanted: Arc<Mutex<Option<T>>>, alive: Arc<AtomicBool>, set: im
 
 
 /// Mutes or unmutes `of` on a thread of its own. Sound that went elsewhere
-/// meanwhile is read at once, so what shows is the new output's own.
+/// meanwhile, or a change that failed, is read again at once.
 fn mute_later(events: UnboundedSender<Event>, panel: Arc<AtomicBool>, of: Option<u32>, muted: bool) {
     std::thread::spawn(move || {
-        if audio::set_mute(of, muted).is_err_and(|error| error == audio::MOVED) {
+        if audio::set_mute(of, muted).is_err() {
             let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
         }
     });

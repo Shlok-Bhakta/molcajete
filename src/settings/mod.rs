@@ -573,8 +573,8 @@ fn volume_loop(wanted: Arc<Mutex<Option<audio::OutputLevel>>>, alive: Arc<Atomic
         let next = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         match next {
             Some((of, volume)) => {
-                // Sound that went elsewhere meanwhile: its own level is read.
-                if audio::set_volume(of, volume).is_err_and(|error| error == audio::MOVED) {
+                // Not set (the sound went elsewhere, or the output went away): what is there now is read.
+                if audio::set_volume(of, volume).is_err() {
                     refresh.fetch_or(part::AUDIO, Ordering::Relaxed);
                 }
             }
