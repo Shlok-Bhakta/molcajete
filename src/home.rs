@@ -212,10 +212,11 @@ pub struct Home {
     keyboard_session: Arc<AtomicBool>,
     /// Set while the home screen keeps the controllers to itself (input.rs).
     own_pads: Arc<AtomicBool>,
-    /// Set while the web browser is in front: the controllers then drive a
-    /// pointer (input.rs, pointer.rs).
+    /// Set while the web browser or Discord is in front: the controllers
+    /// then drive a pointer (input.rs, pointer.rs).
     browser: Arc<AtomicBool>,
-    /// The pointer drawn over the browser, while it is in front (cursor.rs).
+    /// The pointer drawn over the browser or Discord, while it is in front
+    /// (cursor.rs).
     cursor: Option<WindowHandle<CursorView>>,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,

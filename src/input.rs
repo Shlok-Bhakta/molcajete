@@ -396,8 +396,8 @@ pub struct Controllers {
 /// grabbed; their events then go to the keyboard instead of here.
 /// `own` is set while the home screen is in front: the pads are then grabbed,
 /// so their presses reach nothing else.
-/// `browser` is set while the web browser is in front: the pads then also
-/// drive a pointer.
+/// `browser` is set while the web browser or Discord is in front: the pads
+/// then also drive a pointer.
 pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>) -> Controllers {
     let (send, nav) = unbounded();
     let (send_browse, browse) = unbounded();
@@ -503,8 +503,8 @@ fn read_pads(
     let mut last_event = Instant::now();
 
     loop {
-        // The pointer is in use while the browser is in front and the
-        // keyboard does not have the pads.
+        // The pointer is in use while the browser (or Discord) is in front
+        // and the keyboard does not have the pads.
         let want = browser.load(Ordering::Relaxed) && !keyboard_open.load(Ordering::Relaxed);
         if want != pointing {
             pointing = want;
@@ -700,6 +700,9 @@ fn read_pads(
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
                 }
+                // With `nav` on the interface thread and the frames after it,
+                // the time from a press to the screen (MOLCAJETE_TIMING).
+                crate::timing::note(|| format!("pad {nav:?}"));
                 if send.unbounded_send((nav, false)).is_err() {
                     return;
                 }

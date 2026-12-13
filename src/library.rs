@@ -311,6 +311,15 @@ fn apps() -> Vec<Item> {
             0x111a2e,
             0x0f1f17,
         ),
+        app(
+            "Discord",
+            "Voice chat and messages, in Discord's web app",
+            &crate::discord::command(),
+            Match::app(crate::discord::APP_ID),
+            headset_icon(),
+            0x161634,
+            0x10122a,
+        ),
     ]
 }
 
@@ -652,6 +661,13 @@ fn grid() -> Option<PathBuf> {
 fn play_icon() -> Option<PathBuf> {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#f38ba8" stroke-width="3.5" stroke-linejoin="round"><rect x="5" y="13" width="54" height="38" rx="11"/><path d="M27 23 L41 32 L27 41 Z"/></g></svg>"##;
     drawn_icon("youtube-play.svg", svg)
+}
+
+/// A headset for the Discord tile, which is there for voice chat, drawn
+/// like YouTube's play button (blue, for Discord).
+fn headset_icon() -> Option<PathBuf> {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#89b4fa" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 38 V30 A20 20 0 0 1 52 30 V38"/><rect x="8" y="34" width="11" height="17" rx="4"/><rect x="45" y="34" width="11" height="17" rx="4"/><path d="M13 51 Q13 57 22 57 H29"/><circle cx="32" cy="57" r="2.5"/></g></svg>"##;
+    drawn_icon("discord-headset.svg", svg)
 }
 
 /// A magnifying glass for the search tiles and the search field, written once to the cache as an

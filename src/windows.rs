@@ -49,10 +49,20 @@ impl Snapshot {
             .is_some_and(|window| window.app_id == "steamwebhelper" || window.steam_game().is_some())
     }
 
-    /// True when the web browser has the focus: the controllers then drive
-    /// a pointer.
+    /// True when the web browser has the focus.
     pub fn browser_in_front(&self) -> bool {
         self.active.as_ref().is_some_and(|window| window.app_id == BROWSER_APP_ID)
+    }
+
+    /// True when Discord has the focus (discord.rs).
+    pub fn discord_in_front(&self) -> bool {
+        self.active.as_ref().is_some_and(|window| window.app_id == crate::discord::APP_ID)
+    }
+
+    /// True when a page made for a mouse has the focus, the web browser or
+    /// Discord: the controllers then drive a pointer.
+    pub fn pointer_in_front(&self) -> bool {
+        self.browser_in_front() || self.discord_in_front()
     }
 
     /// True when YouTube's TV interface has the focus: the controllers
@@ -200,7 +210,7 @@ const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "St
 
 /// Apps that always fill the TV. If one leaves full screen (some do from
 /// their own menus), it is put back.
-const KEEP_FULLSCREEN: [&str; 4] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv", crate::youtube::APP_ID];
+const KEEP_FULLSCREEN: [&str; 5] = ["org.jellyfin.JellyfinDesktop", BROWSER_APP_ID, "mpv", crate::youtube::APP_ID, crate::discord::APP_ID];
 
 /// How often the window list is looked at anyway, for what no window event
 /// announces: a game's name found later, and the screen left empty.
@@ -598,7 +608,7 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, Match, Window, answer, front_note, game_of, known, only_home_left, quote};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Window, answer, front_note, game_of, known, only_home_left, quote};
 
     fn window(app_id: &str, title: &str, game: Option<&str>) -> Window {
         Window { app_id: app_id.into(), title: title.into(), game: game.map(Into::into) }
@@ -660,10 +670,38 @@ mod tests {
 
     #[test]
     fn known_apps_are_not_taken_for_games() {
-        for app in ["steam_app_10", HOME_APP_ID, "mpv", "steam", "steamwebhelper", BROWSER_APP_ID] {
+        for app in ["steam_app_10", HOME_APP_ID, "mpv", "steam", "steamwebhelper", BROWSER_APP_ID, crate::discord::APP_ID] {
             assert!(known(app), "{app}");
         }
         assert!(!known("Terraria.bin.x86_64"));
+    }
+
+    #[test]
+    fn the_pointer_is_on_in_the_browser_and_discord_alone() {
+        let front = |app_id: &str| Snapshot { windows: vec![window(app_id, "", None)], active: Some(window(app_id, "", None)) };
+        let browser = front(BROWSER_APP_ID);
+        assert!(browser.browser_in_front() && browser.pointer_in_front() && !browser.discord_in_front());
+        let discord = front("molcajete-discord");
+        assert!(discord.discord_in_front() && discord.pointer_in_front() && !discord.browser_in_front());
+        // YouTube is driven as a remote, not a pointer.
+        assert!(!front(crate::youtube::APP_ID).pointer_in_front());
+        // Discord's Chrome as an app window would be named after the site:
+        // not this one.
+        assert!(!front("chrome-discord.com__app-Default").pointer_in_front());
+        for app_id in [HOME_APP_ID, "mpv", "steamwebhelper", "steam_app_10"] {
+            assert!(!front(app_id).pointer_in_front(), "{app_id}");
+        }
+        assert!(!Snapshot::default().pointer_in_front());
+        // Behind the home screen, Discord is open but the pointer is off.
+        let behind = Snapshot { windows: vec![window("molcajete-discord", "", None), window(HOME_APP_ID, "", None)], active: Some(window(HOME_APP_ID, "", None)) };
+        assert!(!behind.pointer_in_front() && behind.home_in_front());
+    }
+
+    #[test]
+    fn discord_is_kept_full_screen_and_does_not_keep_the_tv() {
+        assert!(KEEP_FULLSCREEN.contains(&"molcajete-discord"));
+        let home = window(HOME_APP_ID, "", None);
+        assert!(!only_home_left(&[home, window("molcajete-discord", "Discord", None)]));
     }
 
     #[test]
