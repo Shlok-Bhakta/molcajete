@@ -408,6 +408,11 @@ fn volume_moves_in_steps_and_stops_at_the_ends() {
     page.update(Update::Audio(Ok(audio::Audio { volume: 0.5, ..Default::default() })));
     let row = page.rows().into_iter().find(|row| row.key == Key::Volume).unwrap();
     assert_eq!(row.kind, Kind::Slider(0.));
+    // The sound gone to another output (a headset dropped): its own level
+    // shows at once, not the one set for the other.
+    page.update(Update::Audio(Ok(audio::Audio { volume: 0.3, volume_of: Some(81), ..Default::default() })));
+    let row = page.rows().into_iter().find(|row| row.key == Key::Volume).unwrap();
+    assert_eq!(row.kind, Kind::Slider(0.3));
 }
 
 #[test]
