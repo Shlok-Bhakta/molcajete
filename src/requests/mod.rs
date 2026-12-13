@@ -160,12 +160,14 @@ pub enum Update {
     Similar(u64, Vec<Found>),
     /// A season's episodes, for the show on page number `u64`.
     Episodes(u64, u64, Result<Vec<discover::Episode>, String>),
-    /// A request for this title was sent: to be streamed (true) or downloaded.
-    Requested(Key, String, bool, Result<(), String>),
+    /// A request for this title was sent, from title page number `u64` (if
+    /// any): to be streamed (true) or downloaded.
+    Requested(Option<u64>, Key, String, bool, Result<(), String>),
     /// Which of Sonarr and Radarr can stream.
     Streaming(StreamTags),
-    /// A waiting request for this title was approved (true) or declined.
-    Decided(Key, String, bool, Result<(), String>),
+    /// A waiting request for this title was approved (true) or declined,
+    /// from title page number `u64` (if any).
+    Decided(Option<u64>, Key, String, bool, Result<(), String>),
     /// The requests for filter number `usize`, with the counts.
     Tracked(usize, Result<(Counts, Vec<Tracked>), String>),
     /// Every request, for telling when one becomes available.
@@ -454,10 +456,12 @@ impl Requests {
     pub(super) fn request(&mut self, details: Details, stream: bool, quality: Option<&'static str>) {
         let tag = self.stream.of(details.kind).filter(|_| stream);
         let (server, send) = (self.jellyseerr(), self.send.clone());
+        // The page asked from, which waits for the answer.
+        let page = self.title().map(|page| page.id);
         self.say(format!("Asking for {}…", details.title), false);
         std::thread::spawn(move || {
             let result = api::request(&server, &details, tag, quality);
-            send(Update::Requested((details.kind, details.tmdb_id), details.title.clone(), tag.is_some(), result));
+            send(Update::Requested(page, (details.kind, details.tmdb_id), details.title.clone(), tag.is_some(), result));
         });
     }
 
