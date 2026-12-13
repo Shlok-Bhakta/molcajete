@@ -91,7 +91,8 @@ left and right change it.
   PipeWire, WirePlumber's own source and the headset's real one (at 0 the
   real one sends only silence, whatever the other says); both are set.
 - **Mic from**, when there is more than one: which mic is used (PipeWire's
-  default source), as Sound to picks the output.
+  default source), as Sound to picks the output. A mic socket with nothing
+  plugged into it is not offered: WirePlumber never uses one.
 - **Test mic**: A records 5 seconds from the mic in use with a meter that
   moves with your voice, plays them back through the sound output, and
   says whether it heard anything. A test copy makes up a voice instead.
@@ -290,7 +291,11 @@ kept until something is watched, so it usually opens whole at once.
 `MOLCAJETE_TIMING=1` prints how long Jellyfin requests, start-up, starting a
 video (the press, mpv started or the spare used, playing, mpv in front) and
 the details page take; `MOLCAJETE_TIMING=frames` also prints every frame the
-home screen builds.
+home screen builds. Each controller press is noted twice, as `pad` when the
+controller thread sends it and as `nav` when the home screen takes it, so
+the time from a press to the frame it changes can be read off. In a hidden
+1080p session that is under a millisecond to `nav` and about one more to
+the next frame built.
 
 ## Finding new things, and downloads
 
