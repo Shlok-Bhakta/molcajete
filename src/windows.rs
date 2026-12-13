@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_steam_game_in_front_is_steam_but_not_steams_own_interface() {
-        let front = |app_id: &str, game: Option<&str>| super::Snapshot { windows: vec![], active: Some(window(app_id, "", game)) };
+        let front = |app_id: &str, game: Option<&str>| super::Snapshot { active: Some(window(app_id, "", game)), ..Default::default() };
         let big_picture = front("steamwebhelper", None);
         assert!(big_picture.steam_in_front() && big_picture.steam_ui_in_front());
         // A Proton game, and a native one found through its program.
