@@ -164,7 +164,13 @@ fn act_now(target: &Match, action: Action, go: fn() -> bool) -> bool {
 static RAISED: Mutex<Vec<Match>> = Mutex::new(Vec::new());
 
 fn raised(target: Match) {
-    RAISED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(target);
+    let mut raised = RAISED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Only the window thread takes them, and only while it follows the
+    // list itself: without it (`wlrctl`), a few at most are kept.
+    if raised.len() >= 8 {
+        raised.remove(0);
+    }
+    raised.push(target);
 }
 
 /// Whether the TV is still nobody's: no game or app on its way, no video.
@@ -385,6 +391,26 @@ impl Stacking {
     fn see<'a>(&mut self, windows: &'a [crate::toplevel::Toplevel], asked: &[Match]) -> Option<&'a crate::toplevel::Toplevel> {
         self.order.retain(|id| windows.iter().any(|toplevel| toplevel.id == *id));
         self.known.retain(|id, _| windows.iter().any(|toplevel| toplevel.id == *id));
+        // First, as they were asked for before anything new this look: a
+        // window that opened meanwhile goes over them below. Every shown
+        // window that matches, not a guess at which of several alike
+        // `toplevel::act` picked (it asks for the newest); one minimized
+        // comes back with a word in the list, seen below.
+        for target in asked {
+            let found: Vec<u64> = windows
+                .iter()
+                .filter(|toplevel| {
+                    !toplevel.minimized
+                        && self.known.contains_key(&toplevel.id)
+                        && toplevel.app_id == target.app_id
+                        && target.title.as_ref().is_none_or(|title| &toplevel.title == title)
+                })
+                .map(|toplevel| toplevel.id)
+                .collect();
+            for id in found {
+                self.raise(id);
+            }
+        }
         for toplevel in windows {
             let raise = match self.known.insert(toplevel.id, (toplevel.minimized, toplevel.active)) {
                 // Opened minimized (Steam's pop-ups by a window rule): at the bottom.
@@ -398,15 +424,6 @@ impl Stacking {
                 }
             };
             if raise {
-                self.raise(toplevel.id);
-            }
-        }
-        // As `toplevel::act` picks: the first window that matches.
-        for target in asked {
-            let found = windows.iter().find(|toplevel| {
-                toplevel.app_id == target.app_id && target.title.as_ref().is_none_or(|title| &toplevel.title == title)
-            });
-            if let Some(toplevel) = found {
                 self.raise(toplevel.id);
             }
         }
@@ -753,6 +770,30 @@ mod tests {
         ]);
         let home = Some(HOME_APP_ID.to_string());
         assert_eq!(tops, [home.clone(), home.clone(), Some("mpv".into()), home.clone(), Some("steamwebhelper".into()), home]);
+    }
+
+    #[test]
+    fn a_game_opening_after_the_home_screen_was_asked_forward_stays_over_it() {
+        let home = toplevel(1, HOME_APP_ID, true, false);
+        let game = toplevel(2, "steam_app_1478500", false, false);
+        // The home screen was asked forward, then the game opened, all
+        // before the window thread looked again.
+        let tops = tops(&[(vec![home.clone()], vec![]), (vec![home, game], vec![Match::app(HOME_APP_ID)])]);
+        assert_eq!(tops, [Some(HOME_APP_ID.into()), Some("steam_app_1478500".into())]);
+    }
+
+    #[test]
+    fn of_two_windows_alike_the_shown_one_comes_forward() {
+        let home = toplevel(1, HOME_APP_ID, true, false);
+        let old = toplevel(2, "steam_app_1", false, true);
+        let game = toplevel(3, "steam_app_1", false, false);
+        let tops = tops(&[
+            (vec![home.clone(), old.clone(), game.clone()], vec![]),
+            (vec![home.clone(), old.clone(), game.clone()], vec![Match::app(HOME_APP_ID)]),
+            // Back to the game: the shown one, not the minimized one.
+            (vec![home, old, game], vec![Match::app("steam_app_1")]),
+        ]);
+        assert_eq!(tops, [Some("steam_app_1".into()), Some(HOME_APP_ID.into()), Some("steam_app_1".into())]);
     }
 
     #[test]
