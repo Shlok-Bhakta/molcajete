@@ -1,17 +1,23 @@
-//! The browser and YouTube from the home screen: the pointer and the
-//! remote's keys while they are in front, and casting to them.
+//! The browser, Discord and YouTube from the home screen: the pointer and
+//! the remote's keys while they are in front, and casting to YouTube.
 
 use super::*;
 
 impl Home {
-    /// The controller's pointer is on while the web browser is in front, and
-    /// its cursor is drawn over the browser; both go when anything else
+    /// The controller's pointer is on while the web browser or Discord is in
+    /// front, and its cursor is drawn over it; both go when anything else
     /// comes forward, so the pointer never fights Steam or the home screen.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        let front = self.screen.browser_in_front();
+        let front = self.screen.pointer_in_front();
+        if !self.screen.browser_in_front() {
+            // Full screen again when it next comes forward (windows.rs).
+            windows::BROWSER_BARS.store(false, Ordering::Relaxed);
+        }
         self.browser.store(front, Ordering::Relaxed);
         if front && self.cursor.is_none() {
-            let hint = cursor::take_hint();
+            // The card of controls is the browser's (Y shows its bars), so
+            // it waits for the browser rather than come up over Discord.
+            let hint = self.screen.browser_in_front() && cursor::take_hint();
             let (x, y) = (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.);
             match cx.open_window(cursor::window_options(), |window, cx| {
                 cursor::click_through(window);
@@ -32,8 +38,6 @@ impl Home {
             if let Some(handle) = self.cursor.take() {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
-            // Full screen again when it next comes forward (windows.rs).
-            windows::BROWSER_BARS.store(false, Ordering::Relaxed);
         } else if let Some(handle) = self.cursor {
             // Lets the pointer fade once it rests.
             let _ = handle.update(cx, |_, _, cx| cx.notify());
@@ -133,7 +137,7 @@ impl Home {
     pub(super) fn on_browse(&mut self, news: Browse, cx: &mut Context<Self>) {
         use evdev::KeyCode as K;
         // News from just before something else came forward.
-        if !self.screen.browser_in_front() {
+        if !self.screen.pointer_in_front() {
             return;
         }
         if let Some(handle) = self.cursor {
@@ -163,6 +167,9 @@ impl Home {
                     typist.chord(held, K::KEY_TAB);
                 }
             }
+            // Discord stays full screen: its page has nothing for the
+            // address bar to do (discord.rs).
+            Browse::Bars if !self.screen.browser_in_front() => {}
             Browse::Bars => {
                 // Out of full screen and filling the screen, which shows the
                 // browser's own tabs and address bar; again to go back.

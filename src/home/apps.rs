@@ -232,7 +232,12 @@ mod tests {
 
     #[test]
     fn the_app_on_its_way_is_named() {
-        let items = [app("YouTube", "exec yt", "molcajete-youtube"), app("Browser", "exec browser", "browser"), app("Steam", "steam", "steamwebhelper")];
+        let items = [
+            app("YouTube", "exec yt", "molcajete-youtube"),
+            app("Browser", "exec browser", "browser"),
+            app("Steam", "steam", "steamwebhelper"),
+            app("Discord", "exec molcajete --discord", crate::discord::APP_ID),
+        ];
         let now = Instant::now();
         let opening = |list: &[(&str, &str, Duration)]| -> Vec<(windows::Match, String, Instant)> {
             list.iter().map(|(app_id, command, ago)| (windows::Match::app(app_id), command.to_string(), now - *ago)).collect()
@@ -243,6 +248,8 @@ mod tests {
         // The one started last, of two.
         let two = opening(&[("browser", "exec browser", Duration::from_secs(1)), ("steamwebhelper", "steam", Duration::from_secs(3))]);
         assert_eq!(opening_title(&two, items.iter()).as_deref(), Some("Browser"));
+        let discord = opening(&[("molcajete-discord", "exec molcajete --discord", Duration::from_secs(2))]);
+        assert_eq!(opening_title(&discord, items.iter()).as_deref(), Some("Discord"));
         // Given up on by now: nothing on its way.
         let old = opening(&[("molcajete-youtube", "exec yt", OPENING_WAIT + Duration::from_secs(1))]);
         assert_eq!(opening_title(&old, items.iter()), None);
