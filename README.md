@@ -91,7 +91,8 @@ left and right change it.
   PipeWire, WirePlumber's own source and the headset's real one (at 0 the
   real one sends only silence, whatever the other says); both are set.
 - **Mic from**, when there is more than one: which mic is used (PipeWire's
-  default source), as Sound to picks the output.
+  default source), as Sound to picks the output. A mic socket with nothing
+  plugged into it is not offered: WirePlumber never uses one.
 - **Test mic**: A records 5 seconds from the mic in use with a meter that
   moves with your voice, plays them back through the sound output, and
   says whether it heard anything. A test copy makes up a voice instead.
