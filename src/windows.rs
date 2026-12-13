@@ -49,6 +49,13 @@ impl Snapshot {
             .is_some_and(|window| window.app_id == "steamwebhelper" || window.steam_game().is_some())
     }
 
+    /// True when Steam's own interface (Big Picture, or one of its windows)
+    /// has the focus, as opposed to a game it started. It has an on-screen
+    /// keyboard of its own that types there.
+    pub fn steam_ui_in_front(&self) -> bool {
+        self.active.as_ref().is_some_and(|window| window.app_id == "steamwebhelper")
+    }
+
     /// True when the web browser has the focus.
     pub fn browser_in_front(&self) -> bool {
         self.active.as_ref().is_some_and(|window| window.app_id == BROWSER_APP_ID)
@@ -702,6 +709,19 @@ mod tests {
         assert!(KEEP_FULLSCREEN.contains(&"molcajete-discord"));
         let home = window(HOME_APP_ID, "", None);
         assert!(!only_home_left(&[home, window("molcajete-discord", "Discord", None)]));
+    }
+
+    #[test]
+    fn a_steam_game_in_front_is_steam_but_not_steams_own_interface() {
+        let front = |app_id: &str, game: Option<&str>| super::Snapshot { active: Some(window(app_id, "", game)), ..Default::default() };
+        let big_picture = front("steamwebhelper", None);
+        assert!(big_picture.steam_in_front() && big_picture.steam_ui_in_front());
+        // A Proton game, and a native one found through its program.
+        for game in [front("steam_app_1478500", None), front("Terraria.bin.x86_64", Some("steam_app_105600"))] {
+            assert!(game.steam_in_front() && !game.steam_ui_in_front());
+        }
+        let home = front(HOME_APP_ID, None);
+        assert!(!home.steam_in_front() && !home.steam_ui_in_front());
     }
 
     #[test]

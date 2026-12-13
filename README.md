@@ -683,7 +683,7 @@ a dry one, so none of them can act on the TV's own copy.
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
-| Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
+| Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |
 | Left stick, in the browser or Discord | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
 | A, in the browser or Discord | Click (held, it drags) |
 | Right stick, in the browser or Discord | Scroll |
@@ -723,6 +723,11 @@ through a virtual US keyboard, which has no keys for accents, so Alt only
 works on the search page, where the keyboard edits the field directly. There,
 OK and Start go to the results. Over the home screen itself OK just puts the
 keyboard away.
+
+In a Steam game, picking a text box can bring up Steam's own keyboard. It
+typed nothing into a Proton game here (Big Walk): put it away and use
+Select + Y instead, which types through a virtual keyboard, as a real one
+would. Big Picture keeps its own keyboard.
 
 ## YouTube
 
