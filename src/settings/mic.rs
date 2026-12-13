@@ -48,6 +48,13 @@ impl Mics {
     pub fn current(&self) -> Option<&Mic> {
         self.mics.iter().find(|mic| mic.default)
     }
+
+    /// The nodes a change of level goes to, by id: the default mic, then
+    /// its linked ones. By id, not as "the default", so a change still on
+    /// its way when another mic is picked cannot land on that one.
+    pub fn nodes(&self) -> Vec<u32> {
+        self.current().map(|mic| mic.id).into_iter().chain(self.linked.iter().copied()).collect()
+    }
 }
 
 /// A node's level and mute from its `Props`: the channel volumes are the
@@ -103,11 +110,18 @@ pub fn parse_dump(text: &str, skip: &[u32]) -> Mics {
         let default = default_name.is_some() && props(node)["node.name"].as_str() == default_name.as_deref();
         if default {
             (mics.volume, mics.muted) = level(&node["info"]["params"]).unwrap_or((1., false));
-            mics.linked = sources
-                .iter()
-                .filter(|other| real(other) && props(other)["device.id"] == props(node)["device.id"])
-                .filter_map(|other| id(other))
-                .collect();
+            let linked: Vec<&&Value> =
+                sources.iter().filter(|other| real(other) && props(other)["device.id"] == props(node)["device.id"]).collect();
+            // What gets through is the quieter of the two: a real source at
+            // 0 or muted sends silence whatever the front one says. Shown
+            // that way, turning it up or unmuting sets both again.
+            for other in &linked {
+                if let Some((volume, muted)) = level(&other["info"]["params"]) {
+                    mics.volume = mics.volume.min(volume);
+                    mics.muted |= muted;
+                }
+            }
+            mics.linked = linked.iter().filter_map(|other| id(other)).collect();
         }
         mics.mics.push(Mic { id: node_id, name: name.to_string(), default });
     }
@@ -133,24 +147,26 @@ pub fn silent(mics: &Mics) -> bool {
     mics.current().is_some() && (mics.muted || mics.volume < 0.005)
 }
 
-/// Sets the default mic's level, and its real one's (`Mics::linked`).
-pub fn set_volume(linked: &[u32], volume: f32) -> Result<String, String> {
+/// Sets the level of `nodes` (`Mics::nodes`): the mic and its real one.
+pub fn set_volume(nodes: &[u32], volume: f32) -> Result<String, String> {
     let level = super::audio::volume_arg(volume);
-    for id in linked {
-        let _ = run::change("wpctl", &["set-volume", &id.to_string(), &level], None);
+    let mut out = Ok(String::new());
+    for id in nodes {
+        out = run::change("wpctl", &["set-volume", &id.to_string(), &level], None);
     }
-    run::change("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &level], None)
+    out
 }
 
-pub fn set_mute(linked: &[u32], muted: bool) -> Result<String, String> {
+/// Mutes or unmutes `nodes` (`Mics::nodes`). Unmuting unmutes the real one
+/// too; muting the one in front is enough.
+pub fn set_mute(nodes: &[u32], muted: bool) -> Result<String, String> {
     let to = if muted { "1" } else { "0" };
-    // Unmuting unmutes the real one too; muting the one in front is enough.
-    if !muted {
-        for id in linked {
-            let _ = run::change("wpctl", &["set-mute", &id.to_string(), to], None);
-        }
+    let nodes = if muted { &nodes[..nodes.len().min(1)] } else { nodes };
+    let mut out = Ok(String::new());
+    for id in nodes {
+        out = run::change("wpctl", &["set-mute", &id.to_string(), to], None);
     }
-    run::change("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", to], None)
+    out
 }
 
 pub fn set_default(id: u32) -> Result<String, String> {
@@ -186,6 +202,8 @@ pub fn preview(what: &str) -> Mics {
 /// How long the test records, and then plays back.
 pub const TEST_TIME: Duration = Duration::from_secs(5);
 const RATE: usize = 48_000;
+/// How much longer than the recording playing it back may take.
+const PLAY_SPARE: Duration = Duration::from_secs(3);
 /// The meter's reading is the loudest sample in each slice this long.
 const SLICE: usize = RATE / 25;
 
@@ -300,17 +318,29 @@ fn raw_args(program: &str) -> Command {
 fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
     let mut child = raw_args("pw-record").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
+    // Read on a thread of its own, so a recorder that sends nothing (a
+    // headset still switching to its mic) cannot hold up the deadline or a
+    // closed panel: the child is killed on time either way, which ends it.
+    let (chunks, read) = std::sync::mpsc::channel::<Vec<u8>>();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = [0u8; SLICE * 2];
+        while let Ok(count @ 1..) = out.read(&mut bytes) {
+            if chunks.send(bytes[..count].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
     let mut samples: Vec<i16> = Vec::with_capacity(RATE * TEST_TIME.as_secs() as usize);
-    let mut bytes = [0u8; SLICE * 2];
     let started = Instant::now();
     let mut odd: Option<u8> = None;
     while started.elapsed() < TEST_TIME && !stop.load(Ordering::Relaxed) {
-        let read = match out.read(&mut bytes) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
+        let bytes = match read.recv_timeout(Duration::from_millis(40)) {
+            Ok(bytes) => bytes,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let mut chunk: Vec<u8> = odd.take().into_iter().collect();
-        chunk.extend_from_slice(&bytes[..read]);
+        chunk.extend_from_slice(&bytes);
         if chunk.len() % 2 == 1 {
             odd = chunk.pop();
         }
@@ -321,6 +351,7 @@ fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
         samples.extend(new);
     }
     stop_child(&mut child);
+    let _ = reader.join();
     Some(samples)
 }
 
@@ -337,7 +368,9 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
     let peaks: Vec<f32> = peaks(samples).collect();
     let started = Instant::now();
     let length = Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
-    while started.elapsed() < length + Duration::from_millis(300) && !stop.load(Ordering::Relaxed) {
+    // It ends on its own once it has played what it was given (a Bluetooth
+    // output can take a while to start); the cap is for one that stalls.
+    while started.elapsed() < length + PLAY_SPARE && !stop.load(Ordering::Relaxed) {
         let at = (started.elapsed().as_secs_f32() * RATE as f32 / SLICE as f32) as usize;
         level.store(shown(peaks.get(at).copied().unwrap_or(0.)).to_bits(), Ordering::Relaxed);
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -345,13 +378,11 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+    // Played through, stalled, or the panel closed: stopped before the writer is
+    // waited for, since a writer blocked on a stalled pw-play only ends once
+    // its pipe closes.
+    stop_child(&mut child);
     let _ = writer.join();
-    if stop.load(Ordering::Relaxed) {
-        stop_child(&mut child);
-    } else {
-        // Let it finish what it has; it ends once its input does.
-        let _ = child.wait();
-    }
 }
 
 fn stop_child(child: &mut Child) {
@@ -410,10 +441,20 @@ mod tests {
                 (89, "MOMENTUM 4", true),
             ]
         );
-        assert!((mics.volume - 0.8).abs() < 1e-3);
+        // The headset's real mic is at 0: that is what gets through.
+        assert_eq!(mics.volume, 0.);
         assert!(mics.muted);
         assert_eq!(mics.linked, vec![82]);
+        assert_eq!(mics.nodes(), vec![89, 82]);
         assert!(silent(&mics));
+        // At 50 and unmuted it caps the front one's 80; muted, it mutes it.
+        let mut dump = dump();
+        dump[2]["info"]["params"]["Props"][0]["mute"] = json!(false);
+        dump[3]["info"]["params"]["Props"][0]["channelVolumes"] = json!([0.125]);
+        let mics = parse_dump(&dump.to_string(), &[120]);
+        assert!((mics.volume - 0.5).abs() < 1e-3 && !mics.muted);
+        dump[3]["info"]["params"]["Props"][0]["mute"] = json!(true);
+        assert!(parse_dump(&dump.to_string(), &[120]).muted);
     }
 
     #[test]
