@@ -7,6 +7,7 @@ mod choices;
 mod cursor;
 mod detail;
 mod dial;
+mod discord;
 mod english;
 #[cfg(test)]
 mod fuzz;
@@ -79,6 +80,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(url) = youtube::helper(&args) {
         std::process::exit(youtube::run_helper(url));
+    }
+    // Started as Discord's helper, which gives its Chrome the microphone and
+    // then becomes it (discord.rs).
+    if discord::helper(&args) {
+        std::process::exit(discord::run_helper());
     }
 
     // One home screen per display, taken before any controller, virtual

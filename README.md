@@ -8,14 +8,14 @@ A molcajete is the stone mortar guacamole is made in. The machine this was
 built for is called `guac`.
 
 **Status: early, in daily use.** The home screen launches Steam games and
-installed apps, plays Jellyfin shows and movies in mpv, and runs YouTube and
-the browser from the couch, with Settings and quick settings for the
+installed apps, plays Jellyfin shows and movies in mpv, and runs YouTube,
+the browser and Discord from the couch, with Settings and quick settings for the
 machine. Everything under "Planned" is not written yet.
 
 ## What it does today
 
 - Starts the Home row like an app launcher: Steam Big Picture first, then
-  Jellyfin, YouTube and the browser, then up to four other installed players, games
+  Jellyfin, YouTube, the browser and Discord, then up to four other installed players, games
   and web apps, **All apps**, **Add**, **Downloads** and **Settings** last. The installed apps are
   read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
   with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
@@ -58,8 +58,8 @@ machine. Everything under "Planned" is not written yet.
   network and batteries are read every 20 seconds. A controller at 15% or
   less gets a notice once, and again at 5%; charging it resets that, and an
   update's restart does not say it again. It is said where it can be seen:
-  on the home screen, or in a video's controls. Over a game, the browser or
-  YouTube it waits, and is said at the next read after coming back.
+  on the home screen, or in a video's controls. Over a game, the browser,
+  Discord or YouTube it waits, and is said at the next read after coming back.
   `MOLCAJETE_PREVIEW_PADS="Xbox Wireless Controller:12,DualSense:80+"` makes
   up controllers for screenshots (`+` means charging).
 
@@ -95,7 +95,8 @@ left and right change it.
   PipeWire, WirePlumber's own source and the headset's real one (at 0 the
   real one sends only silence, whatever the other says); both are set.
 - **Mic from**, when there is more than one: which mic is used (PipeWire's
-  default source), as Sound to picks the output.
+  default source), as Sound to picks the output. A mic socket with nothing
+  plugged into it is not offered: WirePlumber never uses one.
 - **Test mic**: A records 5 seconds from the mic in use with a meter that
   moves with your voice, plays them back through the sound output, and
   says whether it heard anything. A test copy makes up a voice instead.
@@ -679,11 +680,11 @@ a dry one, so none of them can act on the TV's own copy.
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
 | Select + Y | Open the on-screen keyboard over any app (not in Steam, which has its own) |
-| Left stick, in the browser | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
-| A, in the browser | Click (held, it drags) |
-| Right stick, in the browser | Scroll |
-| B, in the browser | Back a page |
-| LB / RB, in the browser | Previous / next tab |
+| Left stick, in the browser or Discord | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
+| A, in the browser or Discord | Click (held, it drags) |
+| Right stick, in the browser or Discord | Scroll |
+| B, in the browser or Discord | Back a page |
+| LB / RB, in the browser or Discord | Previous / next tab |
 | Y, in the browser | Show or hide the tabs and the address bar |
 | Ctrl+Q | Quit |
 
@@ -795,6 +796,31 @@ Steam, a video) turns the pointer off. `MOLCAJETE_DEBUG=1` logs where the
 pointer goes and every click, and in a test copy `MOLCAJETE_PREVIEW_PAD`
 names a pipe that takes made-up pad events (`axis LeftStickX 0.8`,
 `press South`, `release South`) in place of the real controllers.
+
+## Discord
+
+The **Discord** tile opens Discord's web app (discord.com/app), for voice
+chat with a headset from the sofa. Sign in once with Discord's own page:
+type with the on-screen keyboard, or scan its QR code with Discord on your
+phone. It runs in Chrome in a profile of its own
+(`~/.local/share/molcajete/discord`), so it stays signed in and never mixes
+with the Browser tile's tabs, and in a window of its own
+(`molcajete-discord`). It is the same size as the browser and is kept full
+screen the same way.
+
+While Discord is in front the controller is the browser's pointer (see the
+table above): left stick to move, A to click, right stick to scroll,
+Select + Y for the on-screen keyboard. Y does nothing here, since Discord
+stays in full screen. Home goes back to the home screen and leaves Discord running,
+so a call stays connected through a game or a video; choosing the tile
+again brings the same window back, and X on its tile closes it.
+
+Discord is allowed the microphone in that profile before Chrome starts, so
+there is no permission bubble to hit with the pointer: the home screen
+writes the "Allow" Chrome itself would save into the profile's
+preferences, for discord.com alone. The mic and headset it uses are the
+ones chosen in quick settings. Chrome is also told not to slow the page
+down while something else covers it, as Discord's desktop app does.
 
 ## Updates
 
