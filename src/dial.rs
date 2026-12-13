@@ -71,15 +71,17 @@ pub fn serve(send: UnboundedSender<Cast>) {
     // Joining the group fails while the network is not up yet (just after
     // a boot), and an answer can fail if the network goes away: phones would
     // not find the TV again until a restart. Tried again, more slowly each
-    // time, up to every five minutes.
+    // time, up to every five minutes (`this_wait`).
     let _ = std::thread::Builder::new().name("ssdp".into()).spawn(move || {
-        let mut wait = Duration::from_secs(5);
+        let mut wait = FIRST_WAIT;
         loop {
+            let started = std::time::Instant::now();
             if let Err(error) = answer_searches(&ssdp) {
+                wait = this_wait(wait, started.elapsed());
                 eprintln!("molcajete: casting: no SSDP on port {SSDP_PORT}: {error}; trying again in {} s", wait.as_secs());
             }
             std::thread::sleep(wait);
-            wait = (wait * 2).min(Duration::from_secs(300));
+            wait = (wait * 2).min(LONGEST_WAIT);
         }
     });
     let _ = std::thread::Builder::new().name("dial".into()).spawn(move || {
@@ -109,6 +111,20 @@ pub fn serve(send: UnboundedSender<Cast>) {
             }
         }
     });
+}
+
+/// The first wait before SSDP is tried again, and the longest.
+const FIRST_WAIT: Duration = Duration::from_secs(5);
+const LONGEST_WAIT: Duration = Duration::from_secs(300);
+
+/// How long to wait before trying SSDP again after a try that ran for
+/// `ran`, when the wait had come to `wait` (it doubles with each failure in
+/// a row). A try that answered searches for a while starts over from
+/// `FIRST_WAIT`: the failures before it (a network slow to come up after a
+/// boot) say nothing about a later one, and a wait left at five minutes kept
+/// the TV out of phones' cast menus that long after a moment's Wi-Fi drop.
+fn this_wait(wait: Duration, ran: Duration) -> Duration {
+    if ran >= REJOIN_EVERY * 2 { FIRST_WAIT } else { wait }
 }
 
 #[derive(Clone)]
@@ -462,6 +478,23 @@ fn format_uuid(mut bytes: [u8; 16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssdp_that_worked_a_while_is_tried_again_soon_after_it_fails() {
+        let secs = Duration::from_secs;
+        // Failing at once, after a boot: the waits grow, as before.
+        let mut wait = FIRST_WAIT;
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            wait = this_wait(wait, Duration::ZERO);
+            waits.push(wait.as_secs());
+            wait = (wait * 2).min(LONGEST_WAIT);
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+        // Then up for an hour, and the Wi-Fi drops: 5 s, not five minutes.
+        assert_eq!(this_wait(wait, secs(3600)), FIRST_WAIT);
+        assert_eq!(this_wait(secs(40), secs(59)), secs(40));
+    }
 
     fn device() -> Device {
         Device { uuid: "0d1c2b3a-4f5e-4d6c-8b7a-1234567890ab".into(), name: "guac".into(), port: 56790 }
