@@ -500,6 +500,16 @@ fn newcomers(seen: &mut HashSet<Node>, listing: Vec<Node>) -> Vec<Node> {
 }
 
 fn read(mut device: RawDevice, open: &AtomicBool, send: &UnboundedSender<Key>) -> std::io::Result<()> {
+    // Not until the buttons that opened it are let go (up to two seconds):
+    // over a game that reads the pad itself, a grab with Select and Y down
+    // would leave them down in the game until the keyboard closed.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(2)
+        && open.load(Ordering::Relaxed)
+        && device.get_key_state().is_ok_and(|keys| keys.iter().next().is_some())
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The home screen holds the pads while it is in front (input.rs) and
     // lets go within a moment of the keyboard opening.
     let mut tries = 0;
