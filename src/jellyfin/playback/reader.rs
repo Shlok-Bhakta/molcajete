@@ -114,8 +114,15 @@ impl Now {
 
     /// The video is over: Jellyfin hears where it stopped, and the controls
     /// that it has, and how.
+    ///
+    /// Stopped in the credits (or the next episode chosen from its card,
+    /// there), it is watched: Jellyfin hears it stopped at the end, since it
+    /// counts only past 90% as played, and an anime's ending chapter can
+    /// start at 87%.
     pub(super) fn finish(self, ended: Ended) {
-        let _ = self.video.reports.send((STOPPED, self.reported_position(), self.paused));
+        let through = crate::player::credits_start(&self.video.chapters, self.duration).is_some_and(|at| self.position >= at);
+        let position = if through { self.duration } else { self.reported_position() };
+        let _ = self.video.reports.send((STOPPED, position, self.paused));
         (self.video.on_event)(self.video.playback, PlayerEvent::Exited { ended });
     }
 
