@@ -118,8 +118,9 @@ fn request(target: Match, action: Action) {
     static REQUESTS: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<(Match, Action)>>> = std::sync::OnceLock::new();
     let requests = REQUESTS.get_or_init(|| {
         std::sync::Mutex::new(crate::tools::serial("windows-ask", false, |(target, action): (Match, Action)| {
+            let at = Instant::now();
             if act_now(&target, action, || true) && action == Action::Focus {
-                raised(target);
+                raised(target, at);
             }
         }))
     });
@@ -161,16 +162,17 @@ fn act_now(target: &Match, action: Action, go: fn() -> bool) -> bool {
 /// on top of its `Stacking`: one already active is raised without a word
 /// in the window list (the home screen asked for over a game that never
 /// took the focus).
-static RAISED: Mutex<Vec<Match>> = Mutex::new(Vec::new());
+/// With when it was asked for: windows that opened after that are newer.
+static RAISED: Mutex<Vec<(Match, Instant)>> = Mutex::new(Vec::new());
 
-fn raised(target: Match) {
+fn raised(target: Match, at: Instant) {
     let mut raised = RAISED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Only the window thread takes them, and only while it follows the
     // list itself: without it (`wlrctl`), a few at most are kept.
     if raised.len() >= 8 {
         raised.remove(0);
     }
-    raised.push(target);
+    raised.push((target, at));
 }
 
 /// Whether the TV is still nobody's: no game or app on its way, no video.
@@ -362,8 +364,9 @@ impl Watcher {
             self.bare += 1;
             // On this thread, and only if nothing started meanwhile, so a
             // game or video on its way is never covered.
+            let at = Instant::now();
             if self.bare == 2 && nothing_coming() && act_now(&Match::app(HOME_APP_ID), Action::Focus, nothing_coming) {
-                raised(Match::app(HOME_APP_ID));
+                raised(Match::app(HOME_APP_ID), at);
             }
         }
     }
@@ -379,8 +382,13 @@ impl Watcher {
 struct Stacking {
     /// Window ids, bottom first.
     order: Vec<u64>,
-    /// Each window's minimized and active state at the last look.
+    /// Each window's minimized and active state at the last look, and when
+    /// it was first seen.
     known: std::collections::HashMap<u64, (bool, bool)>,
+    seen: std::collections::HashMap<u64, Instant>,
+    /// The highest id in the first look. The compositor lists the windows
+    /// already open newest first, and then each new one as it opens.
+    first: Option<u64>,
 }
 
 impl Stacking {
@@ -388,30 +396,36 @@ impl Stacking {
     /// come forward since the last look, and returns the window on top that
     /// is shown: not minimized, and not one of Steam's pop-ups, hidden as
     /// they come (`tidy`).
-    fn see<'a>(&mut self, windows: &'a [crate::toplevel::Toplevel], asked: &[Match]) -> Option<&'a crate::toplevel::Toplevel> {
+    fn see<'a>(&mut self, windows: &'a [crate::toplevel::Toplevel], asked: &[(Match, Instant)]) -> Option<&'a crate::toplevel::Toplevel> {
         self.order.retain(|id| windows.iter().any(|toplevel| toplevel.id == *id));
         self.known.retain(|id, _| windows.iter().any(|toplevel| toplevel.id == *id));
-        // First, as they were asked for before anything new this look: a
-        // window that opened meanwhile goes over them below. Every shown
-        // window that matches, not a guess at which of several alike
-        // `toplevel::act` picked (it asks for the newest); one minimized
-        // comes back with a word in the list, seen below.
-        for target in asked {
-            let found: Vec<u64> = windows
+        self.seen.retain(|id, _| windows.iter().any(|toplevel| toplevel.id == *id));
+        let first = *self.first.get_or_insert_with(|| windows.iter().map(|toplevel| toplevel.id).max().unwrap_or(0));
+        // Newer is larger: the first look's windows came newest first.
+        let age = |id: u64| if id <= first { -(id as i128) } else { id as i128 };
+        // First, as they were asked for, before anything new this look.
+        // The window `toplevel::act` picked: the newest that matches. One
+        // minimized, or not seen before, comes forward with a word in the
+        // list, below.
+        for (target, at) in asked {
+            let picked = windows
                 .iter()
-                .filter(|toplevel| {
-                    !toplevel.minimized
-                        && self.known.contains_key(&toplevel.id)
-                        && toplevel.app_id == target.app_id
-                        && target.title.as_ref().is_none_or(|title| &toplevel.title == title)
-                })
-                .map(|toplevel| toplevel.id)
-                .collect();
-            for id in found {
+                .filter(|toplevel| toplevel.app_id == target.app_id && target.title.as_ref().is_none_or(|title| &toplevel.title == title))
+                .max_by_key(|toplevel| age(toplevel.id));
+            if let Some(toplevel) = picked.filter(|toplevel| !toplevel.minimized && self.known.contains_key(&toplevel.id)) {
+                self.raise(toplevel.id);
+            }
+            // Windows that opened after it was asked for, seen before this
+            // look (it is taken in after the request is done): over it.
+            let mut newer: Vec<(Instant, u64)> = self.seen.iter().filter(|(_, seen)| *seen > at).map(|(id, seen)| (*seen, *id)).collect();
+            newer.sort();
+            for (_, id) in newer {
                 self.raise(id);
             }
         }
+        let now = Instant::now();
         for toplevel in windows {
+            self.seen.entry(toplevel.id).or_insert(now);
             let raise = match self.known.insert(toplevel.id, (toplevel.minimized, toplevel.active)) {
                 // Opened minimized (Steam's pop-ups by a window rule): at the bottom.
                 None if toplevel.minimized => {
@@ -726,7 +740,14 @@ mod tests {
     /// The app id on top after each look, in order.
     fn tops(looks: &[(Vec<Toplevel>, Vec<Match>)]) -> Vec<Option<String>> {
         let mut stacking = Stacking::default();
-        looks.iter().map(|(windows, asked)| stacking.see(windows, asked).map(|top| top.app_id.clone())).collect()
+        looks
+            .iter()
+            .map(|(windows, asked)| {
+                // Asked for just now.
+                let asked: Vec<(Match, std::time::Instant)> = asked.iter().map(|target| (target.clone(), std::time::Instant::now())).collect();
+                stacking.see(windows, &asked).map(|top| top.app_id.clone())
+            })
+            .collect()
     }
 
     #[test]
@@ -783,17 +804,51 @@ mod tests {
     }
 
     #[test]
-    fn of_two_windows_alike_the_shown_one_comes_forward() {
+    fn a_game_seen_after_the_home_screen_was_asked_forward_stays_over_it() {
+        // The request is taken in at the look after the one that saw the
+        // game open, though the game opened after it was made.
         let home = toplevel(1, HOME_APP_ID, true, false);
-        let old = toplevel(2, "steam_app_1", false, true);
-        let game = toplevel(3, "steam_app_1", false, false);
+        let game = toplevel(2, "steam_app_1478500", false, false);
+        let mut stacking = Stacking::default();
+        assert_eq!(stacking.see(&[home.clone()], &[]).map(|top| top.id), Some(1));
+        let asked = std::time::Instant::now();
+        assert_eq!(stacking.see(&[home.clone(), game.clone()], &[]).map(|top| top.id), Some(2));
+        assert_eq!(stacking.see(&[home, game], &[(Match::app(HOME_APP_ID), asked)]).map(|top| top.id), Some(2));
+    }
+
+    #[test]
+    fn of_two_windows_alike_the_newest_comes_forward() {
+        let home = toplevel(1, HOME_APP_ID, true, false);
+        let older = toplevel(2, "steam_app_1", false, false);
+        let newer = toplevel(3, "steam_app_1", false, false);
         let tops = tops(&[
-            (vec![home.clone(), old.clone(), game.clone()], vec![]),
-            (vec![home.clone(), old.clone(), game.clone()], vec![Match::app(HOME_APP_ID)]),
-            // Back to the game: the shown one, not the minimized one.
-            (vec![home, old, game], vec![Match::app("steam_app_1")]),
+            (vec![home.clone()], vec![]),
+            (vec![home.clone(), older.clone()], vec![]),
+            (vec![home.clone(), older.clone(), newer.clone()], vec![]),
+            (vec![home.clone(), older.clone(), newer.clone()], vec![Match::app(HOME_APP_ID)]),
+            // Back to the game: `act` brings the newest forward.
+            (vec![home.clone(), older.clone(), newer], vec![Match::app("steam_app_1")]),
+            // It closes: the older one, still behind the home screen, is not on top.
+            (vec![home, older], vec![]),
         ]);
-        assert_eq!(tops, [Some("steam_app_1".into()), Some(HOME_APP_ID.into()), Some("steam_app_1".into())]);
+        let (home, game) = (Some(HOME_APP_ID.to_string()), Some("steam_app_1".to_string()));
+        assert_eq!(tops, [home.clone(), game.clone(), game.clone(), home.clone(), game, home]);
+    }
+
+    #[test]
+    fn a_minimized_window_asked_for_comes_forward_with_the_list() {
+        let home = toplevel(1, HOME_APP_ID, true, false);
+        let game = |minimized| toplevel(2, "steam_app_1", false, minimized);
+        let tops = tops(&[
+            (vec![home.clone()], vec![]),
+            (vec![home.clone(), game(true)], vec![]),
+            // Asked for while minimized: nothing yet...
+            (vec![home.clone(), game(true)], vec![Match::app("steam_app_1")]),
+            // ...until the list says it is back.
+            (vec![home, game(false)], vec![]),
+        ]);
+        let (home, game) = (Some(HOME_APP_ID.to_string()), Some("steam_app_1".to_string()));
+        assert_eq!(tops, [home.clone(), home.clone(), home, game]);
     }
 
     #[test]
