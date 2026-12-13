@@ -810,7 +810,7 @@ mod tests {
         let home = toplevel(1, HOME_APP_ID, true, false);
         let game = toplevel(2, "steam_app_1478500", false, false);
         let mut stacking = Stacking::default();
-        assert_eq!(stacking.see(&[home.clone()], &[]).map(|top| top.id), Some(1));
+        assert_eq!(stacking.see(std::slice::from_ref(&home), &[]).map(|top| top.id), Some(1));
         let asked = std::time::Instant::now();
         assert_eq!(stacking.see(&[home.clone(), game.clone()], &[]).map(|top| top.id), Some(2));
         assert_eq!(stacking.see(&[home, game], &[(Match::app(HOME_APP_ID), asked)]).map(|top| top.id), Some(2));
