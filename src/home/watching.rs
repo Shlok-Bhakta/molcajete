@@ -42,7 +42,7 @@ impl Home {
                 cx.background_executor().timer(KEEP_UP).await;
                 let going = this.update(cx, |home, cx| {
                     // Not for ever: a notice kept up holds an update's restart
-                    // back, and watching gives up well within this by itself.
+                    // back, and one stuck watch must not keep updates away.
                     let going = home.watching.as_ref().is_some_and(|watching| watching.number == number && watching.since.elapsed() < KEEP_UP_LONGEST);
                     if going {
                         home.watch_notice();
