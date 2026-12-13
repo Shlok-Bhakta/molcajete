@@ -685,6 +685,28 @@ mod tests {
     }
 
     #[test]
+    fn the_same_title_open_twice_is_never_left_asking() {
+        let mut page = page();
+        // The movie, one like it, then the movie again from that one's row.
+        for tmdb_id in [909, 4242, 909] {
+            page.open_title(unknown(MediaType::Movie, tmdb_id));
+            let id = page.pages.last().unwrap().id;
+            if tmdb_id == 909 {
+                page.update(Update::Info(id, Ok(info("movie"))));
+            }
+        }
+        assert_eq!(page.pages.len(), 3);
+        page.nav(Nav::Select, false);
+        page.nav(Nav::Select, false);
+        assert!(page.pages[2].busy && !page.pages[0].busy);
+        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
+        assert!(page.pages.iter().all(|page| !page.busy));
+        page.pages[2].busy = true;
+        page.update(Update::Decided((MediaType::Movie, 909), "Salt Road".into(), true, Err("no".into())));
+        assert!(page.pages.iter().all(|page| !page.busy));
+    }
+
+    #[test]
     fn a_show_is_asked_for_by_its_seasons() {
         let mut page = page();
         page.open_title(unknown(MediaType::Tv, 606));

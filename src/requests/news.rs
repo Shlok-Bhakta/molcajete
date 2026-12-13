@@ -32,7 +32,10 @@ impl Requests {
                 }
             }
             Update::Requested(key, title, stream, result) => {
-                if let Some(page) = self.pages.iter_mut().find(|page| page.key() == key) {
+                // Every page of the title: the one asked from is the newest
+                // (A, then one like it, then A again opens a second page of
+                // the same title), and one left "Asking…" takes no press.
+                for page in self.pages.iter_mut().filter(|page| page.key() == key) {
                     page.busy = false;
                 }
                 match result {
@@ -48,7 +51,10 @@ impl Requests {
                 }
             }
             Update::Decided(key, title, approved, result) => {
-                if let Some(page) = self.pages.iter_mut().find(|page| page.key() == key) {
+                // Every page of the title: the one asked from is the newest
+                // (A, then one like it, then A again opens a second page of
+                // the same title), and one left "Asking…" takes no press.
+                for page in self.pages.iter_mut().filter(|page| page.key() == key) {
                     page.busy = false;
                 }
                 match result {
