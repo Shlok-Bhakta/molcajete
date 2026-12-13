@@ -101,16 +101,23 @@ pub fn helper(args: &[String]) -> Option<&str> {
 /// and returns Chrome's exit code once it has gone (127 if Chrome is not
 /// installed and 126 if it cannot run, as from a shell, so the tile says so).
 pub fn run_helper(url: &str) -> i32 {
-    let intel = intel_render_node(Path::new("/sys/class/drm"));
-    let intel = intel.filter(|_| {
-        let safe = intel_is_safe();
-        if !safe {
+    // Which way it went, said every time, for the session log.
+    let intel = match intel_render_node(Path::new("/sys/class/drm")) {
+        None => {
+            eprintln!("molcajete: youtube: no Intel GPU, so Chrome draws on the NVIDIA card, without hardware decode");
+            None
+        }
+        Some(_) if !intel_is_safe() => {
             eprintln!(
                 "molcajete: youtube: the compositor may scan out Chrome's buffers directly (no WLR_SCENE_DISABLE_DIRECT_SCANOUT=1), so Chrome draws on the NVIDIA card, without hardware decode"
             );
+            None
         }
-        safe
-    });
+        Some(node) => {
+            eprintln!("molcajete: youtube: Chrome draws and decodes on the Intel GPU ({})", node.display());
+            Some(node)
+        }
+    };
     let mut chrome = std::process::Command::new("google-chrome-stable");
     chrome.args(chrome_args(intel.as_deref()));
     if intel.is_some() {
@@ -202,13 +209,20 @@ fn intel_is_safe() -> bool {
 }
 
 /// Whether an environment (`/proc/<pid>/environ`: NUL-separated) turns off
-/// wlroots' direct scanout. wlroots takes only "1" as yes.
+/// wlroots' direct scanout. wlroots takes only "1" as yes, and getenv the
+/// first of a name given twice.
 fn direct_scanout_off(environ: &[u8]) -> bool {
-    environ.split(|&byte| byte == 0).any(|entry| entry == b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=1")
+    const NAME: &[u8] = b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=";
+    environ.split(|&byte| byte == 0).find_map(|entry| entry.strip_prefix(NAME)).is_some_and(|value| value == b"1")
 }
 
 /// The compositor's process: the one at the other end of the Wayland socket.
 fn compositor_pid() -> Option<u32> {
+    // A socket handed down is what Chrome would use, and cannot be looked
+    // at from here: not known, so not safe.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
     let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
     let socket = match Path::new(&display) {
         path if path.is_absolute() => path.to_path_buf(),
@@ -374,7 +388,7 @@ mod tests {
     fn intel_only_with_direct_scanout_off() {
         assert!(direct_scanout_off(b"HOME=/home/x\0WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0PATH=/bin\0"));
         assert!(direct_scanout_off(b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=1"));
-        for environ in [&b""[..], b"HOME=/home/x\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=0\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=\0", b"X_WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=10\0"] {
+        for environ in [&b""[..], b"HOME=/home/x\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=0\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=\0", b"X_WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=10\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=0\0WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0"] {
             assert!(!direct_scanout_off(environ), "{}", String::from_utf8_lossy(environ));
         }
     }
