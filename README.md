@@ -721,9 +721,9 @@ OK and Start go to the results. Over the home screen itself OK just puts the
 keyboard away.
 
 In a Steam game, picking a text box can bring up Steam's own keyboard. It
-types nothing into a Proton game here (Big Walk): put it away with B and use
-Select + Y instead, whose keys reach the game as a real keyboard's do. Big
-Picture keeps its own keyboard.
+typed nothing into a Proton game here (Big Walk): put it away and use
+Select + Y instead, which types through a virtual keyboard, as a real one
+would. Big Picture keeps its own keyboard.
 
 ## YouTube
 
