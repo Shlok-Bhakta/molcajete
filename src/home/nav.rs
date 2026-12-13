@@ -13,6 +13,12 @@ impl Home {
     /// Escape exists only on a real keyboard; it puts the on-screen one away.
     pub(super) fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.repeating = false;
+        self.from_keys = true;
+        // Enter's binding runs on each key-down, repeats too, and stops the
+        // key event there: no key-down listener sees it (gpui window.rs
+        // `dispatch_key_event`). So whether Enter was already down is
+        // told here, and its key-up (view.rs) clears it.
+        self.enter_held = nav == Nav::Select && std::mem::replace(&mut self.enter_down, true);
         // Enter (Start on the keyboard) finishes a Settings text box.
         if self.keyboard.is_some() && self.settings_typing() && nav == Nav::Select {
             return self.settings_nav(nav, cx);
@@ -46,6 +52,11 @@ impl Home {
         // In the sleep timer's last minute, any press keeps the machine up.
         if self.snooze(cx) {
             return;
+        }
+        // A while a game's last run is asked about ends it and starts the
+        // game; B puts the question away (apps.rs).
+        if self.leftover_nav(nav) {
+            return cx.notify();
         }
         // Quick settings is above everything and takes every press.
         if self.quick_in_front() {
@@ -140,6 +151,8 @@ impl Home {
                 // X on a tile still opening gives up on it (it may never
                 // open), so A can try again.
                 let focused = self.focused().clone();
+                // Nor is a game waiting on its last run started after all.
+                self.cancel_pending_steam();
                 if self.give_up_opening(&focused) {
                     sound::play(Sound::Back);
                 }

@@ -17,6 +17,8 @@ impl Home {
         // Numbered, so a late answer about an older launch leaves this
         // handoff alone (`launch_app`).
         self.launches += 1;
+        // A game waiting on its last run (leftovers.rs) is not started now.
+        self.cancel_pending_steam();
         self.stay_home = None;
         self.leave_steam = None;
         self.game_from_home = None;
@@ -102,6 +104,12 @@ impl Home {
     /// Starts a game or an app, or brings it back to the front when it is
     /// already running.
     pub(super) fn open_item(&mut self, item: &Item) {
+        self.open(item, true);
+    }
+
+    /// `open_item`, looking first for what a Steam game's last run left
+    /// behind (`look`), or not.
+    fn open(&mut self, item: &Item, look: bool) {
         match &item.window {
             Some(find) if self.running(item) => {
                 self.hand_over(Some(find));
@@ -112,6 +120,7 @@ impl Home {
             // is YouTube while a phone's cast is opening it.
             _ if self.opening_now(item) => {}
             _ if item.window.as_ref().is_some_and(|find| find.app_id == youtube::APP_ID) && self.cast_watch.waiting() => {}
+            _ if look && let Some(id) = leftovers_of(item, crate::test_copy()) => self.look_for_leftovers(item, id),
             _ if !item.command.is_empty() => {
                 // Only an app with a window to wait for (not, say, Steam's
                 // downloads page) is shown as opening.
@@ -195,6 +204,184 @@ impl Home {
     }
 }
 
+/// What a press on a game's tile said while its last run's processes were
+/// up (`on_leftovers`): A ends them and starts it, B does nothing.
+const LEFTOVER_CHOICE: &str = "A ends it and starts again  ·  B cancels";
+
+/// A Steam game's start waiting on its last run (leftovers.rs): a look for
+/// it, the question about it, or its end. Numbered, so anything started,
+/// brought forward or given up on since leaves the game unstarted.
+#[derive(Default)]
+pub(super) struct SteamPending {
+    number: u64,
+    /// The game asked about, and its last run's processes (held until the
+    /// question goes).
+    asked: Option<(Item, crate::leftovers::Found)>,
+}
+
+impl SteamPending {
+    /// Nothing pending goes ahead: a new number, for a new look or end if
+    /// any. Whether a question was up.
+    fn cancel(&mut self) -> bool {
+        self.number += 1;
+        self.asked.take().is_some()
+    }
+
+    fn latest(&self, number: u64) -> bool {
+        number == self.number
+    }
+}
+
+impl Home {
+    /// Looks on a thread of its own for what game `id`'s last run left
+    /// behind, before `item` starts it (`on_leftovers`).
+    fn look_for_leftovers(&mut self, item: &Item, id: String) {
+        let number = self.cancel_pending_steam();
+        let (events, boxed) = (self.events.clone(), Box::new(item.clone()));
+        let looked = std::thread::Builder::new().name("leftovers".into()).spawn(move || {
+            // Not when its tile opens its page for an update instead.
+            let found = if library::ready_to_play(&id) { crate::leftovers::find(&id) } else { Default::default() };
+            let _ = events.unbounded_send(Event::Leftovers(number, boxed, found));
+        });
+        if looked.is_err() {
+            self.open(item, false);
+        }
+    }
+
+    /// What look number `number` found for `item`: nothing, and it starts
+    /// as always (or comes forward, should its window have come meanwhile);
+    /// else the question. A later press made since wins.
+    pub(super) fn on_leftovers(&mut self, number: u64, item: Item, found: crate::leftovers::Found) {
+        if !self.steam.latest(number) {
+            return;
+        }
+        if !asks(!found.is_empty(), self.running(&item)) {
+            return self.open(&item, false);
+        }
+        self.notify(format!("{} is still running in the background, maybe still starting", item.title), LEFTOVER_CHOICE, YELLOW);
+        self.steam.asked = Some((item, found));
+    }
+
+    /// Nothing waiting on a game's last run goes ahead: its look or end is
+    /// forgotten, and its question put away with what it held. The new
+    /// number, for a look or end started now.
+    pub(super) fn cancel_pending_steam(&mut self) -> u64 {
+        if self.steam.cancel() {
+            self.hide_leftover_question();
+        }
+        self.steam.number
+    }
+
+    fn hide_leftover_question(&mut self) {
+        if let Some(notice) = self.notice.as_mut().filter(|notice| notice.detail == LEFTOVER_CHOICE) {
+            notice.shown.hide_at(Instant::now());
+        }
+    }
+
+    /// The question goes with its notice: when that is gone, replaced or
+    /// out of time, what it held is let go of (on every tick).
+    pub(super) fn expire_leftover_question(&mut self) {
+        let up = self.notice.as_ref().is_some_and(|notice| notice.detail == LEFTOVER_CHOICE && notice.since.elapsed() < NOTICE_TIME);
+        if !up {
+            self.put_away_leftover_question();
+        }
+    }
+
+    /// The question, if up, goes, with its notice and what it held. (While
+    /// it is up nothing else is pending.)
+    pub(super) fn put_away_leftover_question(&mut self) {
+        if self.steam.asked.is_some() {
+            self.cancel_pending_steam();
+        }
+    }
+
+    /// A press while the question is up: A ends the last run and then starts
+    /// the game, B only puts the question away; anything else puts it away
+    /// and goes on as usual. A held key's repeats do nothing. Whether the
+    /// press is used up.
+    pub(super) fn leftover_nav(&mut self, nav: Nav) -> bool {
+        self.expire_leftover_question();
+        if self.steam.asked.is_none() {
+            return false;
+        }
+        // Under a page that takes the press, it goes away too.
+        if self.quick_in_front() || self.settings_in_front() || self.requests_in_front() {
+            self.put_away_leftover_question();
+            return false;
+        }
+        let fresh = fresh_select(self.from_keys, self.repeating, self.enter_held);
+        if nav == Nav::Select && !fresh {
+            return true;
+        }
+        let Some((item, found)) = self.steam.asked.take() else { return false };
+        self.hide_leftover_question();
+        let number = self.cancel_pending_steam();
+        match nav {
+            // Its window came meanwhile: as A on a running game.
+            Nav::Select if self.running(&item) => self.open(&item, false),
+            Nav::Select => {
+                sound::play(Sound::Select);
+                // Shown as opening, and A on it ignored, while it is ended.
+                let at = Instant::now();
+                if let Some(find) = &item.window {
+                    self.opening.retain(|(_, _, at)| at.elapsed() < OPENING_WAIT);
+                    self.opening.push((find.clone(), item.command.clone(), at));
+                }
+                let (events, boxed) = (self.events.clone(), Box::new(item.clone()));
+                let ending = std::thread::Builder::new().name("leftovers-end".into()).spawn(move || {
+                    crate::leftovers::end(found);
+                    let _ = events.unbounded_send(Event::LeftoversEnded(number, boxed, at));
+                });
+                if ending.is_err() {
+                    forget_mark(&mut self.opening, &item, at);
+                }
+            }
+            Nav::Back => sound::play(Sound::Back),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The last run asked about is ended: the game starts, unless anything
+    /// was started, brought forward or given up on (X) since. Only its own
+    /// "Opening" mark (made at `at`) goes: a newer press's stays.
+    pub(super) fn on_leftovers_ended(&mut self, number: u64, item: Item, at: Instant) {
+        forget_mark(&mut self.opening, &item, at);
+        if self.steam.latest(number) {
+            self.open(&item, false);
+        }
+    }
+}
+
+/// Takes away `item`'s "Opening" mark made at `at`, and no other.
+fn forget_mark(opening: &mut Vec<(windows::Match, String, Instant)>, item: &Item, at: Instant) {
+    opening.retain(|(find, command, when)| !(Some(find) == item.window.as_ref() && *command == item.command && *when == at));
+}
+
+/// Whether A is a fresh press, not a held key repeating: from a
+/// controller, A never repeats (only directions do, `repeating`); from a
+/// keyboard, Enter must not have been down already (`enter_held`), as it
+/// is when held, whatever started the look.
+fn fresh_select(from_keys: bool, repeating: bool, enter_held: bool) -> bool {
+    if from_keys { !enter_held } else { !repeating }
+}
+
+/// The Steam game (its id) whose last run to look for before `item`
+/// starts: only a game's own tile, never a desktop app that names its
+/// window after one, Steam's downloads, or anything in a test copy (which
+/// may be on a display of its own, and must not end the TV's game).
+fn leftovers_of(item: &Item, test_copy: bool) -> Option<String> {
+    let id = &item.game.as_ref()?.id;
+    let tile = item.window.as_ref().is_some_and(|find| find.app_id == format!("steam_app_{id}"));
+    (tile && !test_copy && !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.clone())
+}
+
+/// Whether to ask before starting a game: only when its last run left
+/// something and it has no window now (then it comes forward instead).
+fn asks(leftovers: bool, running: bool) -> bool {
+    leftovers && !running
+}
+
 /// The title of the app still opening (started a moment ago, its window not
 /// up yet) that was started last, from the shelves' `items`.
 pub(super) fn opening_title<'a>(
@@ -228,6 +415,82 @@ mod tests {
 
     fn app(title: &str, command: &str, app_id: &str) -> Item {
         Item { title: title.into(), command: command.into(), window: Some(windows::Match::app(app_id)), ..library::search_tile("x") }
+    }
+
+    #[test]
+    fn only_a_games_own_tile_looks_for_its_last_run() {
+        use crate::steam;
+        let game = steam::Game {
+            id: "2868840".into(),
+            name: "Slay the Spire 2".into(),
+            installed: true,
+            last_played: 0,
+            minutes: 0,
+            download: steam::Download::None,
+        };
+        let tile = Item { game: Some(game.clone()), ..app("Slay the Spire 2", "steam x", "steam_app_2868840") };
+        assert_eq!(leftovers_of(&tile, false).as_deref(), Some("2868840"));
+        // Never in a test copy.
+        assert_eq!(leftovers_of(&tile, true), None);
+        // A desktop app naming its window after a game, and Steam's
+        // downloads (no window to wait for) are not the game's tile.
+        assert_eq!(leftovers_of(&app("Mod tool", "tool", "steam_app_2868840"), false), None);
+        assert_eq!(leftovers_of(&Item { window: None, ..tile.clone() }, false), None);
+        assert_eq!(leftovers_of(&app("YouTube", "exec yt", "molcajete-youtube"), false), None);
+        let other = Item { game: Some(steam::Game { id: "1;reboot".into(), ..game }), ..app("x", "x", "steam_app_1;reboot") };
+        assert_eq!(leftovers_of(&other, false), None);
+        // Nothing left: it starts as always. Its window up: it comes forward.
+        assert!(!asks(false, false));
+        assert!(!asks(false, true));
+        assert!(!asks(true, true));
+        assert!(asks(true, false));
+    }
+
+    #[test]
+    fn only_a_fresh_a_ends_a_last_run() {
+        // Enter as the binding sees it: down on each key-down (repeats
+        // too), up on its key-up (nav.rs `key_nav`, view.rs).
+        let mut down = false;
+        let mut select = || std::mem::replace(&mut down, true);
+        // Enter pressed (it may be what looked), then held: its repeats do
+        // nothing, whatever started the look.
+        assert!(fresh_select(true, false, select()));
+        assert!(!fresh_select(true, false, select()));
+        assert!(!fresh_select(true, false, select()));
+        // A controller's A looked while nothing was held: the first fresh
+        // Enter answers.
+        let mut down = false;
+        assert!(fresh_select(true, false, std::mem::replace(&mut down, true)));
+        // A controller's A never repeats; a repeat is a held direction.
+        assert!(fresh_select(false, false, false));
+        assert!(!fresh_select(false, true, false));
+    }
+
+    #[test]
+    fn anything_else_cancels_a_pending_game() {
+        let tile = app("Slay the Spire 2", "steam x", "steam_app_2868840");
+        let mut steam = SteamPending::default();
+        // A looks (`look_for_leftovers`); quick settings open, or X, a
+        // video, a cast or another start, before it is back: what it then
+        // finds is ignored (`on_leftovers`), question or no question.
+        steam.cancel();
+        let look = steam.number;
+        assert!(!steam.cancel(), "no question up yet");
+        assert!(!steam.latest(look));
+        // A question up: it goes with what it held, and the A that would
+        // have answered it finds nothing to end.
+        steam.cancel();
+        let look = steam.number;
+        assert!(steam.latest(look));
+        steam.asked = Some((tile.clone(), crate::leftovers::Found::default()));
+        assert!(steam.cancel(), "the question goes, with what it held");
+        assert!(steam.asked.is_none() && !steam.latest(look));
+        // A stale end takes away only its own "Opening" mark.
+        let (old, new) = (Instant::now(), Instant::now() + Duration::from_millis(1));
+        let find = windows::Match::app("steam_app_2868840");
+        let mut opening = vec![(find.clone(), "steam x".to_string(), old), (find.clone(), "steam x".to_string(), new)];
+        forget_mark(&mut opening, &tile, old);
+        assert_eq!(opening, [(find, "steam x".to_string(), new)]);
     }
 
     #[test]

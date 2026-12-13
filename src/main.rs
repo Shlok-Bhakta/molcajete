@@ -19,6 +19,7 @@ mod input;
 mod instance;
 mod jellyfin;
 mod keyboard;
+mod leftovers;
 mod library;
 mod motion;
 mod pictures;

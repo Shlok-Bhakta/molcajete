@@ -222,6 +222,9 @@ impl Home {
 
     fn open_quick(&mut self, row: Row, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
+        // A game waiting on its last run (looked for, asked about or being
+        // ended) is not started over quick settings.
+        self.cancel_pending_steam();
         sound::play(Sound::Select);
         let alive = Arc::new(AtomicBool::new(true));
         let volume_wanted = Arc::new(Mutex::new(None));

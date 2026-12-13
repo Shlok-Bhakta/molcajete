@@ -70,6 +70,8 @@ impl Home {
         // start (cast_watch.rs).
         let number = self.cast_watch.start(command.is_some());
         if command.is_some() {
+            // Nor a game waiting on its last run, over the cast.
+            self.cancel_pending_steam();
             self.notify("Casting", "YouTube is opening for your phone", GREEN);
             // The cast's YouTube takes the place of one its tile was
             // opening: that one is closed for it (stop_and_wait), and its

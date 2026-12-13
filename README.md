@@ -33,6 +33,13 @@ machine. Everything under "Planned" is not written yet.
   to Z, after the Jellyfin libraries, behind its **Search Games** tile.
   Tools such as Proton and the Steam Linux Runtime are left out.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
+- Starting a game whose last run is still going (quit from its menu, a
+  process can stay: Slay the Spire 2's crash reporter did, for a day, and
+  Steam then takes the game for still running and starts nothing) asks
+  first: A ends that run and starts the game, B leaves it. Only that game's
+  processes under Steam's `reaper` for it, this user's and on this display,
+  are ended; a game with its window up comes forward instead. A test copy
+  never looks.
 - The focused item's art fills the screen and fades into true black.
 - A focused game shows its own title logo over the art instead of its name,
   with a soft shadow so it reads over bright pictures: Steam's copy from its
