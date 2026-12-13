@@ -9,7 +9,7 @@ fn page() -> Requests {
     // Every server at a closed port, with a key of its own so none comes
     // from the environment: what the pages ask (or approve) on their own
     // threads never reaches a real Jellyseerr, Sonarr or Radarr.
-    let offline = || Server { url: "http://127.0.0.1:9".into(), key: "offline".into() };
+    let offline = || servers::Server { url: "http://127.0.0.1:9".into(), key: "offline".into() };
     let servers = Servers { jellyseerr: offline(), sonarr: offline(), radarr: offline(), sabnzbd: offline(), prowlarr: offline() };
     page.servers = Arc::new(Mutex::new(servers));
     page
