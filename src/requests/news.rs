@@ -31,13 +31,11 @@ impl Requests {
                     page.settle();
                 }
             }
-            Update::Requested(key, title, stream, result) => {
-                // Every page of the title: the one asked from is the newest
-                // (A, then one like it, then A again opens a second page of
-                // the same title), and one left "Asking…" takes no press.
-                for page in self.pages.iter_mut().filter(|page| page.key() == key) {
-                    page.busy = false;
-                }
+            Update::Requested(from, key, title, stream, result) => {
+                // The page asked from, not the first of its title: with a
+                // title open twice (A, then one like it, then A again) that
+                // was the other one, and this one stayed "Asking…" for good.
+                self.done_asking(from);
                 match result {
                     Ok(()) => {
                         sound::play(Sound::Select);
@@ -50,13 +48,8 @@ impl Requests {
                     Err(error) => self.say(format!("Could not ask for {title}: {error}"), true),
                 }
             }
-            Update::Decided(key, title, approved, result) => {
-                // Every page of the title: the one asked from is the newest
-                // (A, then one like it, then A again opens a second page of
-                // the same title), and one left "Asking…" takes no press.
-                for page in self.pages.iter_mut().filter(|page| page.key() == key) {
-                    page.busy = false;
-                }
+            Update::Decided(from, key, title, approved, result) => {
+                self.done_asking(from);
                 match result {
                     Ok(()) => {
                         sound::play(Sound::Select);
@@ -123,5 +116,12 @@ impl Requests {
             return Outcome::Close;
         }
         Outcome::Stay
+    }
+
+    /// Title page number `from` has its answer: it takes presses again.
+    fn done_asking(&mut self, from: Option<u64>) {
+        if let Some(page) = self.pages.iter_mut().find(|page| Some(page.id) == from) {
+            page.busy = false;
+        }
     }
 }
