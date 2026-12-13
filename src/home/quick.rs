@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, Context, Div, Window, div, hsla, prelude::*, px, rgb};
 
 use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
@@ -351,6 +352,7 @@ impl Home {
         // Not when the sound went elsewhere: the new output has its own.
         if let (Some(old), Some(at)) = (&quick.audio, quick.volume_changed)
             && at.elapsed() < VOLUME_SETTLE
+            && old.volume_of.is_some()
             && old.volume_of == audio.volume_of
         {
             audio.volume = old.volume;
@@ -435,7 +437,7 @@ impl Home {
                             let of = audio.volume_of;
                             if step > 0 && audio.muted {
                                 audio.muted = false;
-                                std::thread::spawn(move || audio::set_mute(of, false));
+                                mute_later(self.events.clone(), quick.alive.clone(), of, false);
                             }
                             // Only a change is set: up while muted above 100
                             // unmutes and leaves the volume where it was.
@@ -452,7 +454,7 @@ impl Home {
                             audio.muted = !audio.muted;
                             let (of, muted) = (audio.volume_of, audio.muted);
                             quick.volume_changed = Some(now);
-                            std::thread::spawn(move || audio::set_mute(of, muted));
+                            mute_later(self.events.clone(), quick.alive.clone(), of, muted);
                             sound::play(Sound::Select);
                         }
                     }
@@ -1080,6 +1082,17 @@ fn volume_loop<T>(wanted: Arc<Mutex<Option<T>>>, alive: Arc<AtomicBool>, set: im
             None => std::thread::sleep(Duration::from_millis(40)),
         }
     }
+}
+
+
+/// Mutes or unmutes `of` on a thread of its own. Sound that went elsewhere
+/// meanwhile is read at once, so what shows is the new output's own.
+fn mute_later(events: UnboundedSender<Event>, panel: Arc<AtomicBool>, of: Option<u32>, muted: bool) {
+    std::thread::spawn(move || {
+        if audio::set_mute(of, muted).is_err_and(|error| error == audio::MOVED) {
+            let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
+        }
+    });
 }
 
 #[cfg(test)]

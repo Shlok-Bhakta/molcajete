@@ -114,9 +114,21 @@ pub fn icon(friendly: &str) -> Icon {
 
 pub fn read() -> Result<Audio, String> {
     let outputs = parse_status(&run::read("wpctl", &["status"])?);
-    let (volume, muted) = parse_volume(&run::read("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap_or_default()).unwrap_or((0., false));
-    let volume_of = outputs.iter().find(|output| output.default).map(|output| output.id);
-    Ok(Audio { outputs, volume, muted, volume_of, headset_mic: true, ..Default::default() })
+    // The level by the output's id, so the two are of the same output even
+    // if the sound moves between reads.
+    let volume_of = default_output(|| outputs.clone());
+    let level = volume_of.and_then(|id| parse_volume(&run::read("wpctl", &["get-volume", &id.to_string()]).ok()?));
+    let (volume, muted) = level.unwrap_or((0., false));
+    Ok(Audio { outputs, volume, muted, volume_of: volume_of.filter(|_| level.is_some()), headset_mic: true, ..Default::default() })
+}
+
+/// The output sound goes to now: by `wpctl inspect`, or else the one
+/// `wpctl status` stars (`outputs`, only read if needed).
+fn default_output(outputs: impl FnOnce() -> Vec<Output>) -> Option<u32> {
+    run::read("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])
+        .ok()
+        .and_then(|text| parse_inspect_id(&text))
+        .or_else(|| outputs().into_iter().find(|output| output.default).map(|output| output.id))
 }
 
 /// `read`, with a Bluetooth phone and headset too, for quick settings.
@@ -168,15 +180,18 @@ pub type OutputLevel = (Option<u32>, f32);
 pub const MOVED: &str = "The sound went to another output";
 
 /// Whether the default output is still `of`, the one a volume was read
-/// from; with none known, whatever it is now counts. A headset that drops
+/// from; with none known, nothing is set. A headset that drops
 /// hands the sound to the TV, and until the next read shows the TV's own
 /// level, a press would set the TV a step from the headset's: at night, a
 /// step down from a headset at 100 is the TV at 95. Its id is checked rather
 /// than set by id, since PipeWire gives a gone node's id to the next one.
 fn still_default(of: Option<u32>) -> Result<(), String> {
-    let Some(of) = of.filter(|_| !run::dry()) else { return Ok(()) };
-    match parse_inspect_id(&run::read("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])?) {
-        Some(now) if now == of => Ok(()),
+    if run::dry() {
+        return Ok(());
+    }
+    let outputs = || parse_status(&run::read("wpctl", &["status"]).unwrap_or_default());
+    match (of, default_output(outputs)) {
+        (Some(of), Some(now)) if now == of => Ok(()),
         _ => Err(MOVED.into()),
     }
 }
