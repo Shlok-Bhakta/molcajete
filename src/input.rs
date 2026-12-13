@@ -700,6 +700,9 @@ fn read_pads(
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
                 }
+                // With `nav` on the interface thread and the frames after it,
+                // the time from a press to the screen (MOLCAJETE_TIMING).
+                crate::timing::note(|| format!("pad {nav:?}"));
                 if send.unbounded_send((nav, false)).is_err() {
                     return;
                 }
