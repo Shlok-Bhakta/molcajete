@@ -730,6 +730,14 @@ user agent youtube.com/tv sends it to the desktop site, or sends blurry
 thumbnails; without the rest the player stops at 720p30. Videos play up to
 2160p60, in SDR.
 
+Decoding on the Intel GPU also makes Chrome draw there, and handing an Intel
+buffer straight to the NVIDIA card's screen crashed its driver in the kernel
+and froze the TV. So Chrome uses the Intel GPU only when the compositor runs
+with `WLR_SCENE_DISABLE_DIRECT_SCANOUT=1` (read from labwc's own environment,
+found through the Wayland socket); without it Chrome draws on the NVIDIA card
+and the player stops lower, as on a machine with no Intel GPU, and the session
+log says why.
+
 To sign in, choose Sign in in YouTube's menu: it shows a code and a QR code
 for yt.be/activate, which you open on your phone. That is Google's own sign-in
 for TVs, so a Premium account plays without ads, as on any TV.
