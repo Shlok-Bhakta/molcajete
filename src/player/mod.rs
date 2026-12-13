@@ -67,6 +67,23 @@ const COUNTDOWN: f64 = 10.;
 /// Without an ending chapter, the next episode card comes this long before
 /// the end.
 const CREDITS_FALLBACK: f64 = 30.;
+
+/// Where the credits start, in a video `duration` long with `chapters`:
+/// the first ending chapter in the second half, else 30 s before the end.
+/// The next episode card comes up there, and a video stopped past it is
+/// watched (jellyfin/playback/reader.rs).
+pub(crate) fn credits_start(chapters: &[(f64, String)], duration: f64) -> Option<f64> {
+    if duration <= 0. {
+        return None;
+    }
+    chapters
+        .iter()
+        .skip(1)
+        .find(|(start, name)| *start >= duration * 0.5 && is_ending(name))
+        .map(|(start, _)| *start)
+        .or_else(|| (duration > CREDITS_FALLBACK * 3.).then_some(duration - CREDITS_FALLBACK))
+}
+
 /// The tracks panel closes itself after this long untouched.
 const PANEL_FOR: Duration = Duration::from_secs(30);
 /// How long a short message in the corner stays.
@@ -465,16 +482,7 @@ impl PlayerView {
     /// Where the credits start: the first ending chapter in the second half,
     /// else 30 s before the end.
     fn credits_start(&self) -> Option<f64> {
-        if self.duration <= 0. {
-            return None;
-        }
-        self.media
-            .chapters
-            .iter()
-            .skip(1)
-            .find(|(start, name)| *start >= self.duration * 0.5 && is_ending(name))
-            .map(|(start, _)| *start)
-            .or_else(|| (self.duration > CREDITS_FALLBACK * 3.).then_some(self.duration - CREDITS_FALLBACK))
+        credits_start(&self.media.chapters, self.duration)
     }
 
     /// Brings the pop-ups up to date with the position. Called before every

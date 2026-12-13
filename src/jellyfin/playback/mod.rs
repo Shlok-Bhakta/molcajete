@@ -141,6 +141,8 @@ pub(super) struct Video {
     /// mpv's playlist entry for it, from its answer to the load.
     entry: Option<i64>,
     start: f64,
+    /// Its chapters, for where its credits start.
+    chapters: Vec<(f64, String)>,
     choice: Option<crate::choices::Choice>,
     reports: std::sync::mpsc::Sender<Report>,
     on_event: std::sync::Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>,
@@ -441,7 +443,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         let choice = media.series_id.as_deref().filter(|_| media.kind == "Episode").and_then(crate::choices::for_series);
         let picks = choice.as_ref().map(crate::choices::options).unwrap_or_default();
         let options = file_options(start, &media.title, &picks);
-        let video = Video { playback, entry: None, start: start as f64, choice, reports, on_event: on_event.clone() };
+        let video = Video { playback, entry: None, start: start as f64, chapters: media.chapters.clone(), choice, reports, on_event: on_event.clone() };
         let video = match previous {
             // The mpv already open plays this one next, in the same window.
             Some((_, Some(mpv))) => match mpv.load(video, &source, &options) {
@@ -844,6 +846,7 @@ mod tests {
                     playback,
                     entry,
                     start: 0.,
+                    chapters: Vec::new(),
                     choice: None,
                     reports: reports.clone(),
                     on_event: std::sync::Arc::new(move |playback, event| {
@@ -869,6 +872,10 @@ mod tests {
     /// What Jellyfin hears, and what is sent to mpv, for one video resumed
     /// at `start` as mpv tells `events`.
     fn resumed(start: f64, events: &[Value]) -> (Vec<Report>, String) {
+        resumed_as(start, Vec::new(), events)
+    }
+
+    fn resumed_as(start: f64, chapters: Vec<(f64, String)>, events: &[Value]) -> (Vec<Report>, String) {
         use std::io::{Read as _, Write as _};
         let mpv = Mpv::new(0);
         let (reports, heard) = std::sync::mpsc::channel();
@@ -876,6 +883,7 @@ mod tests {
             playback: 1,
             entry: Some(1),
             start,
+            chapters,
             choice: None,
             reports,
             on_event: std::sync::Arc::new(|_, _| {}),
@@ -892,6 +900,25 @@ mod tests {
         let mut commands = String::new();
         to_mpv.read_to_string(&mut commands).unwrap();
         (heard.try_iter().collect(), commands)
+    }
+
+    #[test]
+    fn a_video_stopped_in_its_credits_is_watched() {
+        let at = |at: f64| json!({"event": "property-change", "id": 1, "data": at});
+        let length = json!({"event": "property-change", "id": 3, "data": 1440.});
+        let stop = json!({"event": "end-file", "reason": "stop"});
+        // An anime episode whose ending starts at 87.5%: Jellyfin counts a
+        // video as played only past 90%.
+        let chapters = || vec![(0., "Opening".into()), (90., "Part A".into()), (1260., "Ending".into()), (1350., "Preview".into())];
+        let stopped = |events: &[Value]| resumed_as(0., chapters(), &[std::slice::from_ref(&length), events, std::slice::from_ref(&stop)].concat()).0.last().copied();
+        assert_eq!(stopped(&[at(1265.)]), Some((STOPPED, 1440., false)));
+        // Short of the ending, where it is.
+        assert_eq!(stopped(&[at(1200.)]), Some((STOPPED, 1200., false)));
+        // No ending chapter: the last 30 s are the credits.
+        let reports = resumed_as(0., Vec::new(), &[length.clone(), at(1415.), stop.clone()]).0;
+        assert_eq!(reports.last().copied(), Some((STOPPED, 1440., false)));
+        // With no length known, nothing is guessed.
+        assert_eq!(resumed_as(0., chapters(), &[at(1265.), stop.clone()]).0.last().copied(), Some((STOPPED, 1265., false)));
     }
 
     #[test]
@@ -1131,6 +1158,7 @@ mod tests {
             playback: 1,
             entry: Some(1),
             start: 0.,
+            chapters: Vec::new(),
             choice: None,
             reports,
             on_event: std::sync::Arc::new(|_, _| {}),
