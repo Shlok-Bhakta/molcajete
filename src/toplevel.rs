@@ -245,6 +245,9 @@ fn act_on(stream: std::os::unix::net::UnixStream, action: Action, app_id: &str, 
 /// One window as the compositor describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Toplevel {
+    /// This window's own number, never given to another while this
+    /// connection lasts (the protocol's object ids are reused).
+    pub id: u64,
     pub app_id: String,
     pub title: String,
     pub active: bool,
@@ -260,6 +263,8 @@ struct Following {
     windows: Vec<Followed>,
     changed: bool,
     finished: bool,
+    /// How many windows have been listed so far: each one's `id`.
+    listed: u64,
 }
 
 struct Followed {
@@ -284,7 +289,9 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Following {
     ) {
         match event {
             zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => {
-                state.windows.push(Followed { id: toplevel.id(), shown: None, pending: Toplevel::default() })
+                state.listed += 1;
+                let pending = Toplevel { id: state.listed, ..Toplevel::default() };
+                state.windows.push(Followed { id: toplevel.id(), shown: None, pending })
             }
             zwlr_foreign_toplevel_manager_v1::Event::Finished => state.finished = true,
             _ => {}

@@ -225,13 +225,24 @@ another app is in front, so games and Steam read them themselves.
 
 `windows.rs` follows the compositor's window list over the wlr
 foreign-toplevel protocol (`toplevel.rs`), or `wlrctl` if that fails, and
-sends a `Snapshot` (every window, and the active one) to
+sends a `Snapshot` (every window, the active one, and the one on top) to
 `Home::on_screen`. From it the home screen knows when a game, Steam, mpv or
 Chrome is in front, keeps full-screen apps full screen, hides Steam's
 pop-ups and takes the TV back when nothing else is open. It writes
 `$XDG_RUNTIME_DIR/molcajete-front-<display>` ("home" or "other") so the next
 copy, after an update or a crash, knows whether to take the screen or stay
 behind the game that was in front.
+
+The active window alone is not enough. labwc raises every window as it
+opens, but only offers the focus to an X11 window that takes it itself, as
+Wine's do; a Proton game that does not take it covers the screen while the
+home screen stays the active window. Presses then reached the home screen
+and the game at once (Steam reads the pads over hidraw, which the grab does
+not stop), and the home button opened quick settings out of sight instead
+of coming home. So the watcher also keeps the order windows were raised in
+(`Stacking`: on opening, coming back from minimized, being focused, and
+being asked forward from here), and the home screen is only in front when
+it is also on top of that order.
 
 It acts on windows over the same protocol (`toplevel::act`, through
 `windows::bring_forward`, `windows::stop` and the watcher's tidying):
