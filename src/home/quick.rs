@@ -2,7 +2,8 @@
 //! button opens over whatever the home screen shows, like a TV's own quick
 //! menu. The things worth changing from the couch without going into
 //! Settings: the volume, mute, where the sound goes (a Bluetooth headset,
-//! say), a paired phone's sound mixed in and its calls, the headset's mic,
+//! say), a paired phone's sound mixed in and its calls, the mic (its level,
+//! which one, and a test that plays back what it heard), the headset's mic,
 //! the sleep timer, turning the TV off (once it is paired, tv.rs) and
 //! sleeping now. Settings itself is one row away.
 //!
@@ -26,7 +27,7 @@ use crate::{
     icons::{self, Button},
     input::Nav,
     motion::{self, Presence, ease},
-    settings::{audio, phone, power},
+    settings::{audio, mic, phone, power},
     sound::{self, Sound},
 };
 
@@ -68,6 +69,12 @@ pub(super) enum Row {
     Output,
     /// A paired phone: its sound in the mix, or its call.
     Phone,
+    /// The mic's level and mute.
+    Mic,
+    /// Which mic is used.
+    MicFrom,
+    /// Records a few seconds and plays them back.
+    MicTest,
     HeadsetMic,
     Timer,
     Settings,
@@ -83,7 +90,10 @@ impl Row {
             "mute" => Row::Mute,
             "output" => Row::Output,
             "phone" => Row::Phone,
-            "mic" => Row::HeadsetMic,
+            "mic" => Row::Mic,
+            "micfrom" => Row::MicFrom,
+            "mictest" => Row::MicTest,
+            "headsetmic" => Row::HeadsetMic,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
             "tv" => Row::TurnOffTv,
@@ -93,7 +103,8 @@ impl Row {
     }
 }
 
-/// A level for the phone's sound: its streams, and the level.
+/// A level for the phone's sound: its streams, and the level. The same for
+/// the mic: the nodes whose level goes with the default one's.
 type PhoneLevel = (Vec<u32>, f32);
 
 pub(super) struct Quick {
@@ -107,6 +118,10 @@ pub(super) struct Quick {
     volume_changed: Option<Instant>,
     /// The phone's level was just changed here.
     phone_changed: Option<Instant>,
+    /// The mic's level was just changed here.
+    mic_changed: Option<Instant>,
+    /// The mic test, once started; kept after it ends to say what it heard.
+    test: Option<mic::Test>,
     /// When "Sleep now", or the phone row on a call (to hang up), was
     /// pressed once.
     confirm: Option<(Row, Instant)>,
@@ -115,6 +130,8 @@ pub(super) struct Quick {
     volume_wanted: Arc<Mutex<Option<f32>>>,
     /// The same for the phone's level: its streams and the level.
     phone_wanted: Arc<Mutex<Option<PhoneLevel>>>,
+    /// The same for the mic's.
+    mic_wanted: Arc<Mutex<Option<PhoneLevel>>>,
     /// How far the rows are scrolled, so the focused one is in view.
     scroll: f32,
     alive: Arc<AtomicBool>,
@@ -138,6 +155,16 @@ impl Quick {
         let bluetooth = self.audio.as_ref().map(|audio| &audio.bluetooth);
         if bluetooth.is_some_and(|bluetooth| bluetooth.phone.is_some()) {
             rows.push(Row::Phone);
+        }
+        let mics = self.audio.as_ref().map(|audio| &audio.mics);
+        if mics.is_some_and(|mics| mics.current().is_some()) {
+            rows.push(Row::Mic);
+        }
+        if mics.is_some_and(|mics| mics.mics.len() > 1) {
+            rows.push(Row::MicFrom);
+        }
+        if mics.is_some_and(|mics| !mics.mics.is_empty()) {
+            rows.push(Row::MicTest);
         }
         if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
             rows.push(Row::HeadsetMic);
@@ -211,6 +238,15 @@ impl Home {
                 })
             });
         }
+        let mic_wanted = Arc::new(Mutex::new(None));
+        {
+            let (wanted, alive) = (mic_wanted.clone(), alive.clone());
+            std::thread::spawn(move || {
+                volume_loop(wanted, alive, |(linked, volume): PhoneLevel| {
+                    let _ = mic::set_volume(&linked, volume);
+                })
+            });
+        }
         self.read_quick_audio(alive.clone());
         // Kept on the home screen after the panel closes: a timer set before
         // the answer came must still know it at the end (`sleep_tick`).
@@ -244,9 +280,12 @@ impl Home {
             no_audio: false,
             volume_changed: None,
             phone_changed: None,
+            mic_changed: None,
+            test: None,
             confirm: None,
             volume_wanted,
             phone_wanted,
+            mic_wanted,
             scroll: 0.,
             alive,
             sleep,
@@ -262,6 +301,8 @@ impl Home {
         if let Some(quick) = self.quick.as_mut().filter(|quick| quick.is_up()) {
             quick.shown.hide_at(Instant::now());
             quick.alive.store(false, Ordering::Relaxed);
+            // A test going on stops with the panel.
+            quick.test = None;
         }
     }
 
@@ -321,6 +362,14 @@ impl Home {
         {
             new.volume = old.volume;
             new.muted = old.muted;
+        }
+        // The same for the mic's, while the same mic is used.
+        if let (Some(old), Some(at)) = (&quick.audio, quick.mic_changed)
+            && at.elapsed() < VOLUME_SETTLE
+            && old.mics.current().map(|mic| mic.id) == audio.mics.current().map(|mic| mic.id)
+        {
+            audio.mics.volume = old.mics.volume;
+            audio.mics.muted = old.mics.muted;
         }
         // A first A to hang up was for the call shown then: another call
         // (one on hold taking its place) needs its own.
@@ -420,6 +469,58 @@ impl Home {
                         }
                     }
                     Row::Phone => self.phone_press(nav, step, now),
+                    Row::Mic => {
+                        if let Some(mics) = quick.audio.as_mut().map(|audio| &mut audio.mics) {
+                            if nav == Nav::Select {
+                                mics.muted = !mics.muted;
+                                let (linked, muted) = (mics.linked.clone(), mics.muted);
+                                std::thread::spawn(move || mic::set_mute(&linked, muted));
+                                quick.mic_changed = Some(now);
+                                sound::play(Sound::Select);
+                            } else if let Some(to) = next_volume(mics.volume, mics.muted, step) {
+                                // Turning it up means wanting to be heard.
+                                if step > 0 && mics.muted {
+                                    mics.muted = false;
+                                    let linked = mics.linked.clone();
+                                    std::thread::spawn(move || mic::set_mute(&linked, false));
+                                }
+                                if to != mics.volume {
+                                    mics.volume = to;
+                                    *quick.mic_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((mics.linked.clone(), to));
+                                }
+                                quick.mic_changed = Some(now);
+                                sound::play(Sound::Move);
+                            } else {
+                                sound::play(Sound::Bump);
+                            }
+                        }
+                    }
+                    Row::MicFrom => {
+                        if let Some(audio) = quick.audio.as_mut()
+                            && let Some(id) = mic::switch(&mut audio.mics.mics, step)
+                        {
+                            // The new mic's own level comes back with the read.
+                            quick.mic_changed = None;
+                            // A test of the old mic says nothing of the new one.
+                            quick.test = None;
+                            let (events, panel) = (self.events.clone(), quick.alive.clone());
+                            std::thread::spawn(move || {
+                                let _ = mic::set_default(id);
+                                let _ = events.unbounded_send(Event::QuickAudio(panel, audio::read_all()));
+                            });
+                            sound::play(Sound::Select);
+                        } else {
+                            sound::play(Sound::Bump);
+                        }
+                    }
+                    Row::MicTest if nav == Nav::Select => {
+                        if quick.test.as_ref().is_some_and(mic::Test::running) {
+                            sound::play(Sound::Bump);
+                        } else {
+                            sound::play(Sound::Select);
+                            quick.test = Some(mic::Test::start());
+                        }
+                    }
                     Row::HeadsetMic => {
                         if let Some(audio) = quick.audio.as_mut() {
                             audio.headset_mic = match nav {
@@ -569,7 +670,9 @@ impl Home {
             return None;
         }
         let shown = quick.shown.value_at(now);
-        if quick.shown.moving_at(now) || ease(quick.moved_at, MOVE_TIME) < 1. {
+        // The test's meter moves every frame while it runs.
+        let testing = quick.test.as_ref().is_some_and(mic::Test::running);
+        if quick.shown.moving_at(now) || ease(quick.moved_at, MOVE_TIME) < 1. || testing {
             window.request_animation_frame();
         }
         let u = |x: f32| px(x * k);
@@ -673,6 +776,8 @@ impl Home {
         // A line under the label with a button drawn in it: "Press (A) to answer".
         let mut hint: Option<[icons::Part; 3]> = None;
         let mut confirming = false;
+        // The mic lets nothing through: said in red, as a warning.
+        let mut alarm = false;
         let (label_text, sub, right): (String, Option<String>, Div) = match row {
             Row::Volume => (
                 "Volume".into(),
@@ -736,6 +841,66 @@ impl Home {
                     }
                 },
             },
+            Row::Mic => {
+                let mics = audio.map(|audio| &audio.mics);
+                let sub = mics.map(|mics| {
+                    if mics.muted {
+                        "Muted: nobody hears you".to_string()
+                    } else if mic::silent(mics) {
+                        "At 0: nobody hears you".to_string()
+                    } else {
+                        mics.current().map_or_else(String::new, |mic| mic::friendly(&mic.name))
+                    }
+                });
+                alarm = mics.is_some_and(mic::silent);
+                if focused && mics.is_some_and(|mics| mics.muted) {
+                    hint = Some(["Press".into(), Button::A.into(), "to unmute".into()]);
+                }
+                let right = match mics {
+                    Some(mics) => level(mics.volume, mics.muted),
+                    None => waiting(),
+                };
+                ("Mic".into(), sub, right)
+            }
+            Row::MicFrom => {
+                let name = audio.and_then(|audio| audio.mics.current()).map_or_else(|| "–".to_string(), |mic| mic::friendly(&mic.name));
+                let arrow = |mark: &'static str| focused.then(|| div().flex_none().child(mark));
+                let value = div()
+                    .flex()
+                    .items_center()
+                    .gap(u(14.))
+                    .min_w_0()
+                    .text_size(u(34.))
+                    .text_color(tone)
+                    .children(arrow("‹"))
+                    .child(div().min_w_0().truncate().child(name))
+                    .children(arrow("›"));
+                ("Mic from".into(), None, value)
+            }
+            Row::MicTest => {
+                let test = quick.test.as_ref();
+                let stage = test.map(mic::Test::stage);
+                let sub = match stage {
+                    Some(mic::Stage::Recording) => {
+                        let left = mic::TEST_TIME.saturating_sub(test.map_or(Duration::ZERO, |test| test.started.elapsed()));
+                        format!("Listening: say something · {}", left.as_millis().div_ceil(1000))
+                    }
+                    Some(mic::Stage::Playing) => "Playing back what it heard".into(),
+                    Some(mic::Stage::Heard(true)) => "It heard you".into(),
+                    Some(mic::Stage::Heard(false)) => "It heard nothing: check its level and mute".into(),
+                    Some(mic::Stage::Failed) => "Could not record from it".into(),
+                    None => "Records 5 seconds, then plays them back".into(),
+                };
+                if focused && !test.is_some_and(mic::Test::running) {
+                    let again = if test.is_some() { "to test again" } else { "to start" };
+                    hint = Some(["Press".into(), Button::A.into(), again.into()]);
+                }
+                let right = match test.filter(|test| test.running()) {
+                    Some(test) => meter(test.level(), hue, true, k),
+                    None => more(),
+                };
+                ("Test mic".into(), Some(sub), right)
+            }
             Row::HeadsetMic => {
                 let on = audio.is_some_and(|audio| audio.headset_mic);
                 let in_use = audio.and_then(|audio| audio.bluetooth.headset.as_ref()).is_some_and(|headset| headset.mic_in_use);
@@ -772,7 +937,7 @@ impl Home {
                 ("Sleep now".into(), None, more())
             }
         };
-        let label_color = if confirming { rgb(RED) } else { words };
+        let label_color = if confirming || alarm { rgb(RED) } else { words };
         let grow = if focused { moved } else { 0. };
         let hint = hint.map(|parts| icons::line(parts, u(26.), rgb(TEXT).opacity(0.5)));
         let height = 84. + 28. * (sub.is_some() as u8 + hint.is_some() as u8) as f32;
@@ -787,8 +952,9 @@ impl Home {
         // Sound to's value (a headset's own long name) is what gives way;
         // on the other rows the words do, cut short, and the meter stays.
         let label = div().flex().flex_col();
-        let label = if row == Row::Output { label.flex_none() } else { label.min_w_0() };
-        let right = if row == Row::Output { div().min_w_0().child(right) } else { div().flex_none().child(right) };
+        let picker = matches!(row, Row::Output | Row::MicFrom);
+        let label = if picker { label.flex_none() } else { label.min_w_0() };
+        let right = if picker { div().min_w_0().child(right) } else { div().flex_none().child(right) };
         let view = view
             .child(
                 label

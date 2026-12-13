@@ -25,6 +25,7 @@ pub mod bluetooth;
 pub mod controllers;
 pub mod display;
 mod graph;
+pub mod mic;
 mod moving;
 pub mod nav;
 pub mod network;

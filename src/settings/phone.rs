@@ -208,10 +208,10 @@ pub fn parse_calls(text: &str) -> Option<Call> {
 
 const TELEPHONY: &str = "org.pipewire.Telephony";
 
-/// Reads the phone and headset. Nothing paired or connected is no error:
-/// an empty `Bluetooth`.
-pub fn read() -> Bluetooth {
-    let mut bluetooth = run::read("pw-dump", &[]).map(|text| parse_dump(&text)).unwrap_or_default();
+/// Reads the phone and headset from `pw-dump`'s output, and the phone's
+/// call. Nothing paired or connected is no error: an empty `Bluetooth`.
+pub fn read_from(dump: &str) -> Bluetooth {
+    let mut bluetooth = parse_dump(dump);
     if let Some(phone) = bluetooth.phone.as_mut() {
         let objects = |path: &str| {
             run::read("busctl", &["--user", "--json=short", "call", TELEPHONY, path, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"])

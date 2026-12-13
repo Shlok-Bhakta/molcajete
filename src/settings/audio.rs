@@ -12,7 +12,7 @@
 //!  ├─ Sources:
 //! ```
 
-use super::{phone, run};
+use super::{mic, phone, run};
 use crate::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +34,8 @@ pub struct Audio {
     pub bluetooth: phone::Bluetooth,
     /// Whatever records switches a Bluetooth headset to its mic.
     pub headset_mic: bool,
+    /// The mics, and the default one's level (mic.rs).
+    pub mics: mic::Mics,
 }
 
 pub fn parse_status(text: &str) -> Vec<Output> {
@@ -121,7 +123,9 @@ pub fn read_all() -> Result<Audio, String> {
         return Ok(preview(&what));
     }
     let mut audio = read()?;
-    audio.bluetooth = phone::read();
+    let dump = run::read("pw-dump", &[]).unwrap_or_default();
+    audio.bluetooth = phone::read_from(&dump);
+    audio.mics = mic::parse_dump(&dump, &audio.bluetooth.phone_nodes);
     // A phone on a call takes sound from here, but is not somewhere to
     // send the TV's.
     audio.outputs.retain(|output| !audio.bluetooth.phone_nodes.contains(&output.id));
@@ -138,6 +142,7 @@ fn preview(what: &str) -> Audio {
         muted: false,
         bluetooth: phone::preview(what),
         headset_mic: what != "nomic",
+        mics: mic::preview(what),
     }
 }
 
