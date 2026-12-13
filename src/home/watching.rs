@@ -75,6 +75,8 @@ impl Home {
                 self.show_notice(format!("Starting {}", watching.name), "Here it comes", LAVENDER);
                 let events = self.events.clone();
                 std::thread::spawn(move || {
+                    // Ready, and about to play: not the moment to restart.
+                    let _hold = crate::update::hold();
                     let _ = events.unbounded_send(match jellyfin::item(&session, &id) {
                         Ok(media) => Event::WatchReady(number, Box::new(media)),
                         Err(error) => Event::Failed(error),

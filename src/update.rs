@@ -17,7 +17,8 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    time::{Duration, SystemTime},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -49,6 +50,44 @@ impl Status {
 /// that started it. `None` for test builds and runs outside the TV session.
 pub fn running_version() -> Option<String> {
     std::env::var("MOLCAJETE_VERSION").ok().filter(|version| !version.is_empty())
+}
+
+/// Work on a thread of its own that a restart would cut off halfway, with
+/// nothing on screen to hold the update back: a version being swapped in
+/// (the old one already in the trash, the new one not yet asked for), files
+/// going in or out of the trash, something streamed starting. The page that
+/// started it may be closed long before it is done. While one is held the
+/// update waits, but never longer than `HOLD_LONGEST` for any one.
+#[must_use = "the hold lasts until it is dropped"]
+pub struct Hold(u64);
+
+static HOLDS: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+static HOLD_NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Longer than any such job takes: one stuck past it no longer keeps an
+/// update away.
+const HOLD_LONGEST: Duration = Duration::from_secs(10 * 60);
+
+/// Holds an update's restart back until the result is dropped.
+pub fn hold() -> Hold {
+    let number = HOLD_NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((number, Instant::now()));
+    Hold(number)
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(number, _)| *number != self.0);
+    }
+}
+
+/// Whether something is under way that an update's restart must wait for.
+pub fn held() -> bool {
+    holding(&HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), Instant::now())
+}
+
+fn holding(holds: &[(u64, Instant)], now: Instant) -> bool {
+    holds.iter().any(|(_, since)| now.saturating_duration_since(*since) < HOLD_LONGEST)
 }
 
 fn status_file() -> Option<PathBuf> {
@@ -114,7 +153,7 @@ fn parse(text: &str) -> Option<Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, Status, parse};
+    use super::*;
 
     #[test]
     fn the_updaters_status_is_read_whatever_order_and_extra_lines() {
@@ -142,6 +181,31 @@ mod tests {
         assert_eq!(status("abc").short_version(), "abc");
         assert_eq!(status("").short_version(), "");
         assert_eq!(status("ééééééé").short_version(), "ééééééé");
+    }
+
+    #[test]
+    fn a_job_holds_the_restart_until_it_is_done() {
+        // Other tests' jobs may hold it too: only this one's own is looked at.
+        let holds = |number: u64| HOLDS.lock().unwrap().iter().any(|(held, _)| *held == number);
+        let first = hold();
+        let second = hold();
+        assert!(held() && holds(first.0) && holds(second.0));
+        let number = first.0;
+        drop(first);
+        assert!(!holds(number) && holds(second.0) && held());
+        let number = second.0;
+        drop(second);
+        assert!(!holds(number));
+    }
+
+    #[test]
+    fn a_job_stuck_for_long_no_longer_holds_it() {
+        let now = Instant::now();
+        let started = now.checked_sub(Duration::from_secs(60)).unwrap();
+        assert!(holding(&[(1, started)], now));
+        assert!(holding(&[(1, started)], started + HOLD_LONGEST - Duration::from_secs(1)));
+        assert!(!holding(&[(1, started)], started + HOLD_LONGEST));
+        assert!(!holding(&[], now));
     }
 
     #[test]
