@@ -240,7 +240,7 @@ impl Test {
                 set_stage(Stage::Heard(true));
                 return;
             }
-            let samples = match record(&level, &stop) {
+            let samples = match record(raw_args("pw-record"), TEST_TIME, &level, &stop) {
                 Some(samples) if !samples.is_empty() => samples,
                 _ => {
                     level.store(0, Ordering::Relaxed);
@@ -251,7 +251,7 @@ impl Test {
             let heard = peaks(&samples).any(|peak| peak >= HEARD);
             if !stop.load(Ordering::Relaxed) {
                 set_stage(Stage::Playing);
-                play(&samples, &level, &stop);
+                play(raw_args("pw-play"), &samples, &level, &stop);
             }
             level.store(0, Ordering::Relaxed);
             set_stage(Stage::Heard(heard));
@@ -296,21 +296,41 @@ fn raw_args(program: &str) -> Command {
     command
 }
 
-/// Records `TEST_TIME` from the default mic, the meter following.
-fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
-    let mut child = raw_args("pw-record").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let mut samples: Vec<i16> = Vec::with_capacity(RATE * TEST_TIME.as_secs() as usize);
-    let mut bytes = [0u8; SLICE * 2];
+/// Records `time` from the default mic (`command` is pw-record), the meter
+/// following. The reading is done on a thread of its own and waited for
+/// only until the time is up: pw-record can sit there sending nothing (a
+/// Bluetooth headset that cannot switch to its mic, the radio's one call
+/// link taken by the phone), and a test that never ended would keep the
+/// headset on its mic, at call quality, until the home screen restarted.
+fn record(mut command: Command, time: Duration, level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let Some(mut out) = child.stdout.take() else {
+        stop_child(&mut child);
+        return None;
+    };
+    let (send, receive) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Ends when pw-record does, or is stopped below.
+    std::thread::spawn(move || {
+        let mut bytes = [0u8; SLICE * 2];
+        while let Ok(read) = out.read(&mut bytes) {
+            if read == 0 || send.send(bytes[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut samples: Vec<i16> = Vec::with_capacity(RATE * time.as_secs() as usize);
     let started = Instant::now();
     let mut odd: Option<u8> = None;
-    while started.elapsed() < TEST_TIME && !stop.load(Ordering::Relaxed) {
-        let read = match out.read(&mut bytes) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
+    while !stop.load(Ordering::Relaxed) {
+        let Some(left) = time.checked_sub(started.elapsed()) else { break };
+        // A short wait at a time, so a stop is seen soon.
+        let bytes = match receive.recv_timeout(left.min(Duration::from_millis(100))) {
+            Ok(bytes) => bytes,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let mut chunk: Vec<u8> = odd.take().into_iter().collect();
-        chunk.extend_from_slice(&bytes[..read]);
+        chunk.extend_from_slice(&bytes);
         if chunk.len() % 2 == 1 {
             odd = chunk.pop();
         }
@@ -324,11 +344,21 @@ fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
     Some(samples)
 }
 
-/// Plays `samples` to the default output, the meter following the part
-/// being heard.
-fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
-    let Ok(mut child) = raw_args("pw-play").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
-    let Some(mut input) = child.stdin.take() else { return };
+/// How long after its end playing back is waited for before pw-play is
+/// stopped: what it buffers, and a slow start, but not for ever.
+const PLAY_SLACK: Duration = Duration::from_secs(2);
+
+/// Plays `samples` to the default output (`command` is pw-play), the meter
+/// following the part being heard. pw-play is stopped if it has not
+/// finished a little after the end, or the test is stopped: one that does
+/// not take its input (no output to play to) would otherwise hold the
+/// writing thread, and this one, for ever.
+fn play(mut command: Command, samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
+    let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+    let Some(mut input) = child.stdin.take() else {
+        stop_child(&mut child);
+        return;
+    };
     let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
     // Written all at once on a thread: pw-play takes it in as it plays.
     let writer = std::thread::spawn(move || {
@@ -337,21 +367,21 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
     let peaks: Vec<f32> = peaks(samples).collect();
     let started = Instant::now();
     let length = Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
-    while started.elapsed() < length + Duration::from_millis(300) && !stop.load(Ordering::Relaxed) {
+    let mut finished = false;
+    while started.elapsed() < length + PLAY_SLACK && !stop.load(Ordering::Relaxed) {
         let at = (started.elapsed().as_secs_f32() * RATE as f32 / SLICE as f32) as usize;
         level.store(shown(peaks.get(at).copied().unwrap_or(0.)).to_bits(), Ordering::Relaxed);
         if matches!(child.try_wait(), Ok(Some(_))) {
+            finished = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    let _ = writer.join();
-    if stop.load(Ordering::Relaxed) {
+    // Stopping it first ends a write it is not taking.
+    if !finished {
         stop_child(&mut child);
-    } else {
-        // Let it finish what it has; it ends once its input does.
-        let _ = child.wait();
     }
+    let _ = writer.join();
 }
 
 fn stop_child(child: &mut Child) {
@@ -464,6 +494,43 @@ mod tests {
         assert!((read[0] - 0.25).abs() < 1e-3 && (read[1] - 1.).abs() < 1e-6);
         assert!((shown(0.25) - 0.5).abs() < 1e-6);
         assert_eq!(peaks(&[]).count(), 0);
+    }
+
+    #[test]
+    fn a_recorder_that_sends_nothing_is_stopped_on_time() {
+        let (level, stop) = (AtomicU32::new(0), AtomicBool::new(false));
+        let mut silent = Command::new("sleep");
+        silent.arg("30");
+        let started = Instant::now();
+        assert_eq!(record(silent, Duration::from_millis(300), &level, &stop), Some(Vec::new()));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // One that sends: what it sent, kept whole across reads.
+        let mut sending = Command::new("printf");
+        sending.arg(r"\x01\x00\xff\x7f\x00");
+        assert_eq!(record(sending, Duration::from_secs(5), &level, &stop), Some(vec![1, i16::MAX]));
+        // Stopped (the panel closed): it ends soon, not at the end of the time.
+        stop.store(true, Ordering::Relaxed);
+        let mut silent = Command::new("sleep");
+        silent.arg("30");
+        let started = Instant::now();
+        record(silent, Duration::from_secs(30), &level, &stop);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_player_that_takes_nothing_is_stopped() {
+        let (level, stop) = (AtomicU32::new(0), AtomicBool::new(false));
+        // More than a pipe holds, to a program that never reads it.
+        let samples = vec![0i16; RATE];
+        let mut deaf = Command::new("sleep");
+        deaf.arg("30");
+        let started = Instant::now();
+        play(deaf, &samples, &level, &stop);
+        assert!(started.elapsed() < Duration::from_secs(1) + PLAY_SLACK + Duration::from_secs(1));
+        // One that takes it all and ends is not waited on further.
+        let started = Instant::now();
+        play(Command::new("cat"), &samples[..RATE / 10], &level, &stop);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
