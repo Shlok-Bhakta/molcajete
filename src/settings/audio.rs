@@ -113,12 +113,19 @@ pub fn icon(friendly: &str) -> Icon {
 }
 
 pub fn read() -> Result<Audio, String> {
-    let outputs = parse_status(&run::read("wpctl", &["status"])?);
+    let mut outputs = parse_status(&run::read("wpctl", &["status"])?);
     // The level by the output's id, so the two are of the same output even
     // if the sound moves between reads.
     let volume_of = default_output(|| outputs.clone());
     let level = volume_of.and_then(|id| parse_volume(&run::read("wpctl", &["get-volume", &id.to_string()]).ok()?));
     let (volume, muted) = level.unwrap_or((0., false));
+    // The one shown as in use is the one the level is of, should the sound
+    // have moved between the two reads.
+    if let Some(id) = volume_of {
+        for output in &mut outputs {
+            output.default = output.id == id;
+        }
+    }
     Ok(Audio { outputs, volume, muted, volume_of: volume_of.filter(|_| level.is_some()), headset_mic: true, ..Default::default() })
 }
 
@@ -183,15 +190,17 @@ pub const MOVED: &str = "The sound went to another output";
 /// from; with none known, nothing is set. A headset that drops
 /// hands the sound to the TV, and until the next read shows the TV's own
 /// level, a press would set the TV a step from the headset's: at night, a
-/// step down from a headset at 100 is the TV at 95. Its id is checked rather
-/// than set by id, since PipeWire gives a gone node's id to the next one.
-fn still_default(of: Option<u32>) -> Result<(), String> {
+/// step down from a headset at 100 is the TV at 95. What to set is then the
+/// id just checked, not the default, which could change again meanwhile.
+/// The id is only good just after the check: PipeWire gives a gone node's
+/// id to the next one, so it is not kept.
+fn still_default(of: Option<u32>) -> Result<String, String> {
     if run::dry() {
-        return Ok(());
+        return Ok("@DEFAULT_AUDIO_SINK@".into());
     }
     let outputs = || parse_status(&run::read("wpctl", &["status"]).unwrap_or_default());
     match (of, default_output(outputs)) {
-        (Some(of), Some(now)) if now == of => Ok(()),
+        (Some(of), Some(now)) if now == of => Ok(now.to_string()),
         _ => Err(MOVED.into()),
     }
 }
@@ -199,13 +208,13 @@ fn still_default(of: Option<u32>) -> Result<(), String> {
 /// Sets the volume of `of`, the output it was read from, while it is still
 /// the default.
 pub fn set_volume(of: Option<u32>, volume: f32) -> Result<String, String> {
-    still_default(of)?;
-    run::change("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &volume_arg(volume)], None)
+    let output = still_default(of)?;
+    run::change("wpctl", &["set-volume", "-l", "1.0", &output, &volume_arg(volume)], None)
 }
 
 pub fn set_mute(of: Option<u32>, muted: bool) -> Result<String, String> {
-    still_default(of)?;
-    run::change("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }], None)
+    let output = still_default(of)?;
+    run::change("wpctl", &["set-mute", &output, if muted { "1" } else { "0" }], None)
 }
 
 pub fn set_default(id: u32) -> Result<String, String> {
