@@ -127,7 +127,7 @@ pub(super) struct Quick {
     confirm: Option<(Row, Instant)>,
     /// The volume to set next, taken by a thread of its own, so holding a
     /// direction sends one change at a time instead of a pile of them.
-    volume_wanted: Arc<Mutex<Option<f32>>>,
+    volume_wanted: Arc<Mutex<Option<audio::OutputLevel>>>,
     /// The same for the phone's level: its streams and the level.
     phone_wanted: Arc<Mutex<Option<PhoneLevel>>>,
     /// The same for the mic's.
@@ -222,10 +222,13 @@ impl Home {
         let alive = Arc::new(AtomicBool::new(true));
         let volume_wanted = Arc::new(Mutex::new(None));
         {
-            let (wanted, alive) = (volume_wanted.clone(), alive.clone());
+            let (wanted, alive, events) = (volume_wanted.clone(), alive.clone(), self.events.clone());
             std::thread::spawn(move || {
-                volume_loop(wanted, alive, |volume| {
-                    let _ = audio::set_volume(volume);
+                volume_loop(wanted, alive.clone(), |(of, volume): audio::OutputLevel| {
+                    // Sound that went elsewhere meanwhile: its own level is read.
+                    if audio::set_volume(of, volume).is_err_and(|error| error == audio::MOVED) {
+                        let _ = events.unbounded_send(Event::QuickAudio(alive.clone(), audio::read_all()));
+                    }
                 })
             });
         }
@@ -346,10 +349,9 @@ impl Home {
         };
         // Just changed here: keep the volume as set, the read may be older.
         // Not when the sound went elsewhere: the new output has its own.
-        let output = |audio: &audio::Audio| audio.outputs.iter().find(|output| output.default).map(|output| output.id);
         if let (Some(old), Some(at)) = (&quick.audio, quick.volume_changed)
             && at.elapsed() < VOLUME_SETTLE
-            && output(old) == output(&audio)
+            && old.volume_of == audio.volume_of
         {
             audio.volume = old.volume;
             audio.muted = old.muted;
@@ -430,15 +432,16 @@ impl Home {
                                 return;
                             };
                             // Turning it up means wanting to hear it.
+                            let of = audio.volume_of;
                             if step > 0 && audio.muted {
                                 audio.muted = false;
-                                std::thread::spawn(|| audio::set_mute(false));
+                                std::thread::spawn(move || audio::set_mute(of, false));
                             }
                             // Only a change is set: up while muted above 100
                             // unmutes and leaves the volume where it was.
                             if to != audio.volume {
                                 audio.volume = to;
-                                *quick.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(to);
+                                *quick.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((of, to));
                             }
                             quick.volume_changed = Some(now);
                             sound::play(Sound::Move);
@@ -447,9 +450,9 @@ impl Home {
                     Row::Mute => {
                         if let Some(audio) = quick.audio.as_mut() {
                             audio.muted = !audio.muted;
-                            let muted = audio.muted;
+                            let (of, muted) = (audio.volume_of, audio.muted);
                             quick.volume_changed = Some(now);
-                            std::thread::spawn(move || audio::set_mute(muted));
+                            std::thread::spawn(move || audio::set_mute(of, muted));
                             sound::play(Sound::Select);
                         }
                     }

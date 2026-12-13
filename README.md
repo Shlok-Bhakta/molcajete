@@ -72,6 +72,10 @@ the home button still brings you back here first. Up and down pick a row;
 left and right change it.
 
 - **Volume** in steps of 5, and **Mute**. Turning the volume up unmutes.
+  A press changes the output whose volume is shown, and only while it is
+  still the one in use: when a headset drops and the sound goes back to the
+  TV, a press before the TV's own volume has been read changes nothing
+  (rather than set the TV a step from the headset's level) and reads it.
 - **Sound to:** where the sound goes, when there is more than one output,
   such as the TV and a Bluetooth headset that is connected. The sound is
   read again every few seconds while the panel is up, so a headset that

@@ -115,7 +115,8 @@ pub struct Settings {
     volume: Option<(f32, Instant)>,
     /// The same for the TV's own volume.
     tv_volume: Option<(u8, Instant)>,
-    volume_wanted: Arc<Mutex<Option<f32>>>,
+    /// The volume to set next, and the output it was read from.
+    volume_wanted: Arc<Mutex<Option<audio::OutputLevel>>>,
     /// Choices set here and not read back yet (charge limit, performance).
     /// By the words of the choice, since the choices can change under it.
     chosen: Vec<(Key, String, Instant)>,
@@ -194,8 +195,8 @@ impl Settings {
         stats::start(self.alive.clone(), self.stats.clone(), move || send(Update::Stats));
         let (send, alive, refresh, shown) = (self.send.clone(), self.alive.clone(), self.refresh.clone(), self.shown.clone());
         let _ = std::thread::Builder::new().name("settings-read".into()).spawn(move || read_loop(send, alive, refresh, shown));
-        let (wanted, alive) = (self.volume_wanted.clone(), self.alive.clone());
-        let _ = std::thread::Builder::new().name("settings-volume".into()).spawn(move || volume_loop(wanted, alive));
+        let (wanted, alive, refresh) = (self.volume_wanted.clone(), self.alive.clone(), self.refresh.clone());
+        let _ = std::thread::Builder::new().name("settings-volume".into()).spawn(move || volume_loop(wanted, alive, refresh));
     }
 
     /// Opens straight at a section, for screenshots: "network", or
@@ -305,6 +306,16 @@ impl Settings {
             Update::Bluetooth(bluetooth) => self.state.bluetooth = Some(bluetooth),
             Update::Audio(audio) => {
                 // A read from before the last change here would undo the slider.
+                // Not when the sound went elsewhere (a headset dropped): the
+                // level set here was the other output's, and the new one's
+                // own shows, and is the one the next press steps from.
+                let was_of = match &self.state.audio {
+                    Some(Ok(old)) => old.volume_of,
+                    _ => None,
+                };
+                if audio.as_ref().is_ok_and(|audio| audio.volume_of != was_of) {
+                    self.volume = None;
+                }
                 let settling = self.volume.is_some_and(|(_, at)| at.elapsed() < VOLUME_SETTLE);
                 let mut audio = audio;
                 if settling
@@ -557,12 +568,15 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
 
 /// Sets the volume to the latest wanted, so holding a direction sends one
 /// change at a time instead of a pile of them.
-fn volume_loop(wanted: Arc<Mutex<Option<f32>>>, alive: Arc<AtomicBool>) {
+fn volume_loop(wanted: Arc<Mutex<Option<audio::OutputLevel>>>, alive: Arc<AtomicBool>, refresh: Arc<AtomicU32>) {
     while alive.load(Ordering::Relaxed) {
         let next = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         match next {
-            Some(volume) => {
-                let _ = audio::set_volume(volume);
+            Some((of, volume)) => {
+                // Sound that went elsewhere meanwhile: its own level is read.
+                if audio::set_volume(of, volume).is_err_and(|error| error == audio::MOVED) {
+                    refresh.fetch_or(part::AUDIO, Ordering::Relaxed);
+                }
             }
             None => std::thread::sleep(Duration::from_millis(40)),
         }
