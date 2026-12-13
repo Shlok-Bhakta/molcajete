@@ -326,6 +326,7 @@ fn fresh_id(now: u64) -> String {
 /// its files move. Either all of it goes in or, as far as it can be undone,
 /// nothing does.
 pub fn put(target: &Target, sonarr: &crate::requests::servers::Server, radarr: &crate::requests::servers::Server) -> Result<Entry, String> {
+    let _hold = crate::update::hold();
     if target.paths.is_empty() {
         return Err("There are no files for it on this machine".into());
     }
@@ -420,6 +421,7 @@ pub struct Restored {
 /// since, and has Sonarr or Radarr watch for it again. Files whose place
 /// has been taken (downloaded again since) stay in the trash.
 pub fn restore(entry: &Entry, sonarr: &crate::requests::servers::Server, radarr: &crate::requests::servers::Server) -> Result<Restored, String> {
+    let _hold = crate::update::hold();
     let _busy = busy();
     // As it is now: the sweep or another job may have changed it.
     let entry = &current(entry)?;
@@ -477,6 +479,7 @@ fn delete_now_locked(entry: &Entry) -> Result<(), String> {
 
 /// Deletes an entry and its files for good.
 pub fn delete(entry: &Entry) -> Result<(), String> {
+    let _hold = crate::update::hold();
     let _busy = busy();
     delete_now_locked(entry)
 }

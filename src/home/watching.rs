@@ -9,6 +9,8 @@ use crate::watch::{self, Step, What};
 /// How often the notice is put up again while it starts, so it does not
 /// time out.
 const KEEP_UP: Duration = Duration::from_secs(3);
+/// The longest the notice is kept up for one watch.
+const KEEP_UP_LONGEST: Duration = Duration::from_secs(10 * 60);
 
 /// What is starting: its watch number, name, the step it is on, and since when.
 pub(super) struct Watching {
@@ -39,7 +41,9 @@ impl Home {
             loop {
                 cx.background_executor().timer(KEEP_UP).await;
                 let going = this.update(cx, |home, cx| {
-                    let going = home.watching.as_ref().is_some_and(|watching| watching.number == number);
+                    // Not for ever: a notice kept up holds an update's restart
+                    // back, and one stuck watch must not keep updates away.
+                    let going = home.watching.as_ref().is_some_and(|watching| watching.number == number && watching.since.elapsed() < KEEP_UP_LONGEST);
                     if going {
                         home.watch_notice();
                         cx.notify();
@@ -75,8 +79,11 @@ impl Home {
                 self.show_notice(format!("Starting {}", watching.name), "Here it comes", LAVENDER);
                 let events = self.events.clone();
                 std::thread::spawn(move || {
+                    // Ready, and about to play: not the moment to restart,
+                    // until it is playing (the hold goes with the event).
+                    let hold = crate::update::hold();
                     let _ = events.unbounded_send(match jellyfin::item(&session, &id) {
-                        Ok(media) => Event::WatchReady(number, Box::new(media)),
+                        Ok(media) => Event::WatchReady(number, Box::new(media), hold),
                         Err(error) => Event::Failed(error),
                     });
                 });

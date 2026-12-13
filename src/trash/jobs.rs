@@ -64,6 +64,8 @@ pub fn throw_away(session: &Session, ask: &Ask) -> Result<Entry, String> {
 /// for it (`hold` false: another version of it is on its way), and with
 /// `files` when already read. The entry, and the files as read.
 pub fn put_away(session: &Session, ask: &Ask, hold: bool, files: Option<jellyfin::Files>) -> Result<(Entry, jellyfin::Files), String> {
+    // From the first lookup to Jellyfin told: an update's restart waits.
+    let _hold = crate::update::hold();
     hands_off()?;
     let files = match files {
         Some(files) => files,
@@ -89,6 +91,7 @@ pub fn put_away(session: &Session, ask: &Ask, hold: bool, files: Option<jellyfin
 
 /// Takes `entry` out of the trash, back where it was.
 pub fn take_out(entry: &Entry) -> Result<Restored, String> {
+    let _hold = crate::update::hold();
     hands_off()?;
     let (sonarr, radarr) = arrs();
     let restored = super::restore(entry, &sonarr, &radarr)?;

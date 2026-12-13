@@ -24,6 +24,7 @@ pub enum Stop {
 
 /// Does it; what to say.
 pub fn stop(download: &Download, servers: &Servers, how: Stop) -> Result<String, String> {
+    let _hold = crate::update::hold();
     let another = how == Stop::Another;
     if download.queued.is_empty() {
         if another {

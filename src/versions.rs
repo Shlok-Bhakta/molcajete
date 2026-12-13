@@ -531,6 +531,7 @@ pub fn client(clients: &Value, tags: &Value, stream: bool) -> Option<u64> {
 /// sent to be streamed or downloaded. If it cannot be sent, what was there
 /// comes back.
 pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stream: bool) -> Result<String, String> {
+    let _hold = crate::update::hold();
     let service = server(found.place.service);
     let name = found.place.service.name();
     let clients = api::call(&service, "GET", "/api/v3/downloadclient", None).map_err(|error| format!("{name}: {error}"))?;
