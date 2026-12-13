@@ -386,10 +386,6 @@ struct Stacking {
     /// it was first seen.
     known: std::collections::HashMap<u64, (bool, bool)>,
     seen: std::collections::HashMap<u64, Instant>,
-    /// Each window's app id and title at the last look, and the windows
-    /// that closed lately, with when they were seen gone.
-    names: std::collections::HashMap<u64, (String, String)>,
-    gone: Vec<(u64, String, String, Instant)>,
     /// The highest id in the first look. The compositor lists the windows
     /// already open newest first, and then each new one as it opens.
     first: Option<u64>,
@@ -404,28 +400,23 @@ impl Stacking {
         self.order.retain(|id| windows.iter().any(|toplevel| toplevel.id == *id));
         self.known.retain(|id, _| windows.iter().any(|toplevel| toplevel.id == *id));
         self.seen.retain(|id, _| windows.iter().any(|toplevel| toplevel.id == *id));
-        let now = Instant::now();
-        let closed: Vec<u64> = self.names.keys().filter(|id| !windows.iter().any(|toplevel| toplevel.id == **id)).copied().collect();
-        for id in closed {
-            if let Some((app_id, title)) = self.names.remove(&id) {
-                self.gone.push((id, app_id, title, now));
-            }
-        }
-        self.gone.retain(|(.., at)| now.duration_since(*at) < Duration::from_secs(30));
         let first = *self.first.get_or_insert_with(|| windows.iter().map(|toplevel| toplevel.id).max().unwrap_or(0));
         // Newer is larger: the first look's windows came newest first.
         let age = |id: u64| if id <= first { -(id as i128) } else { id as i128 };
         // First, as they were asked for, before anything new this look.
         // The window `toplevel::act` picked: the newest that matches. One
         // minimized, or not seen before, comes forward with a word in the
-        // list, below.
+        // list, below. Should a newer one alike have closed about when it
+        // was asked for, which of the two was raised cannot be told from
+        // here: this one is, erring toward the home screen not counting as
+        // in front (the home button brings it back) rather than taking
+        // presses behind a game.
         for (target, at) in asked {
-            let matches = |app_id: &str, title: &str| app_id == target.app_id && target.title.as_ref().is_none_or(|wanted| wanted == title);
-            let picked = windows.iter().filter(|toplevel| matches(&toplevel.app_id, &toplevel.title)).max_by_key(|toplevel| age(toplevel.id));
-            // A newer one that closed since it was asked for was the one
-            // brought forward, not this one: nothing of it is left on top.
-            let newer_gone = |id: u64| self.gone.iter().any(|(gone, app_id, title, when)| *when >= *at && age(*gone) > age(id) && matches(app_id, title));
-            if let Some(toplevel) = picked.filter(|toplevel| !toplevel.minimized && self.known.contains_key(&toplevel.id) && !newer_gone(toplevel.id)) {
+            let picked = windows
+                .iter()
+                .filter(|toplevel| toplevel.app_id == target.app_id && target.title.as_ref().is_none_or(|title| &toplevel.title == title))
+                .max_by_key(|toplevel| age(toplevel.id));
+            if let Some(toplevel) = picked.filter(|toplevel| !toplevel.minimized && self.known.contains_key(&toplevel.id)) {
                 self.raise(toplevel.id);
             }
             // Windows that opened after it was asked for, seen before this
@@ -436,9 +427,9 @@ impl Stacking {
                 self.raise(id);
             }
         }
+        let now = Instant::now();
         for toplevel in windows {
             self.seen.entry(toplevel.id).or_insert(now);
-            self.names.insert(toplevel.id, (toplevel.app_id.clone(), toplevel.title.clone()));
             let raise = match self.known.insert(toplevel.id, (toplevel.minimized, toplevel.active)) {
                 // Opened minimized (Steam's pop-ups by a window rule): at the bottom.
                 None if toplevel.minimized => {
@@ -846,25 +837,6 @@ mod tests {
         ]);
         let (home, game) = (Some(HOME_APP_ID.to_string()), Some("steam_app_1".to_string()));
         assert_eq!(tops, [home.clone(), game.clone(), game.clone(), home.clone(), game, home]);
-    }
-
-    #[test]
-    fn the_window_brought_forward_closing_before_it_is_taken_in_raises_no_other() {
-        let home = toplevel(1, HOME_APP_ID, true, false);
-        let older = toplevel(2, "steam_app_1", false, false);
-        let newer = toplevel(3, "steam_app_1", false, false);
-        let mut stacking = Stacking::default();
-        let mut top = |windows: &[Toplevel], asked: &[(Match, std::time::Instant)]| stacking.see(windows, asked).map(|top| top.id);
-        top(std::slice::from_ref(&home), &[]);
-        top(&[home.clone(), older.clone()], &[]);
-        // The newer window opens, then Home is asked forward over both.
-        assert_eq!(top(&[home.clone(), older.clone(), newer.clone()], &[]), Some(3));
-        assert_eq!(top(&[home.clone(), older.clone(), newer], &[(Match::app(HOME_APP_ID), std::time::Instant::now())]), Some(1));
-        // The game is asked for: its newest window is brought forward and
-        // closes at once, both before the window thread looks again. The
-        // older one, still behind Home, is not raised in its place.
-        let asked = std::time::Instant::now();
-        assert_eq!(top(&[home, older], &[(Match::app("steam_app_1"), asked)]), Some(1));
     }
 
     #[test]
