@@ -120,6 +120,9 @@ pub(super) struct Quick {
     phone_changed: Option<Instant>,
     /// The mic's level was just changed here.
     mic_changed: Option<Instant>,
+    /// Another mic was just picked (its id): until its own level is read,
+    /// the Mic row's level is the old mic's, so the row takes no presses.
+    mic_switching: Option<(u32, Instant)>,
     /// The mic test, once started; kept after it ends to say what it heard.
     test: Option<mic::Test>,
     /// When "Sleep now", or the phone row on a call (to hang up), was
@@ -281,6 +284,7 @@ impl Home {
             volume_changed: None,
             phone_changed: None,
             mic_changed: None,
+            mic_switching: None,
             test: None,
             confirm: None,
             volume_wanted,
@@ -370,6 +374,13 @@ impl Home {
         {
             audio.mics.volume = old.mics.volume;
             audio.mics.muted = old.mics.muted;
+        }
+        // The picked mic's own level has come, or the switch is taken as
+        // failed after a while.
+        if let Some((id, at)) = quick.mic_switching
+            && (audio.mics.current().is_some_and(|mic| mic.id == id) || at.elapsed() > VOLUME_SETTLE * 2)
+        {
+            quick.mic_switching = None;
         }
         // A first A to hang up was for the call shown then: another call
         // (one on hold taking its place) needs its own.
@@ -469,6 +480,7 @@ impl Home {
                         }
                     }
                     Row::Phone => self.phone_press(nav, step, now),
+                    Row::Mic if quick.mic_switching.is_some() => sound::play(Sound::Bump),
                     Row::Mic => {
                         if let Some(mics) = quick.audio.as_mut().map(|audio| &mut audio.mics) {
                             if nav == Nav::Select {
@@ -499,8 +511,12 @@ impl Home {
                         if let Some(audio) = quick.audio.as_mut()
                             && let Some(id) = mic::switch(&mut audio.mics.mics, step)
                         {
-                            // The new mic's own level comes back with the read.
+                            // The new mic's own level comes back with the
+                            // read; a level still waiting to be set was the
+                            // old mic's.
                             quick.mic_changed = None;
+                            quick.mic_switching = Some((id, now));
+                            *quick.mic_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                             // A test of the old mic says nothing of the new one.
                             quick.test = None;
                             let (events, panel) = (self.events.clone(), quick.alive.clone());

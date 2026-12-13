@@ -103,11 +103,18 @@ pub fn parse_dump(text: &str, skip: &[u32]) -> Mics {
         let default = default_name.is_some() && props(node)["node.name"].as_str() == default_name.as_deref();
         if default {
             (mics.volume, mics.muted) = level(&node["info"]["params"]).unwrap_or((1., false));
-            mics.linked = sources
-                .iter()
-                .filter(|other| real(other) && props(other)["device.id"] == props(node)["device.id"])
-                .filter_map(|other| id(other))
-                .collect();
+            let linked: Vec<&&Value> =
+                sources.iter().filter(|other| real(other) && props(other)["device.id"] == props(node)["device.id"]).collect();
+            // What gets through is the quieter of the two: a real source at
+            // 0 or muted sends silence whatever the front one says. Shown
+            // that way, turning it up or unmuting sets both again.
+            for other in &linked {
+                if let Some((volume, muted)) = level(&other["info"]["params"]) {
+                    mics.volume = mics.volume.min(volume);
+                    mics.muted |= muted;
+                }
+            }
+            mics.linked = linked.iter().filter_map(|other| id(other)).collect();
         }
         mics.mics.push(Mic { id: node_id, name: name.to_string(), default });
     }
@@ -300,17 +307,29 @@ fn raw_args(program: &str) -> Command {
 fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
     let mut child = raw_args("pw-record").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut out = child.stdout.take()?;
+    // Read on a thread of its own, so a recorder that sends nothing (a
+    // headset still switching to its mic) cannot hold up the deadline or a
+    // closed panel: the child is killed on time either way, which ends it.
+    let (chunks, read) = std::sync::mpsc::channel::<Vec<u8>>();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = [0u8; SLICE * 2];
+        while let Ok(count @ 1..) = out.read(&mut bytes) {
+            if chunks.send(bytes[..count].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
     let mut samples: Vec<i16> = Vec::with_capacity(RATE * TEST_TIME.as_secs() as usize);
-    let mut bytes = [0u8; SLICE * 2];
     let started = Instant::now();
     let mut odd: Option<u8> = None;
     while started.elapsed() < TEST_TIME && !stop.load(Ordering::Relaxed) {
-        let read = match out.read(&mut bytes) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
+        let bytes = match read.recv_timeout(Duration::from_millis(40)) {
+            Ok(bytes) => bytes,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let mut chunk: Vec<u8> = odd.take().into_iter().collect();
-        chunk.extend_from_slice(&bytes[..read]);
+        chunk.extend_from_slice(&bytes);
         if chunk.len() % 2 == 1 {
             odd = chunk.pop();
         }
@@ -321,6 +340,7 @@ fn record(level: &AtomicU32, stop: &AtomicBool) -> Option<Vec<i16>> {
         samples.extend(new);
     }
     stop_child(&mut child);
+    let _ = reader.join();
     Some(samples)
 }
 
@@ -345,13 +365,11 @@ fn play(samples: &[i16], level: &AtomicU32, stop: &AtomicBool) {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+    // Played through (or the panel closed): stopped before the writer is
+    // waited for, since a writer blocked on a stalled pw-play only ends once
+    // its pipe closes.
+    stop_child(&mut child);
     let _ = writer.join();
-    if stop.load(Ordering::Relaxed) {
-        stop_child(&mut child);
-    } else {
-        // Let it finish what it has; it ends once its input does.
-        let _ = child.wait();
-    }
 }
 
 fn stop_child(child: &mut Child) {
@@ -410,10 +428,19 @@ mod tests {
                 (89, "MOMENTUM 4", true),
             ]
         );
-        assert!((mics.volume - 0.8).abs() < 1e-3);
+        // The headset's real mic is at 0: that is what gets through.
+        assert_eq!(mics.volume, 0.);
         assert!(mics.muted);
         assert_eq!(mics.linked, vec![82]);
         assert!(silent(&mics));
+        // At 50 and unmuted it caps the front one's 80; muted, it mutes it.
+        let mut dump = dump();
+        dump[2]["info"]["params"]["Props"][0]["mute"] = json!(false);
+        dump[3]["info"]["params"]["Props"][0]["channelVolumes"] = json!([0.125]);
+        let mics = parse_dump(&dump.to_string(), &[120]);
+        assert!((mics.volume - 0.5).abs() < 1e-3 && !mics.muted);
+        dump[3]["info"]["params"]["Props"][0]["mute"] = json!(true);
+        assert!(parse_dump(&dump.to_string(), &[120]).muted);
     }
 
     #[test]
