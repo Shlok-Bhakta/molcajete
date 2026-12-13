@@ -6,21 +6,25 @@
 //! copy taking screenshots must never turn off the Wi-Fi or shut the machine
 //! down.
 
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{process::Command, time::Duration};
 
 /// The longest a read may take. bluetoothctl waits for ever for a bluetoothd
 /// that is not running, and the page reads everything on one thread: one
 /// read that never ends would leave every section as it was first read.
 const READ_TIME: Duration = Duration::from_secs(15);
 
+/// The longest a change may take, past the longest any is asked to wait for
+/// itself (`nmcli -w 45`, `bluetoothctl --timeout 20`). wpctl waits for ever
+/// for a PipeWire that stopped answering, bluetoothctl for a bluetoothd that
+/// is not running, wlr-randr for a stuck compositor: without a limit the
+/// row said "Turning on…" for good, and each press left one more thread and
+/// process waiting.
+const CHANGE_TIME: Duration = Duration::from_secs(90);
+
 /// Runs `program` with `args` and returns what it printed, or what went
 /// wrong. Output is in English whatever the locale, since it is parsed.
 pub fn read(program: &str, args: &[&str]) -> Result<String, String> {
-    output(program, args, None, Some(READ_TIME))
+    output(program, args, None, READ_TIME)
 }
 
 /// Runs a command that changes the machine, with `input` on its standard
@@ -30,7 +34,7 @@ pub fn change(program: &str, args: &[&str], input: Option<&str>) -> Result<Strin
         eprintln!("molcajete: settings would run: {program} {}", shown(args));
         return Ok(String::new());
     }
-    output(program, args, input, None)
+    output(program, args, input, CHANGE_TIME)
 }
 
 /// A change that is given up on, and stopped, after `limit`: the error then
@@ -40,7 +44,7 @@ pub fn change_within(program: &str, args: &[&str], limit: Duration) -> Result<St
         eprintln!("molcajete: settings would run: {program} {}", shown(args));
         return Ok(String::new());
     }
-    output(program, args, None, Some(limit))
+    output(program, args, None, limit)
 }
 
 /// What a command given up on after its time limit says.
@@ -57,12 +61,11 @@ pub fn change_all(program: &str, args: &[&str]) -> Result<String, String> {
         eprintln!("molcajete: settings would run: {program} {}", shown(args));
         return Ok(String::new());
     }
-    let out = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("{program}: {error}"))?;
+    let out = match crate::tools::run_within(Command::new(program).args(args).env("LC_ALL", "C"), CHANGE_TIME, None) {
+        Ok(out) => out,
+        Err(crate::tools::Unanswered::TimedOut) => return Err(did_not_answer(program)),
+        Err(crate::tools::Unanswered::NotStarted(error)) => return Err(format!("{program}: {error}")),
+    };
     Ok(strip_ansi(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
 }
 
@@ -85,26 +88,13 @@ fn shown(args: &[&str]) -> String {
 
 /// `limit`: how long to wait before giving up on it and stopping it, with
 /// everything it started (`tools::run_within`).
-fn output(program: &str, args: &[&str], input: Option<&str>, limit: Option<Duration>) -> Result<String, String> {
+fn output(program: &str, args: &[&str], input: Option<&str>, limit: Duration) -> Result<String, String> {
     let mut command = Command::new(program);
     command.args(args).env("LC_ALL", "C");
-    let out = match limit {
-        None => command
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-                    let _ = stdin.write_all(input.as_bytes());
-                }
-                child.wait_with_output()
-            }),
-        Some(limit) => match crate::tools::run_within(&mut command, limit, input.map(str::as_bytes)) {
-            Ok(out) => Ok(out),
-            Err(crate::tools::Unanswered::TimedOut) => return Err(did_not_answer(program)),
-            Err(crate::tools::Unanswered::NotStarted(error)) => Err(error),
-        },
+    let out = match crate::tools::run_within(&mut command, limit, input.map(str::as_bytes)) {
+        Ok(out) => Ok(out),
+        Err(crate::tools::Unanswered::TimedOut) => return Err(did_not_answer(program)),
+        Err(crate::tools::Unanswered::NotStarted(error)) => Err(error),
     }
     .map_err(|error| format!("{program}: {error}"))?;
     let stdout = strip_ansi(&String::from_utf8_lossy(&out.stdout));
@@ -189,7 +179,7 @@ mod tests {
     #[test]
     fn a_read_that_never_ends_gives_up() {
         let start = Instant::now();
-        let limit = Some(Duration::from_millis(200));
+        let limit = Duration::from_millis(200);
         assert_eq!(output("sleep", &["30"], None, limit), Err("sleep did not answer".into()));
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(output("echo", &["hi"], None, limit).as_deref(), Ok("hi\n"));
@@ -197,6 +187,8 @@ mod tests {
         let start = Instant::now();
         assert_eq!(output("sh", &["-c", "exec >&- 2>&-; exec sleep 30"], None, limit), Err("sh did not answer".into()));
         assert!(start.elapsed() < Duration::from_secs(5));
+        // A change's input (a Wi-Fi password) still reaches it.
+        assert_eq!(output("cat", &[], Some("hunter2"), limit).as_deref(), Ok("hunter2"));
     }
 
     #[test]
