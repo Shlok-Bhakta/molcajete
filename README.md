@@ -85,6 +85,16 @@ left and right change it.
   and right set its level in the mix, and A mutes it. While a call rings
   it says who is calling and A answers (the panel opens at it); on a call,
   A twice hangs up.
+- **Mic**: the level of the mic in use, which it names; left and right set
+  it, A mutes it, and turning it up unmutes. Muted or at 0 it turns red and
+  says nobody hears you. A Bluetooth headset's mic has two levels in
+  PipeWire, WirePlumber's own source and the headset's real one (at 0 the
+  real one sends only silence, whatever the other says); both are set.
+- **Mic from**, when there is more than one: which mic is used (PipeWire's
+  default source), as Sound to picks the output.
+- **Test mic**: A records 5 seconds from the mic in use with a meter that
+  moves with your voice, plays them back through the sound output, and
+  says whether it heard anything. A test copy makes up a voice instead.
 - **Headset mic**, while a Bluetooth headset is connected: on (as it starts),
   anything that records, a call or a game's voice chat, switches the headset
   to its mic, and its sound drops to call quality (mono) while it does. Off
@@ -108,7 +118,7 @@ left and right change it.
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
-`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `tv`, `sleepnow`) opens
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `tv`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
 with that many seconds left (in a test copy only), for screenshots. A test
 copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
@@ -641,8 +651,8 @@ a dry one, so none of them can act on the TV's own copy.
 | **Screenshots and tests** (`PREVIEW_`) | |
 | `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
-| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `phone`, `mic`, `sleep`, `tv`, `sleepnow` |
-| `PREVIEW_PHONE` | Made-up sound with a phone and a headset, for quick settings: `playing`, `call`, `ringing`, `nomic` (headset mic off), or anything else for a quiet phone |
+| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `sleep`, `tv`, `sleepnow` |
+| `PREVIEW_PHONE` | Made-up sound with a phone, a headset and two mics, for quick settings: `playing`, `call`, `ringing`, `nomic` (headset mic off), `micmuted`, `micoff` (the mic at 0), or anything else for a quiet phone |
 | `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `tv`, `network:password` |
 | `PREVIEW_REQUESTS` | The Downloads page at a tab (`downloads`, `requests`, `trash`, `servers`) or at a title's page (`title:tv:1396`) |
 | `PREVIEW_SEARCH` | A search open: `apps`, `games`, `jellyfin` or a library's name |
