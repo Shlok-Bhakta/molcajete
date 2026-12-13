@@ -90,8 +90,11 @@ impl Home {
             _ => false,
         };
         if nav == Nav::Keyboard {
-            // Steam has its own keyboard (Steam + X).
-            if !self.screen.steam_in_front() {
+            // Big Picture has its own keyboard. Over a game it is no use:
+            // Steam's keyboard, which a game can open itself when a text
+            // box is picked, typed nothing into a Proton game (Big Walk),
+            // while keys from a keyboard, real or this one's, arrive.
+            if !self.screen.steam_ui_in_front() {
                 self.open_keyboard(cx);
             }
         } else if nav == Nav::HomeButton && self.home_in_front() {
