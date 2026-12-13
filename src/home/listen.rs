@@ -192,6 +192,10 @@ impl Home {
             // Not while something just started is on its way:
             // the new copy would take the TV from it.
             && !windows::handoff_pending()
+            // Nor while work started here is half done on a thread of its
+            // own: a version swapped in, files going in or out of the
+            // trash, something streamed starting (update::hold).
+            && !crate::update::held()
             && self.last_input.elapsed() >= RESTART_AFTER_IDLE
             && self.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3));
         (every, restart)

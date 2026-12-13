@@ -402,8 +402,9 @@ enum Event {
     WatchStep(u64, crate::watch::Step),
     /// Watch number `u64` is in the library (the Jellyfin id) or could not be.
     Watched(u64, Result<String, String>),
-    /// Watch number `u64`'s item, read: play it.
-    WatchReady(u64, Box<jellyfin::Media>),
+    /// Watch number `u64`'s item, read: play it. The hold keeps an update's
+    /// restart back until it has started.
+    WatchReady(u64, Box<jellyfin::Media>, crate::update::Hold),
 }
 
 impl Home {

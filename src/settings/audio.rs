@@ -30,6 +30,9 @@ pub struct Audio {
     /// The default output's volume, 0 to 1 (it can go above 1; shown as 100).
     pub volume: f32,
     pub muted: bool,
+    /// The output `volume` and `muted` were read from: the default then.
+    /// A change made from them goes to it or nowhere (`set_volume`).
+    pub volume_of: Option<u32>,
     /// A phone and a headset over Bluetooth (phone.rs).
     pub bluetooth: phone::Bluetooth,
     /// Whatever records switches a Bluetooth headset to its mic.
@@ -110,9 +113,29 @@ pub fn icon(friendly: &str) -> Icon {
 }
 
 pub fn read() -> Result<Audio, String> {
-    let outputs = parse_status(&run::read("wpctl", &["status"])?);
-    let (volume, muted) = parse_volume(&run::read("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap_or_default()).unwrap_or((0., false));
-    Ok(Audio { outputs, volume, muted, headset_mic: true, ..Default::default() })
+    let mut outputs = parse_status(&run::read("wpctl", &["status"])?);
+    // The level by the output's id, so the two are of the same output even
+    // if the sound moves between reads.
+    let volume_of = default_output(|| outputs.clone());
+    let level = volume_of.and_then(|id| parse_volume(&run::read("wpctl", &["get-volume", &id.to_string()]).ok()?));
+    let (volume, muted) = level.unwrap_or((0., false));
+    // The one shown as in use is the one the level is of, should the sound
+    // have moved between the two reads.
+    if let Some(id) = volume_of {
+        for output in &mut outputs {
+            output.default = output.id == id;
+        }
+    }
+    Ok(Audio { outputs, volume, muted, volume_of: volume_of.filter(|_| level.is_some()), headset_mic: true, ..Default::default() })
+}
+
+/// The output sound goes to now: by `wpctl inspect`, or else the one
+/// `wpctl status` stars (`outputs`, only read if needed).
+fn default_output(outputs: impl FnOnce() -> Vec<Output>) -> Option<u32> {
+    run::read("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])
+        .ok()
+        .and_then(|text| parse_inspect_id(&text))
+        .or_else(|| outputs().into_iter().find(|output| output.default).map(|output| output.id))
 }
 
 /// `read`, with a Bluetooth phone and headset too, for quick settings.
@@ -140,6 +163,7 @@ fn preview(what: &str) -> Audio {
         outputs: vec![output(71, "GA106 High Definition Audio Controller Digital Stereo (HDMI)", false), output(77, "MOMENTUM 4", true)],
         volume: 0.45,
         muted: false,
+        volume_of: Some(77),
         bluetooth: phone::preview(what),
         headset_mic: what != "nomic",
         mics: mic::preview(what),
@@ -151,12 +175,46 @@ pub fn volume_arg(volume: f32) -> String {
     format!("{:.2}", volume.clamp(0., 1.))
 }
 
-pub fn set_volume(volume: f32) -> Result<String, String> {
-    run::change("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &volume_arg(volume)], None)
+/// `wpctl inspect`'s first line: "id 54, type PipeWire:Interface:Node".
+pub fn parse_inspect_id(text: &str) -> Option<u32> {
+    text.lines().next()?.trim().strip_prefix("id ")?.split(',').next()?.trim().parse().ok()
 }
 
-pub fn set_mute(muted: bool) -> Result<String, String> {
-    run::change("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }], None)
+/// A volume to set, and the output it was read from (`Audio::volume_of`).
+pub type OutputLevel = (Option<u32>, f32);
+
+/// What sound went elsewhere says (`set_volume`).
+pub const MOVED: &str = "The sound went to another output";
+
+/// Whether the default output is still `of`, the one a volume was read
+/// from; with none known, nothing is set. A headset that drops
+/// hands the sound to the TV, and until the next read shows the TV's own
+/// level, a press would set the TV a step from the headset's: at night, a
+/// step down from a headset at 100 is the TV at 95. What to set is then the
+/// id just checked, not the default, which could change again meanwhile.
+/// The id is only good just after the check: PipeWire gives a gone node's
+/// id to the next one, so it is not kept.
+fn still_default(of: Option<u32>) -> Result<String, String> {
+    if run::dry() {
+        return Ok("@DEFAULT_AUDIO_SINK@".into());
+    }
+    let outputs = || parse_status(&run::read("wpctl", &["status"]).unwrap_or_default());
+    match (of, default_output(outputs)) {
+        (Some(of), Some(now)) if now == of => Ok(now.to_string()),
+        _ => Err(MOVED.into()),
+    }
+}
+
+/// Sets the volume of `of`, the output it was read from, while it is still
+/// the default.
+pub fn set_volume(of: Option<u32>, volume: f32) -> Result<String, String> {
+    let output = still_default(of)?;
+    run::change("wpctl", &["set-volume", "-l", "1.0", &output, &volume_arg(volume)], None)
+}
+
+pub fn set_mute(of: Option<u32>, muted: bool) -> Result<String, String> {
+    let output = still_default(of)?;
+    run::change("wpctl", &["set-mute", &output, if muted { "1" } else { "0" }], None)
 }
 
 pub fn set_default(id: u32) -> Result<String, String> {
@@ -232,6 +290,13 @@ Settings\n \
     }
 
     #[test]
+    fn the_default_outputs_id() {
+        assert_eq!(parse_inspect_id("id 54, type PipeWire:Interface:Node\n    alsa.card = \"0\"\n"), Some(54));
+        assert_eq!(parse_inspect_id("Object '@DEFAULT_AUDIO_SINK@' not found\n"), None);
+        assert_eq!(parse_inspect_id(""), None);
+    }
+
+    #[test]
     fn volume_is_kept_within_range() {
         assert_eq!(volume_arg(0.654), "0.65");
         assert_eq!(volume_arg(1.4), "1.00");
@@ -245,6 +310,7 @@ Settings\n \
                 icon(&friendly(&output.name));
             }
             parse_volume(&text);
+            parse_inspect_id(&text);
             icon(&friendly(&text));
         }
     }

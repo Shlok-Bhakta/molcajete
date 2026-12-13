@@ -115,10 +115,12 @@ impl Settings {
             return;
         }
         self.volume = Some((to, Instant::now()));
+        let mut of = None;
         if let Some(Ok(audio)) = &mut self.state.audio {
             audio.volume = to;
+            of = audio.volume_of;
         }
-        *self.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(to);
+        *self.volume_wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((of, to));
         // The move sound plays at the new volume: a way to hear it.
         sound::play(Sound::Move);
     }
@@ -280,10 +282,12 @@ impl Settings {
                 }
             }
             Key::Mute => {
+                let mut of = None;
                 if let Some(Ok(audio)) = &mut self.state.audio {
                     audio.muted = !on;
+                    of = audio.volume_of;
                 }
-                self.spawn(key.clone(), String::new(), String::new(), part::AUDIO, Failed::Say, move || audio::set_mute(!on));
+                self.spawn(key.clone(), String::new(), String::new(), part::AUDIO, Failed::Say, move || audio::set_mute(of, !on));
             }
             Key::TvMute => {
                 if let Some(Some((_, muted))) = self.state.tv.as_mut().map(|tv| tv.volume.as_mut()) {

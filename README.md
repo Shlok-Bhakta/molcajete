@@ -72,6 +72,10 @@ the home button still brings you back here first. Up and down pick a row;
 left and right change it.
 
 - **Volume** in steps of 5, and **Mute**. Turning the volume up unmutes.
+  A press changes the output whose volume is shown, and only while it is
+  still the one in use: when a headset drops and the sound goes back to the
+  TV, a press before the TV's own volume has been read changes nothing
+  (rather than set the TV a step from the headset's level) and reads it.
 - **Sound to:** where the sound goes, when there is more than one output,
   such as the TV and a Bluetooth headset that is connected. The sound is
   read again every few seconds while the panel is up, so a headset that
@@ -735,6 +739,14 @@ user agent youtube.com/tv sends it to the desktop site, or sends blurry
 thumbnails; without the rest the player stops at 720p30. Videos play up to
 2160p60, in SDR.
 
+Decoding on the Intel GPU also makes Chrome draw there, and handing an Intel
+buffer straight to the NVIDIA card's screen crashed its driver in the kernel
+and froze the TV. So Chrome uses the Intel GPU only when the compositor runs
+with `WLR_SCENE_DISABLE_DIRECT_SCANOUT=1` (read from labwc's own environment,
+found through the Wayland socket); without it Chrome draws on the NVIDIA card
+and the player stops lower, as on a machine with no Intel GPU, and the session
+log says why.
+
 To sign in, choose Sign in in YouTube's menu: it shows a code and a QR code
 for yt.be/activate, which you open on your phone. That is Google's own sign-in
 for TVs, so a Premium account plays without ads, as on any TV.
@@ -833,7 +845,10 @@ launched is still coming up (for up to a minute), and not while Settings,
 the Downloads page, a details page, a search, the on-screen keyboard or a
 Jellyfin sign-in code is up, nor while a video is open or its last position
 is still being reported, nor while the sleep timer runs or waits for a
-video to stop. Quick settings holds it back too, but only for ten minutes
+video to stop, nor while work started here is still under way after its
+page closed (another version being swapped in, files going in or out of
+the trash, a download being stopped, something streamed starting; up to
+ten minutes each). Quick settings holds it back too, but only for ten minutes
 after the panel was last touched: left open on an idle TV, it does not keep
 updates away. A notice in the top right says what is happening; the
 restart lets any notice stay up three seconds first. The NixOS

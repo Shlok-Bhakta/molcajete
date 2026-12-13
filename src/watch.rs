@@ -141,6 +141,7 @@ fn server(service: Service) -> Server {
 /// play. `number` is from `begin`; `step` hears how it is going. Call it
 /// off the interface thread: it takes about a minute.
 pub fn watch(session: &Session, what: &What, number: u64, step: &(dyn Fn(Step) + Sync)) -> Result<String, String> {
+    let _hold = crate::update::hold();
     step(Step::Finding);
     tidy();
     let service = match what {

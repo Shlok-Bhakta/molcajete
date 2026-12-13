@@ -611,13 +611,14 @@ impl Requests {
                         let waiting = page.info.as_ref().map(|info| info.waiting.clone()).unwrap_or_default();
                         let approve = button == Button::Approve;
                         sound::play(Sound::Select);
-                        if let Some(page) = self.title_mut() {
+                        let page = self.title_mut().map(|page| {
                             page.busy = true;
-                        }
+                            page.id
+                        });
                         let (server, send) = (self.jellyseerr(), self.send.clone());
                         std::thread::spawn(move || {
                             let result = waiting.iter().try_for_each(|request| discover::decide(&server, *request, approve));
-                            send(Update::Decided(key, title, approve, result));
+                            send(Update::Decided(page, key, title, approve, result));
                         });
                     }
                     // Its downloads: the tab, with every page over it closed.
@@ -676,12 +677,41 @@ mod tests {
         assert!(page.pages[0].busy);
         // A second press while it is being sent does nothing.
         page.nav(Nav::Select, false);
-        page.update(Update::Requested((MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
+        let id = page.pages[0].id;
+        page.update(Update::Requested(Some(id), (MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
         assert!(!page.pages[0].busy);
         assert!(page.note.as_ref().is_some_and(|(text, error, _)| text == "Asked for Salt Road" && !error));
         // B closes the title's page, not the Requests page.
         assert_eq!(page.nav(Nav::Back, false), Outcome::Stay);
         assert!(page.title().is_none() && page.closing.is_none());
+    }
+
+    #[test]
+    fn the_same_title_open_twice_is_never_left_asking() {
+        let mut page = page();
+        // The movie, one like it, then the movie again from that one's row.
+        for tmdb_id in [909, 4242, 909] {
+            page.open_title(unknown(MediaType::Movie, tmdb_id));
+            let id = page.pages.last().unwrap().id;
+            if tmdb_id == 909 {
+                page.update(Update::Info(id, Ok(info("movie"))));
+            }
+        }
+        assert_eq!(page.pages.len(), 3);
+        page.nav(Nav::Select, false);
+        page.nav(Nav::Select, false);
+        assert!(page.pages[2].busy && !page.pages[0].busy);
+        let (first, last) = (page.pages[0].id, page.pages[2].id);
+        page.update(Update::Requested(Some(last), (MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
+        assert!(page.pages.iter().all(|page| !page.busy));
+        // Both pages waiting: each answer frees only its own page, so the
+        // other cannot be sent again meanwhile.
+        page.pages[0].busy = true;
+        page.pages[2].busy = true;
+        page.update(Update::Decided(Some(first), (MediaType::Movie, 909), "Salt Road".into(), true, Err("no".into())));
+        assert!(!page.pages[0].busy && page.pages[2].busy);
+        page.update(Update::Decided(Some(last), (MediaType::Movie, 909), "Salt Road".into(), true, Err("no".into())));
+        assert!(page.pages.iter().all(|page| !page.busy));
     }
 
     #[test]

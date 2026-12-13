@@ -13,9 +13,10 @@
 //!   BRAVIA). With a made-up one YouTube takes it for a generic smart TV and
 //!   sends 320x180 thumbnails, stretched across the screen.
 //! - Video decoded on the Intel GPU, through VA-API, when there is one
-//!   (`intel_render_node`). On the NVIDIA card, which drives the screen,
-//!   Chrome cannot decode in hardware, says so when the player asks, and
-//!   the player caps itself (AV1 at 1080p, among others).
+//!   (`intel_render_node`) and the compositor never scans out a client's
+//!   buffer directly (`intel_is_safe`). On the NVIDIA card, which drives the
+//!   screen, Chrome cannot decode in hardware, says so when the player asks,
+//!   and the player caps itself (AV1 at 1080p, among others).
 //! - `youtube/shim.js` in every page: the player asks whether 60 fps (or
 //!   4K, or HDR) plays by adding `framerate=`, `width=` and so on to
 //!   MediaSource.isTypeSupported, and a desktop Chrome says yes to anything
@@ -100,7 +101,23 @@ pub fn helper(args: &[String]) -> Option<&str> {
 /// and returns Chrome's exit code once it has gone (127 if Chrome is not
 /// installed and 126 if it cannot run, as from a shell, so the tile says so).
 pub fn run_helper(url: &str) -> i32 {
-    let intel = intel_render_node(Path::new("/sys/class/drm"));
+    // Which way it went, said every time, for the session log.
+    let intel = match intel_render_node(Path::new("/sys/class/drm")) {
+        None => {
+            eprintln!("molcajete: youtube: no Intel GPU, so Chrome draws on the NVIDIA card, without hardware decode");
+            None
+        }
+        Some(_) if !intel_is_safe() => {
+            eprintln!(
+                "molcajete: youtube: the compositor may scan out Chrome's buffers directly (no WLR_SCENE_DISABLE_DIRECT_SCANOUT=1), so Chrome draws on the NVIDIA card, without hardware decode"
+            );
+            None
+        }
+        Some(node) => {
+            eprintln!("molcajete: youtube: Chrome draws and decodes on the Intel GPU ({})", node.display());
+            Some(node)
+        }
+    };
     let mut chrome = std::process::Command::new("google-chrome-stable");
     chrome.args(chrome_args(intel.as_deref()));
     if intel.is_some() {
@@ -176,6 +193,56 @@ fn intel_render_node(drm: &Path) -> Option<PathBuf> {
         let driver = driver.file_name()?.to_str()?;
         ["i915", "xe"].contains(&driver).then(|| PathBuf::from("/dev/dri").join(&name))
     })
+}
+
+/// Whether Chrome may draw on the Intel GPU. Its render node also makes
+/// Chrome allocate its window's buffers there, and the compositor (labwc,
+/// drawing on the NVIDIA card) is handed them. Composited, that is fine. But
+/// wlroots puts a full-screen window's buffer straight on the screen when it
+/// can (direct scanout), and given an Intel buffer the NVIDIA driver crashed
+/// in the kernel (a NULL dereference in nv_drm_framebuffer_create, from
+/// labwc's addfb2, two seconds after YouTube started), freezing the TV. So
+/// only when the compositor itself runs with direct scanout off: it is asked
+/// for its own environment, not this one's, since that is what it obeys.
+fn intel_is_safe() -> bool {
+    compositor_pid().and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok()).is_some_and(|environ| direct_scanout_off(&environ))
+}
+
+/// Whether an environment (`/proc/<pid>/environ`: NUL-separated) turns off
+/// wlroots' direct scanout. wlroots takes only "1" as yes, and getenv the
+/// first of a name given twice.
+fn direct_scanout_off(environ: &[u8]) -> bool {
+    const NAME: &[u8] = b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=";
+    environ.split(|&byte| byte == 0).find_map(|entry| entry.strip_prefix(NAME)).is_some_and(|value| value == b"1")
+}
+
+/// The compositor's process: the one at the other end of the Wayland socket.
+fn compositor_pid() -> Option<u32> {
+    // A socket handed down is what Chrome would use, and cannot be looked
+    // at from here: not known, so not safe.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
+    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let socket = match Path::new(&display) {
+        path if path.is_absolute() => path.to_path_buf(),
+        name => PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name),
+    };
+    peer_pid(&socket)
+}
+
+/// The process listening on a Unix socket, from the kernel (SO_PEERCRED).
+/// The connection closes at once; a Wayland compositor takes that as a
+/// client that came and went.
+fn peer_pid(socket: &Path) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the fd is open for this call, and cred and len are the size
+    // SO_PEERCRED writes.
+    let ok = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) } == 0;
+    (ok && cred.pid > 0).then_some(cred.pid as u32)
 }
 
 /// The page a phone's cast opens: YouTube's TV interface given what the
@@ -315,6 +382,25 @@ mod tests {
         assert_eq!(intel_render_node(&drm), Some(PathBuf::from("/dev/dri/renderD129")));
         std::fs::remove_dir_all(&drm).unwrap();
         assert_eq!(intel_render_node(&drm), None);
+    }
+
+    #[test]
+    fn intel_only_with_direct_scanout_off() {
+        assert!(direct_scanout_off(b"HOME=/home/x\0WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0PATH=/bin\0"));
+        assert!(direct_scanout_off(b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=1"));
+        for environ in [&b""[..], b"HOME=/home/x\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=0\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=\0", b"X_WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=10\0", b"WLR_SCENE_DISABLE_DIRECT_SCANOUT=0\0WLR_SCENE_DISABLE_DIRECT_SCANOUT=1\0"] {
+            assert!(!direct_scanout_off(environ), "{}", String::from_utf8_lossy(environ));
+        }
+    }
+
+    #[test]
+    fn the_compositor_is_whoever_listens_on_the_socket() {
+        let socket = std::env::temp_dir().join(format!("molcajete-wayland-{}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        assert_eq!(peer_pid(&socket), None);
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(peer_pid(&socket), Some(std::process::id()));
+        std::fs::remove_file(&socket).unwrap();
     }
 
     #[test]
