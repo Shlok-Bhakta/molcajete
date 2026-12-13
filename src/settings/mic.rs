@@ -84,6 +84,7 @@ pub fn parse_dump(text: &str, skip: &[u32]) -> Mics {
         .filter(|object| object["type"].as_str().is_some_and(|kind| kind.ends_with(":Node")))
         .filter(|node| props(node)["media.class"] == "Audio/Source")
         .filter(|node| id(node).is_some_and(|id| !skip.contains(&id)))
+        .filter(|node| plugged_in(&objects, node))
         .collect();
     // A Bluetooth device's real mic, beside WirePlumber's own source for it:
     // not offered, but its level follows.
@@ -112,6 +113,29 @@ pub fn parse_dump(text: &str, skip: &[u32]) -> Mics {
         mics.mics.push(Mic { id: node_id, name: name.to_string(), default });
     }
     mics
+}
+
+/// Whether something can be heard through a mic: not a socket with nothing
+/// plugged into it. Its device says, by the route (the socket) behind the
+/// node's `card.profile.device`: the route in use, or else the routes that
+/// could be. WirePlumber never makes an unplugged one the default, so
+/// offering it would only seem to do nothing. The same test as
+/// WirePlumber's own (`haveAvailableRoutes`); a node with no such device,
+/// a Bluetooth headset's, always counts.
+fn plugged_in(objects: &[Value], node: &Value) -> bool {
+    let props = &node["info"]["props"];
+    let (Some(profile_device), Some(device_id)) = (props["card.profile.device"].as_u64(), props["device.id"].as_u64()) else { return true };
+    let Some(device) = objects.iter().find(|object| object["id"].as_u64() == Some(device_id)) else { return true };
+    let params = &device["info"]["params"];
+    let list = |key: &str| params[key].as_array().cloned().unwrap_or_default();
+    if let Some(route) = list("Route").iter().find(|route| route["device"].as_u64() == Some(profile_device)) {
+        return route["available"] != "no";
+    }
+    let routes: Vec<Value> = list("EnumRoute")
+        .into_iter()
+        .filter(|route| route["devices"].as_array().is_some_and(|devices| devices.iter().any(|device| device.as_u64() == Some(profile_device))))
+        .collect();
+    routes.is_empty() || routes.iter().any(|route| route["available"] != "no")
 }
 
 /// A name for a mic: "500 Series Chipset Family HD Audio Digital
@@ -436,6 +460,33 @@ mod tests {
         assert!(mics.current().is_none() && !silent(&mics));
         assert_eq!(parse_dump("[]", &[]), Mics::default());
         assert_eq!(parse_dump("not json", &[]), Mics::default());
+    }
+
+    #[test]
+    fn a_socket_with_nothing_in_it_is_not_offered() {
+        // As on guac: the laptop's sound card, its digital mic (route Mic1,
+        // in use) and the mic socket (route Mic2, nothing plugged in).
+        let mut dump = dump();
+        let list = dump.as_array_mut().unwrap();
+        list.push(json!({ "id": 47, "type": "PipeWire:Interface:Device", "info": { "props": { "device.api": "alsa" }, "params": {
+            "Route": [ { "name": "[In] Mic1", "device": 5, "available": "unknown" } ],
+            "EnumRoute": [
+                { "name": "[In] Mic2", "devices": [4], "available": "no" },
+                { "name": "[In] Mic1", "devices": [5], "available": "unknown" }
+            ] } } }));
+        list[0]["info"]["props"]["card.profile.device"] = json!(4);
+        list[1]["info"]["props"]["card.profile.device"] = json!(5);
+        let ids = |dump: &Value| parse_dump(&dump.to_string(), &[120]).mics.iter().map(|mic| mic.id).collect::<Vec<_>>();
+        assert_eq!(ids(&dump), vec![59, 89]);
+        // Something plugged in: offered.
+        dump[7]["info"]["params"]["EnumRoute"][0]["available"] = json!("yes");
+        assert_eq!(ids(&dump), vec![58, 59, 89]);
+        // The route in use says, over the others.
+        dump[7]["info"]["params"]["Route"][0]["available"] = json!("no");
+        assert_eq!(ids(&dump), vec![58, 89]);
+        // A device that says nothing of its routes: all counted.
+        dump[7]["info"]["params"] = json!({});
+        assert_eq!(ids(&dump), vec![58, 59, 89]);
     }
 
     #[test]
