@@ -865,4 +865,33 @@ mod tests {
         println!("taking {}", version.title);
         println!("{:?}", take(&session, &ask, &found, &version, true));
     }
+
+    #[test]
+    fn bad_releases_never_panic() {
+        let releases = json!([
+            release("Show S03E01 JPN", 3, &[1], false, "WEBDL-1080p"),
+            release("Show S03 Complete (Dual Audio)", 3, &[], true, "WEBDL-1080p"),
+        ]);
+        let found = json!([{ "title": "The.Apothecary.Diaries.S03E01.1080p.CR.WEB-DL.DUAL", "guid": "g", "indexerId": 1, "downloadUrl": "http://p/x", "protocol": "usenet", "size": 1_700_000_000u64, "age": 3, "publishDate": "2026-11-01T00:00:00Z", "languages": [{"name": "English"}] }]);
+        let season = Place { episode: None, number: None, ..episode_place() };
+        for value in crate::fuzz::values(&releases) {
+            for place in [episode_place(), season.clone()] {
+                let offered = offer(&place, &value);
+                english_first(&place, &offered);
+            }
+            turned_down(&value);
+            client(&value, &value, true);
+        }
+        for value in crate::fuzz::values(&found) {
+            let offered = offer_found(&episode_place(), &value);
+            english_first(&episode_place(), &offered);
+        }
+        for text in crate::fuzz::texts("The.Apothecary.Diaries.S03E01E02.1080p.CR.WEB-DL.DUAL [English Dub] - 01 2160p") {
+            quality_of(&text);
+            names_episode(&text, 3, 1);
+            names_season_only(&text, 3);
+            sound(&text, &["English".to_string()]);
+        }
+    }
+
 }

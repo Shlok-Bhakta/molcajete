@@ -124,3 +124,79 @@ fn a_title_over_the_tabs_goes_back_to_them() {
     assert_eq!(page.nav(Nav::Back, false), Outcome::Stay);
     assert!(page.closing.is_none());
 }
+
+/// Jellyseerr's, Sonarr's, Radarr's and SABnzbd's answers, damaged every
+/// way `fuzz` knows, read and put on the page, then moved through.
+#[test]
+fn bad_answers_from_the_servers_never_panic() {
+    use crate::fuzz;
+    let fixture = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+    let navs = [Nav::Down, Nav::Right, Nav::Select, Nav::Down, Nav::Right, Nav::Right, Nav::Select, Nav::Left, Nav::Up, Nav::Back, Nav::Back];
+    // Requests.
+    for value in fuzz::values(&fixture(include_str!("fixtures/requests.json"))) {
+        let list = api::parse_requests(&value);
+        let mut page = page();
+        page.tab = Tab::Requests.index();
+        page.in_tab = true;
+        page.update(Update::Tracked(0, Ok((api::parse_counts(&value), list.clone()))));
+        page.update(Update::Snapshot(list));
+        for nav in navs {
+            page.nav(nav, false);
+        }
+    }
+    for value in fuzz::values(&fixture(include_str!("fixtures/request_count.json"))) {
+        api::parse_counts(&value);
+    }
+    for value in fuzz::values(&fixture(include_str!("fixtures/search.json"))) {
+        api::parse_search(&value);
+    }
+    for (name, text) in [("tv", include_str!("fixtures/tv_info.json")), ("movie", include_str!("fixtures/movie_info.json")), ("tv0", include_str!("fixtures/tv.json")), ("movie0", include_str!("fixtures/movie.json"))] {
+        let kind = if name.starts_with("tv") { MediaType::Tv } else { MediaType::Movie };
+        for value in fuzz::values(&fixture(text)) {
+            api::parse_details(kind, &value);
+            if let Some(info) = discover::parse_info(kind, &value, "2026-12-04") {
+                info.brief();
+                info.open_seasons();
+                info.requestable();
+                let mut page = page();
+                let brief = info.brief();
+                page.open_title(brief);
+                let id = page.pages.last().map(|page| page.id).unwrap_or(0);
+                page.update(Update::Info(id, Ok(Box::new(info))));
+                page.update(Update::Episodes(id, 1, Ok(discover::parse_season(&value))));
+                for nav in navs {
+                    page.nav(nav, false);
+                }
+            }
+            discover::parse_season(&value);
+        }
+    }
+    for value in fuzz::values(&fixture(include_str!("fixtures/discover.json"))) {
+        discover::parse_page(&value, None);
+        discover::parse_page(&value, Some(MediaType::Tv));
+    }
+    // Downloads.
+    for (source, text) in [("Sonarr", include_str!("fixtures/sonarr_queue.json")), ("Radarr", include_str!("fixtures/radarr_queue.json")), ("Sab", include_str!("fixtures/sab_queue.json"))] {
+        for value in fuzz::values(&fixture(text)) {
+            let list = if source == "Sab" { downloads::from_sabnzbd(&value) } else { downloads::from_arr(if source == "Sonarr" { "Sonarr" } else { "Radarr" }, &value) };
+            let mut page = page();
+            page.update(Update::Downloads(list, Vec::new()));
+            page.in_tab = true;
+            for nav in navs {
+                page.nav(nav, false);
+            }
+        }
+    }
+    for value in fuzz::values(&fixture(include_str!("fixtures/requests.json"))) {
+        if let Some(entries) = value.as_array() {
+            downloads::from_jellyseerr("x", (MediaType::Tv, 1), entries);
+        }
+    }
+    for text in fuzz::texts("1.02:03:04") {
+        downloads::parse_time_left(&text);
+    }
+    for value in fuzz::values(&fixture(include_str!("fixtures/service.json"))) {
+        discover::default_service(&value);
+        discover::parse_stream_tag(&value);
+    }
+}

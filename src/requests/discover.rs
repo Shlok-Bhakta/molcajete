@@ -205,9 +205,10 @@ pub fn parse_page(body: &Value, kind: Option<MediaType>) -> Page {
         .filter_map(|item| match (item["mediaType"].as_str(), kind) {
             (Some(_), _) | (None, None) => api::found(item),
             (None, Some(kind)) => {
-                let mut item = item.clone();
-                item["mediaType"] = Value::from(kind.path());
-                api::found(&item)
+                // Not an object, it has no kind to be given (and setting one would panic).
+                let mut item = item.as_object()?.clone();
+                item.insert("mediaType".into(), Value::from(kind.path()));
+                api::found(&Value::Object(item))
             }
         })
         .collect();
@@ -608,6 +609,10 @@ mod tests {
         assert_eq!(page.pages, MAX_PAGES);
         // Without either, nothing can be told.
         assert!(parse_page(&body, None).items.is_empty());
+        // Entries that are not objects are passed over: giving one a kind panicked.
+        let count = page.items.len();
+        body["results"].as_array_mut().unwrap().extend([Value::from(5), Value::from("x"), Value::Null, Value::from(true)]);
+        assert_eq!(parse_page(&body, Some(MediaType::Tv)).items.len(), count);
     }
 
     #[test]
