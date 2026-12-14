@@ -12,8 +12,6 @@ use super::{Download, Game, MOST_STEAM_FILE, newest_local_config, root};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shortcut {
     pub game: Game,
-    /// The program's file name ("prismlauncher"), to find its window by.
-    pub program: String,
     /// The icon Steam was given for it.
     pub icon: Option<PathBuf>,
 }
@@ -60,7 +58,6 @@ fn shortcut(entry: &[(String, Value)]) -> Option<Shortcut> {
     if appid == 0 || number("IsHidden") != 0 {
         return None;
     }
-    let exe = text("Exe").unwrap_or("").trim().trim_matches('"');
     let icon = text("icon").filter(|icon| !icon.is_empty()).map(PathBuf::from).filter(|icon| icon.is_file());
     Some(Shortcut {
         game: Game {
@@ -72,7 +69,6 @@ fn shortcut(entry: &[(String, Value)]) -> Option<Shortcut> {
             minutes: 0,
             download: Download::None,
         },
-        program: exe.rsplit('/').next().unwrap_or("").to_string(),
         icon,
     })
 }
@@ -176,7 +172,6 @@ mod tests {
         assert_eq!(found[0].game.id, "15917279898591297536");
         assert_eq!(found[0].game.name, "Prism Launcher");
         assert_eq!(found[0].game.last_played, 1765600000);
-        assert_eq!(found[0].program, "prismlauncher");
     }
 
     #[test]

@@ -467,19 +467,12 @@ fn game_item(game: &steam::Game, line: String) -> Item {
     }
 }
 
-/// A tile for a game added to Steam from outside its store: started through
-/// Steam by its id, drawn as a banner with its icon (Steam has no pictures
-/// of it), and found on screen by the window its desktop file names.
+/// A tile for a game added to Steam from outside its store: a Steam game's
+/// tile (its window is found through Steam's id, windows.rs), drawn as a
+/// banner with its icon, since Steam has no pictures of it.
 fn shortcut_item(shortcut: &steam::Shortcut, line: String) -> Item {
     let (from, to) = colours_for(&shortcut.game.name);
-    let window = crate::apps::window_of(&shortcut.program, &crate::apps::data_dirs());
-    Item {
-        tile: None,
-        hero: None,
-        window: window.map(|app_id| Match::app(&app_id)),
-        brand: Some(Brand { icon: shortcut.icon.clone(), from, to }),
-        ..game_item(&shortcut.game, line)
-    }
+    Item { tile: None, hero: None, brand: Some(Brand { icon: shortcut.icon.clone(), from, to }), ..game_item(&shortcut.game, line) }
 }
 
 /// A tile for a Steam game that has a window open, so it can be returned to

@@ -212,7 +212,9 @@ impl Match {
     /// knows it by (a game found through Steam's id has an app id of its
     /// own).
     pub fn front(&self, windows: &[Window]) -> Match {
-        match windows.iter().find(|window| self.title.is_none() && self.finds(window)) {
+        // The newest of its windows: a game started from a launcher (Minecraft
+        // from Prism Launcher) is the one to come back to.
+        match windows.iter().rev().find(|window| self.title.is_none() && self.finds(window)) {
             Some(window) => Match::app(&window.app_id),
             None => self.clone(),
         }
@@ -225,7 +227,7 @@ impl Match {
         let id = self.app_id.strip_prefix("steam_app_").filter(|id| id.chars().all(|c| c.is_ascii_digit()))?;
         Some(format!(
                 "pids=; for p in /proc/[0-9]*; do \
-                   grep -qxz 'SteamAppId={id}' \"$p/environ\" 2>/dev/null && pids=\"$pids ${{p#/proc/}}\"; \
+                   grep -qxzE 'Steam(App|Game)Id={id}' \"$p/environ\" 2>/dev/null && pids=\"$pids ${{p#/proc/}}\"; \
                  done; \
                  [ -n \"$pids\" ] && kill -TERM $pids; sleep 4; \
                  [ -n \"$pids\" ] && kill -KILL $pids 2>/dev/null; true"
@@ -629,26 +631,52 @@ struct Games {
     named: std::collections::HashMap<String, Option<String>>,
     /// When the running programs were last looked through.
     looked: Option<std::time::Instant>,
+    /// When each open window was first seen.
+    seen: std::collections::HashMap<String, std::time::Instant>,
+    /// Since when a game added to Steam from outside its store has been seen
+    /// running. Only windows that came after are put down to it.
+    added_since: Option<std::time::Instant>,
+    /// Whether the last look put a window down to such a game, for want of a
+    /// better match: looked at again until it ends.
+    guessed: bool,
 }
 
 impl Games {
     fn name(&mut self, snapshot: &mut Snapshot) {
+        let now = std::time::Instant::now();
+        for window in &snapshot.windows {
+            self.seen.entry(window.app_id.clone()).or_insert(now);
+        }
         let unknown = |window: &Window| !known(&window.app_id);
         let new = snapshot.windows.iter().any(|window| unknown(window) && !self.named.contains_key(&window.app_id));
         // A window not yet matched may belong to a game still starting up, so
         // it is looked for again now and then, but not on every pass.
         let again = self.looked.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
-            && snapshot.windows.iter().any(|window| unknown(window) && self.named.get(&window.app_id) == Some(&None));
+            && (self.guessed
+                || snapshot.windows.iter().any(|window| unknown(window) && self.named.get(&window.app_id) == Some(&None)));
         if new || again {
-            self.looked = Some(std::time::Instant::now());
-            let programs = game_programs();
+            self.looked = Some(now);
+            let (programs, added) = game_programs();
+            if added.is_empty() {
+                self.added_since = None;
+            } else {
+                self.added_since.get_or_insert(now);
+            }
+            self.guessed = false;
             for window in snapshot.windows.iter().filter(|window| unknown(window)) {
-                self.named.insert(window.app_id.clone(), game_of(window, &programs));
+                let game = game_of(window, &programs);
+                // A window that was open before the game started (Kodi, say)
+                // is not one of its own.
+                let since = self.added_since.is_some_and(|since| self.seen.get(&window.app_id).is_some_and(|seen| *seen >= since));
+                let guess = added_game(game.is_some() || !since, &added);
+                self.guessed |= guess.is_some();
+                self.named.insert(window.app_id.clone(), game.or(guess));
             }
         }
         // Forget windows that have closed: the same program may be another
         // game next time.
         self.named.retain(|app_id, _| snapshot.windows.iter().any(|window| &window.app_id == app_id));
+        self.seen.retain(|app_id, _| snapshot.windows.iter().any(|window| &window.app_id == app_id));
         for window in snapshot.windows.iter_mut().chain(snapshot.active.iter_mut()).chain(snapshot.top.iter_mut()) {
             window.game = self.named.get(&window.app_id).cloned().flatten();
         }
@@ -681,26 +709,50 @@ fn squash(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// The program names of the running Steam games, with each one's game id.
-fn game_programs() -> Vec<(String, String)> {
+/// A window no program name or title ties to a game, while games added to
+/// Steam from outside its store (`added`, their ids) run: put down to the
+/// one running, if there is only one. Such a game is often a launcher that
+/// starts another program (Prism Launcher starting Minecraft in Java), whose
+/// windows are named after neither.
+fn added_game(matched: bool, added: &[String]) -> Option<String> {
+    match added {
+        [only] if !matched => Some(format!("steam_app_{only}")),
+        _ => None,
+    }
+}
+
+/// The program names of the running Steam games, with each one's game id,
+/// and the ids of the running games added to Steam from outside its store.
+fn game_programs() -> (Vec<(String, String)>, Vec<String>) {
     let mut programs = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return programs };
+    let mut added = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return (programs, added) };
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(environ) = std::fs::read(path.join("environ")) else { continue };
-        let Some(id) = environ
-            .split(|&byte| byte == 0)
-            .find_map(|var| var.strip_prefix(b"SteamAppId="))
-            .and_then(|id| std::str::from_utf8(id).ok())
-            .filter(|id| !id.is_empty() && *id != "0")
-        else {
-            continue;
-        };
+        let Some(id) = game_id(&environ) else { continue };
+        if id.parse::<u64>().is_ok_and(|id| id > u32::MAX as u64) && !added.contains(&id) {
+            added.push(id.clone());
+        }
         if let Some(program) = std::fs::read_link(path.join("exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())) {
-            programs.push((program, id.to_string()));
+            programs.push((program, id));
         }
     }
-    programs
+    (programs, added)
+}
+
+/// The game a process belongs to, from its environment: `SteamAppId`, or
+/// for a game added to Steam from outside its store, whose `SteamAppId` is
+/// only half of it, `SteamGameId`, the id its tile and Steam start it by.
+fn game_id(environ: &[u8]) -> Option<String> {
+    let var = |name: &[u8]| {
+        environ.split(|&byte| byte == 0).find_map(|var| var.strip_prefix(name)).and_then(|id| std::str::from_utf8(id).ok())
+    };
+    let app = var(b"SteamAppId=").filter(|id| !id.is_empty() && *id != "0")?;
+    match var(b"SteamGameId=").and_then(|id| id.parse::<u64>().ok()) {
+        Some(game) if game > u32::MAX as u64 => Some(game.to_string()),
+        _ => Some(app.to_string()),
+    }
 }
 
 /// The longest a request about windows may take, through the compositor's
@@ -741,7 +793,7 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, answer, front_note, game_of, known, only_home_left, quote};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, added_game, answer, front_note, game_id, game_of, known, only_home_left, quote};
     use crate::toplevel::Toplevel;
 
     fn toplevel(id: u64, app_id: &str, active: bool, minimized: bool) -> Toplevel {
@@ -907,12 +959,36 @@ mod tests {
     }
 
     #[test]
+    fn a_game_added_to_steam_is_known_by_its_whole_id() {
+        let environ = |vars: &[&str]| vars.iter().flat_map(|var| var.bytes().chain([0])).collect::<Vec<u8>>();
+        // Prism Launcher, added to Steam: SteamAppId is the shortcut's appid.
+        let prism = environ(&["HOME=/home/x", "SteamAppId=3706030524", "SteamGameId=15917279898591297536"]);
+        assert_eq!(game_id(&prism).as_deref(), Some("15917279898591297536"));
+        // A Steam game: both the same.
+        assert_eq!(game_id(&environ(&["SteamAppId=105600", "SteamGameId=105600"])).as_deref(), Some("105600"));
+        assert_eq!(game_id(&environ(&["SteamAppId=105600"])).as_deref(), Some("105600"));
+        assert_eq!(game_id(&environ(&["SteamAppId=0", "SteamGameId=15917279898591297536"])), None);
+        assert_eq!(game_id(&environ(&["PATH=/bin"])), None);
+        // A window nothing names goes to the one game added to Steam running.
+        let one = ["15917279898591297536".to_string()];
+        assert_eq!(added_game(false, &one).as_deref(), Some("steam_app_15917279898591297536"));
+        assert_eq!(added_game(true, &one), None);
+        assert_eq!(added_game(false, &[]), None);
+        assert_eq!(added_game(false, &[one[0].clone(), "15917279898591297537".into()]), None);
+        assert!(Match::app("steam_app_15917279898591297536").steam_stop().unwrap().contains("Steam(App|Game)Id=15917279898591297536"));
+    }
+
+    #[test]
     fn a_game_tile_finds_its_window_by_steam_id_and_brings_it_forward_by_its_own_name() {
         // Terraria's window is named after its program, not steam_app_105600.
         let tile = Match::app("steam_app_105600");
         let terraria = window("Terraria.bin.x86_64", "Terraria", Some("steam_app_105600"));
         assert!(tile.finds(&terraria));
         assert_eq!(tile.front(std::slice::from_ref(&terraria)), Match::app("Terraria.bin.x86_64"));
+        // A launcher and the game it started: the game, the newer.
+        let prism = window("org.prismlauncher.PrismLauncher", "Prism Launcher", Some("steam_app_1"));
+        let minecraft = window("Minecraft* 1.21.4", "Minecraft* 1.21.4", Some("steam_app_1"));
+        assert_eq!(Match::app("steam_app_1").front(&[prism, minecraft]), Match::app("Minecraft* 1.21.4"));
         // Nothing open yet: asked for by the tile's own name.
         assert_eq!(tile.front(&[]), tile);
         // A title narrows it down, and is kept.
@@ -924,7 +1000,7 @@ mod tests {
     #[test]
     fn only_a_steam_game_is_ended_by_its_processes() {
         let stop = Match::app("steam_app_2379780").steam_stop().unwrap();
-        assert!(stop.contains("SteamAppId=2379780"));
+        assert!(stop.contains("Steam(App|Game)Id=2379780"));
         assert!(stop.contains("kill -TERM") && stop.contains("kill -KILL"));
         assert_eq!(Match::app("google-chrome").steam_stop(), None);
         // Not a number: never pasted into the script.
