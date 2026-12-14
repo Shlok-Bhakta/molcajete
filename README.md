@@ -709,6 +709,12 @@ a dry one, so none of them can act on the TV's own copy.
 | Y, in the browser | Show or hide the tabs and the address bar |
 | Ctrl+Q | Quit |
 
+Over a game or app, holding Select takes the controller for the home screen
+until Select is let go of, so the B, Y or Start of a Select chord never
+reaches the game (a B that closes the inventory, say). Select itself still
+reaches it, and so does anything else pressed with Select held (Select + X,
+Steam's keyboard) or a stick pushed: the controller is given back at once.
+
 Hints on screen draw the buttons as an Xbox controller's, with A, B, X and Y
 in their own colours. `src/icons.rs` holds those glyphs and the line icons, for
 any screen to use.
