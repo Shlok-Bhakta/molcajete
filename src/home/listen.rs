@@ -64,6 +64,7 @@ impl Home {
     /// A press on a controller, `repeat` while a direction is held (input.rs).
     pub(super) fn on_pad(&mut self, nav: Nav, repeat: bool, cx: &mut Context<Self>) {
         self.repeating = repeat;
+        self.from_keys = false;
         // In the sleep timer's last minute, a press where it
         // can be seen only keeps the machine up, the home
         // button included. Anywhere else (a game, the browser),
@@ -148,6 +149,7 @@ impl Home {
         cx.notify();
         self.player_tick(cx);
         self.sleep_tick(cx);
+        self.expire_leftover_question();
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);

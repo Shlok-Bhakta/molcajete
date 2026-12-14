@@ -7,6 +7,8 @@ use super::*;
 impl Home {
     /// Starts playing, with the controls window over the picture.
     pub(super) fn play(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        // A game waiting on its last run is not started over the video.
+        self.cancel_pending_steam();
         // The mpv already open plays it, and may be behind the home screen
         // (the home button was pressed during the last video): forward.
         if jellyfin::player_open() && !self.screen.player_in_front() {

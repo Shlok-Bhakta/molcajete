@@ -313,6 +313,15 @@ pub struct Home {
     /// How many handoffs there have been (`hand_over`): an app's failure to
     /// start only undoes the latest.
     launches: u64,
+    /// A Steam game's start waiting on its last run (apps.rs).
+    steam: apps::SteamPending,
+    /// Whether the press being handled came from a keyboard; whether Enter
+    /// is down, as its Select binding and key-up last saw it; and whether
+    /// the Select being handled is a held Enter repeating (apps.rs
+    /// `fresh_select`).
+    from_keys: bool,
+    enter_down: bool,
+    enter_held: bool,
     /// The cast still waiting for YouTube's window (cast_watch.rs).
     cast_watch: cast_watch::CastWatch,
     /// How many times that has been asked.
@@ -392,6 +401,12 @@ enum Event {
     /// for) ended in failure within moments: it did not start, if that window
     /// never showed.
     ClosedAtOnce(u64, String, String, Option<windows::Match>),
+    /// What look number `u64` found of a game's last run, before its tile
+    /// starts it (apps.rs).
+    Leftovers(u64, Box<Item>, crate::leftovers::Found),
+    /// Its last run was ended, for start number `u64`, with when its tile's
+    /// "Opening" mark was made.
+    LeftoversEnded(u64, Box<Item>, Instant),
     /// What a details page asked to put in the trash, and how it went: its
     /// name, or why not (trashing.rs).
     Trashed(Box<crate::trash::Ask>, Result<String, String>),
@@ -413,6 +428,10 @@ impl Home {
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.home_active = window.is_window_active();
+            // Its key-up may go to another window: not stuck down.
+            if !this.home_active {
+                this.enter_down = false;
+            }
             // Coming back to the front: draw a fresh frame straight away
             // rather than show the one left from when it went behind.
             if this.home_active {
@@ -588,6 +607,10 @@ impl Home {
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
+            steam: Default::default(),
+            from_keys: false,
+            enter_down: false,
+            enter_held: false,
             cast_watch: cast_watch::CastWatch::default(),
             away: None,
             sleep_asks: Arc::new(AtomicU64::new(0)),

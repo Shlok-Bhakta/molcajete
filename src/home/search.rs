@@ -997,7 +997,9 @@ impl Home {
             }
             // X on a result still opening gives up on it, so A can retry.
             (Some(index), Nav::Secondary) => {
-                if let Some(item) = search.results.get(index).cloned()
+                let item = search.results.get(index).cloned();
+                self.cancel_pending_steam();
+                if let Some(item) = item
                     && self.give_up_opening(&item)
                 {
                     sound::play(Sound::Back);

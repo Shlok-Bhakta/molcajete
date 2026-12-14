@@ -387,6 +387,19 @@ fn game_command(id: &str) -> String {
     game_command_with(id, manifest(id).as_deref())
 }
 
+/// Whether game `id`'s install record says it is ready to play: the same
+/// `StateFlags` 4 that `game_command` starts it on. Without a record, no.
+pub fn ready_to_play(id: &str) -> bool {
+    ready_with(manifest(id).as_deref())
+}
+
+fn ready_with(manifest: Option<&Path>) -> bool {
+    manifest.is_some_and(|path| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        steam::Vdf::parse(&text).block("AppState").is_some_and(|app| app.text("StateFlags") == Some("4"))
+    })
+}
+
 fn game_command_with(id: &str, manifest: Option<&Path>) -> String {
     let ready = match manifest {
         // StateFlags 4 is "fully installed" and nothing else.
@@ -1006,9 +1019,11 @@ mod tests {
         fs::write(&manifest, "\"AppState\"\n{\n\t\"appid\"\t\t\"287980\"\n\t\"StateFlags\"\t\t\"6\"\n}\n").unwrap();
         let said = run_launch(&game_command_with("287980", Some(&manifest)), true, true);
         assert_eq!(said, ["steam://nav/games/details/287980"]);
+        assert!(!ready_with(Some(&manifest)));
         fs::write(&manifest, "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n}\n").unwrap();
         let said = run_launch(&game_command_with("287980", Some(&manifest)), true, true);
         assert_eq!(said, ["steam://rungameid/287980"]);
+        assert!(ready_with(Some(&manifest)) && !ready_with(None));
         fs::remove_dir_all(&dir).unwrap();
     }
 

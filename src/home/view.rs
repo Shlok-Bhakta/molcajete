@@ -388,6 +388,12 @@ impl Home {
                     this.key_nav(Nav::Secondary, cx);
                 }
             }))
+            // A held Enter repeats as Select; let go, it does not (nav.rs).
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    this.enter_down = false;
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if !this.settings_key(event, cx) && !this.requests_key(event, cx) {
                     this.search_key(event, cx);
