@@ -245,6 +245,19 @@ impl Match {
     }
 }
 
+/// `Watcher::fill`, with `filled` the games' windows seen before.
+fn fill_once(filled: &mut Vec<String>, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
+    filled.retain(|app_id| snapshot.windows.iter().any(|window| &window.app_id == app_id));
+    let new: Vec<String> = snapshot
+        .windows
+        .iter()
+        .filter(|window| window.steam_game().is_some() && !filled.contains(&window.app_id))
+        .map(|window| window.app_id.clone())
+        .collect();
+    filled.extend(new.iter().cloned());
+    new.into_iter().filter(|app_id| windowed.iter().any(|window| &window.app_id == app_id)).collect()
+}
+
 /// Steam's own windows that should never cover a game or the home screen.
 /// Big Picture is left alone: it shows when asked for.
 const STEAM_CLUTTER: [&str; 6] = ["Steam", "Special Offers", "Launching...", "Steam - News", "Friends List", "Steam Settings"];
@@ -264,7 +277,7 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
     if let Err(error) = std::thread::Builder::new()
         .name("windows".into())
         .spawn(move || {
-            let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default() };
+            let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default(), filled: Vec::new() };
             let mut stacking = Stacking::default();
             // Told by the compositor the moment anything changes, so coming
             // back to the home screen, or a game opening, is seen at once.
@@ -279,7 +292,8 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                 let windowed: Vec<Window> =
                     windows.iter().filter(|toplevel| !toplevel.minimized && !toplevel.fullscreen).map(window).collect();
                 let Some(snapshot) = watcher.see(Snapshot { windows: all, active, top }) else { return false };
-                tidy(Some(&visible), Some(&windowed), true);
+                let fill = watcher.fill(&snapshot, &windowed);
+                tidy(Some(&visible), Some(&windowed), &fill, true);
                 watcher.check_bare(&snapshot, || Some(visible), tick);
                 true
             });
@@ -294,8 +308,10 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                     let Some(snapshot) = watcher.see(snapshot) else { return };
                     // Steam's pop-ups first, then full screen, each from a
                     // fresh look.
-                    tidy(list(&["state:unminimized"]).as_deref(), None, false);
-                    tidy(None, list(&["state:unfullscreen", "state:unminimized"]).as_deref(), false);
+                    tidy(list(&["state:unminimized"]).as_deref(), None, &[], false);
+                    let windowed = list(&["state:unfullscreen", "state:unminimized"]);
+                    let fill = watcher.fill(&snapshot, windowed.as_deref().unwrap_or_default());
+                    tidy(None, windowed.as_deref(), &fill, false);
                     watcher.check_bare(&snapshot, || list(&["state:unminimized"]), true);
                 }
                 std::thread::sleep(TICK);
@@ -318,9 +334,20 @@ struct Watcher {
     /// How many ticks in a row the screen has been seen empty.
     bare: u32,
     games: Games,
+    /// Games' windows already put full screen once (see `fill`).
+    filled: Vec<String>,
 }
 
 impl Watcher {
+    /// The games' windows (Steam's, and games added to it from outside its
+    /// store) to put full screen: each once, if it is out of full screen
+    /// when first seen as a game, as a console shows its games. Some open in
+    /// a window (Minecraft), and there is no title bar here to make them
+    /// bigger. One put in a window later, from its own settings, stays so.
+    fn fill(&mut self, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
+        fill_once(&mut self.filled, snapshot, windowed)
+    }
+
     /// Takes in one look at the screen and sends it on if it changed.
     /// Returns it with its games named, or None once the home screen has
     /// stopped listening.
@@ -588,7 +615,7 @@ fn snapshot() -> Option<Snapshot> {
 /// with `native` false, when the list is polled with `wlrctl` because the
 /// compositor does not offer it), the rest go straight to `wlrctl`, and a
 /// `wlrctl` that fails ends the tidying for this look.
-fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, mut native: bool) {
+fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, fill: &[String], mut native: bool) {
     let mut ask = |target: Match, action: Action| -> bool {
         if native {
             match crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, || true) {
@@ -608,7 +635,8 @@ fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, mut native: boo
     }
     for window in windowed.unwrap_or_default() {
         let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
-        if KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars && !ask(Match::app(&window.app_id), Action::Fullscreen) {
+        let keep = KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars;
+        if (keep || fill.contains(&window.app_id)) && !ask(Match::app(&window.app_id), Action::Fullscreen) {
             return;
         }
     }
@@ -793,7 +821,7 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, added_game, answer, front_note, game_id, game_of, known, only_home_left, quote};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, added_game, answer, fill_once, front_note, game_id, game_of, known, only_home_left, quote};
     use crate::toplevel::Toplevel;
 
     fn toplevel(id: u64, app_id: &str, active: bool, minimized: bool) -> Toplevel {
@@ -956,6 +984,23 @@ mod tests {
         // Neither: not a game.
         assert_eq!(game("Godot_Engine", "Some Other Game"), None);
         assert_eq!(game("org.gnome.Nautilus", ""), None);
+    }
+
+    #[test]
+    fn a_game_is_put_full_screen_once_when_it_first_opens_in_a_window() {
+        let minecraft = window("Minecraft* 1.21.1", "Minecraft", Some("steam_app_1"));
+        let celeste = window("steam_app_504230", "Celeste", None);
+        let chrome = window("google-chrome", "Page", None);
+        let shown = |windows: &[&Window]| Snapshot { windows: windows.iter().map(|window| (*window).clone()).collect(), ..Default::default() };
+        let mut filled = Vec::new();
+        let all = shown(&[&minecraft, &celeste, &chrome]);
+        // Minecraft opens in a window, Celeste full screen: only Minecraft.
+        assert_eq!(fill_once(&mut filled, &all, &[minecraft.clone(), chrome.clone()]), ["Minecraft* 1.21.1"]);
+        // Put back in a window later, from their own settings: left so.
+        assert!(fill_once(&mut filled, &all, &[minecraft.clone(), celeste.clone(), chrome.clone()]).is_empty());
+        // Closed and opened again: once more.
+        fill_once(&mut filled, &shown(&[&chrome]), std::slice::from_ref(&chrome));
+        assert_eq!(fill_once(&mut filled, &all, std::slice::from_ref(&minecraft)), ["Minecraft* 1.21.1"]);
     }
 
     #[test]
