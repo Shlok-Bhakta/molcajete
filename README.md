@@ -31,7 +31,10 @@ machine. Everything under "Planned" is not written yet.
   has an update waiting, with a bar on each tile ("Updating · 340 MB of
   1.2 GB"), and a notice says when one is ready; **Games** has them all, A
   to Z, after the Jellyfin libraries, behind its **Search Games** tile.
-  Tools such as Proton and the Steam Linux Runtime are left out.
+  Tools such as Proton and the Steam Linux Runtime are left out. Games
+  added to Steam from outside its store (Prism Launcher, through Steam's
+  "Add a Non-Steam Game") are there too, as a banner with their icon, and
+  start through Steam, so Steam's controller layout for them applies.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - Starting a game whose last run is still going (quit from its menu, a
   process can stay: Slay the Spire 2's crash reporter did, for a day, and

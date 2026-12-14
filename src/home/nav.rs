@@ -160,7 +160,7 @@ impl Home {
                     && self.running(self.focused())
                 {
                     windows::stop(find.clone());
-                    if find.app_id.starts_with("steam_app_") {
+                    if super::apps::through_steam(&focused, find) {
                         self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
                     }
                 }

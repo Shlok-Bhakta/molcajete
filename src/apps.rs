@@ -128,28 +128,7 @@ fn on_path(program: &str) -> bool {
 /// desktop names in lower case; `exists` says whether a `TryExec` program
 /// is installed.
 pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) -> bool) -> Option<App> {
-    let mut in_entry = false;
-    let mut keys: Vec<(&str, String)> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            // Only the main group; actions and the rest come after it.
-            if in_entry {
-                break;
-            }
-            in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_entry || line.starts_with('#') {
-            continue;
-        }
-        // Translations (`Name[de]=`) are left for the plain key.
-        if let Some((key, value)) = line.split_once('=')
-            && !key.contains('[')
-        {
-            keys.push((key.trim(), unescape(value.trim())));
-        }
-    }
+    let keys = entry_keys(text);
     let get = |key: &str| keys.iter().find(|(name, _)| *name == key).map(|(_, value)| value.as_str());
     let yes = |key: &str| get(key).is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let list = |key: &str| -> Vec<String> {
@@ -198,6 +177,66 @@ pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) ->
         app_id: get("StartupWMClass").filter(|class| !class.is_empty()).unwrap_or(id).to_string(),
         categories,
     })
+}
+
+/// The keys of a desktop file's main group, translations left out.
+fn entry_keys(text: &str) -> Vec<(&str, String)> {
+    let mut in_entry = false;
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            // Only the main group; actions and the rest come after it.
+            if in_entry {
+                break;
+            }
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry || line.starts_with('#') {
+            continue;
+        }
+        // Translations (`Name[de]=`) are left for the plain key.
+        if let Some((key, value)) = line.split_once('=')
+            && !key.contains('[')
+        {
+            keys.push((key.trim(), unescape(value.trim())));
+        }
+    }
+    keys
+}
+
+/// The window app id of the app whose desktop file starts `program` (a file
+/// name: "prismlauncher"), shown here or not: for a game started some other
+/// way, through Steam.
+pub fn window_of(program: &str, dirs: &[PathBuf]) -> Option<String> {
+    if program.is_empty() {
+        return None;
+    }
+    for dir in dirs {
+        let mut files = Vec::new();
+        collect(&dir.join("applications"), &dir.join("applications"), &mut files);
+        files.sort();
+        for (id, path) in files {
+            if fs::metadata(&path).is_ok_and(|meta| meta.len() > MOST_DESKTOP_FILE) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else { continue };
+            if let Some(app_id) = window_in(&id, &text, program) {
+                return Some(app_id);
+            }
+        }
+    }
+    None
+}
+
+/// `window_of` for one desktop file.
+fn window_in(id: &str, text: &str, program: &str) -> Option<String> {
+    let keys = entry_keys(text);
+    let get = |key: &str| keys.iter().find(|(name, _)| *name == key).map(|(_, value)| value.as_str());
+    let first = get("Exec")?.split_whitespace().next()?.trim_matches('"');
+    (first.rsplit('/').next() == Some(program))
+        .then(|| get("StartupWMClass").filter(|class| !class.is_empty()).unwrap_or(id).to_string())
 }
 
 /// The desktop file escapes in a value: `\s`, `\n`, `\t`, `\r` and `\\`.
@@ -353,6 +392,16 @@ mod tests {
         assert!(read(&entry("OnlyShowIn=labwc;")).is_some());
         assert!(read(&entry("NotShowIn=labwc;")).is_none());
         assert!(read(&entry("NotShowIn=GNOME;")).is_some());
+    }
+
+    #[test]
+    fn finds_a_programs_window_by_its_desktop_file() {
+        let prism = "[Desktop Entry]\nType=Application\nName=Prism Launcher\nExec=prismlauncher %U\n\
+                     Categories=Game;PackageManager;\n";
+        assert_eq!(window_in("org.prismlauncher.PrismLauncher", prism, "prismlauncher").as_deref(), Some("org.prismlauncher.PrismLauncher"));
+        assert_eq!(window_in("x", "[Desktop Entry]\nExec=/usr/bin/kodi\nStartupWMClass=Kodi\n", "kodi").as_deref(), Some("Kodi"));
+        assert_eq!(window_in("x", prism, "prism"), None);
+        assert_eq!(window_of("", &[]), None);
     }
 
     #[test]
