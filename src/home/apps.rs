@@ -113,7 +113,7 @@ impl Home {
         match &item.window {
             Some(find) if self.running(item) => {
                 self.hand_over(Some(find));
-                self.game_from_home = find.app_id.starts_with("steam_app_").then(|| (find.clone(), false));
+                self.game_from_home = through_steam(item, find).then(|| (find.clone(), false));
                 windows::bring_forward(find.front(&self.screen.windows))
             }
             // Already on its way: a second press would start it twice. So
@@ -129,8 +129,7 @@ impl Home {
                     self.opening.push((find.clone(), item.command.clone(), Instant::now()));
                 }
                 self.hand_over(item.window.as_ref());
-                self.game_from_home =
-                    item.window.clone().filter(|find| find.app_id.starts_with("steam_app_")).map(|find| (find, false));
+                self.game_from_home = item.window.clone().filter(|find| through_steam(item, find)).map(|find| (find, false));
                 self.launch_app(item);
             }
             _ => {}
@@ -364,6 +363,13 @@ fn forget_mark(opening: &mut Vec<(windows::Match, String, Instant)>, item: &Item
 /// is when held, whatever started the look.
 fn fresh_select(from_keys: bool, repeating: bool, enter_held: bool) -> bool {
     if from_keys { !enter_held } else { !repeating }
+}
+
+/// Whether `item`, found on screen by `find`, is a game started through
+/// Steam: a Steam game, or one added to Steam from outside its store, whose
+/// window has a name of its own.
+pub(super) fn through_steam(item: &Item, find: &windows::Match) -> bool {
+    item.game.is_some() || find.app_id.starts_with("steam_app_")
 }
 
 /// The Steam game (its id) whose last run to look for before `item`
