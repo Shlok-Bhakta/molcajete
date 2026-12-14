@@ -381,9 +381,21 @@ fn take(path: &std::path::Path, files: &HashMap<std::path::PathBuf, Vec<RawFd>>,
 }
 
 /// A button change written to a pad as it was let go of: the pad, the key,
-/// its value, and when it was written. gilrs reads these back too, and they
-/// are the app's, not presses of the home screen's.
-type Echo = (GamepadId, u16, i32, SystemTime);
+/// its value, and the span of the write, to the microsecond the kernel
+/// stamps events with. gilrs reads these back too, and they are the app's,
+/// not presses of the home screen's: only an event stamped within the span
+/// is one, never a real one queued before it or pressed after.
+type Echo = (GamepadId, u16, i32, SystemTime, SystemTime);
+
+/// `time` to the microsecond, down or up.
+fn micros(time: SystemTime, up: bool) -> SystemTime {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let mut micros = since.as_micros();
+    if up && !since.subsec_nanos().is_multiple_of(1000) {
+        micros += 1;
+    }
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros as u64)
+}
 
 /// Lets go of pad `id`, and shows the apps behind what they missed while it
 /// was held (`catch_up`), with `pass`, a button pressed meanwhile that is
@@ -396,17 +408,16 @@ fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: Gamep
     if events.is_empty() {
         return;
     }
-    let mut written = SystemTime::now();
-    // Stamped just before the write: everything it sends is stamped later
-    // than this, anything already queued earlier.
+    let mut from = SystemTime::now();
     if let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| {
-        written = SystemTime::now();
+        from = micros(SystemTime::now(), false);
         device.send_events(&events)
     }) {
         eprintln!("molcajete: could not catch {} up: {error}", path.display());
         return;
     }
-    echoes.extend(events.iter().filter(|event| event.event_type().0 == 1).map(|event| (id, event.code(), event.value(), written)));
+    let to = micros(SystemTime::now(), true);
+    echoes.extend(events.iter().filter(|event| event.event_type().0 == 1).map(|event| (id, event.code(), event.value(), from, to)));
 }
 
 /// A pad's buttons down and axes, as the apps reading it see them.
@@ -740,9 +751,6 @@ fn read_pads(
             }
         }
         if grabbed {
-            // Echoes read back now are dropped unread below: none stays to
-            // be mistaken for a press once the pads are back.
-            echoes.clear();
             // The keyboard has the pads, and their presses are its own. gilrs
             // is still read, for pads plugged in or out meanwhile: it takes
             // in one such change each time it wakes for them, and changes
@@ -805,9 +813,9 @@ fn read_pads(
                     Ev::Pressed(_) => 1,
                     _ => 0,
                 };
-                // Only events stamped after the write: a real one queued
-                // before it keeps its place.
-                if let Some(at) = key.and_then(|key| echoes.iter().position(|echo| (echo.0, echo.1, echo.2) == (pad_id, key, value) && stamp >= echo.3)) {
+                if let Some(at) =
+                    key.and_then(|key| echoes.iter().position(|echo| (echo.0, echo.1, echo.2) == (pad_id, key, value) && (echo.3..=echo.4).contains(&stamp)))
+                {
                     echoes.remove(at);
                     continue;
                 }
@@ -1173,6 +1181,15 @@ mod tests {
         assert_eq!(caught_up(&then, &now, None), [(3, 0, 9000 - 33), (3, 0, 9000)]);
         // Each change is a report of its own.
         assert_eq!(catch_up(&then, &now, None).len(), 4);
+    }
+
+    #[test]
+    fn a_write_spans_whole_microseconds() {
+        let at = SystemTime::UNIX_EPOCH + Duration::new(5, 1_200_800);
+        assert_eq!(micros(at, false), SystemTime::UNIX_EPOCH + Duration::new(5, 1_200_000));
+        assert_eq!(micros(at, true), SystemTime::UNIX_EPOCH + Duration::new(5, 1_201_000));
+        let whole = SystemTime::UNIX_EPOCH + Duration::new(5, 1_000);
+        assert_eq!(micros(whole, true), whole);
     }
 
     #[test]
