@@ -199,7 +199,10 @@ const RECENT_GAMES: usize = 10;
 /// - Downloads: games Steam is downloading or updating, or has an update
 ///   waiting for; ones that are moving first. Only while there are any.
 /// - Games: every installed game, A to Z.
-pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
+///
+/// Games added to Steam from outside its store (`shortcuts`) are in Jump
+/// back in and Games too, started through Steam like the rest.
+pub fn game_shelves(games: &[steam::Game], shortcuts: &[steam::Shortcut], now: u64) -> Vec<Shelf> {
     let today = steam::local_day(now);
     let days_ago = |game: &steam::Game| today - steam::local_day(game.last_played);
     // The download comes first in the line while there is one.
@@ -210,7 +213,13 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
         (None, _) => game.played_line(days_ago(game)),
     };
 
-    let mut recent: Vec<&steam::Game> = games.iter().filter(|game| game.installed && game.last_played > 0).collect();
+    let tile = |game: &steam::Game, line: String| match shortcuts.iter().find(|shortcut| shortcut.game.id == game.id) {
+        Some(shortcut) => shortcut_item(shortcut, line),
+        None => game_item(game, line),
+    };
+    let all: Vec<&steam::Game> = games.iter().chain(shortcuts.iter().map(|shortcut| &shortcut.game)).collect();
+
+    let mut recent: Vec<&steam::Game> = all.iter().copied().filter(|game| game.installed && game.last_played > 0).collect();
     recent.sort_by_key(|game| std::cmp::Reverse(game.last_played));
     recent.truncate(RECENT_GAMES);
 
@@ -221,7 +230,8 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
         _ => 2,
     });
 
-    let installed: Vec<&steam::Game> = games.iter().filter(|game| game.installed).collect();
+    let mut installed: Vec<&steam::Game> = all.iter().copied().filter(|game| game.installed).collect();
+    installed.sort_by_key(|game| game.name.to_lowercase());
 
     let mut shelves = Vec::new();
     let mut add = |name: &str, kind: Kind, items: Vec<Item>| {
@@ -229,7 +239,7 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
             shelves.push(Shelf { name: name.into(), items, kind, library: None });
         }
     };
-    add("Jump back in", Kind::Games, recent.iter().map(|game| game_item(game, line(game))).collect());
+    add("Jump back in", Kind::Games, recent.iter().map(|game| tile(game, line(game))).collect());
     add(
         "Downloads",
         Kind::Games,
@@ -246,7 +256,7 @@ pub fn game_shelves(games: &[steam::Game], now: u64) -> Vec<Shelf> {
             .collect(),
     );
     if !installed.is_empty() {
-        let items = std::iter::once(search_tile("Games")).chain(installed.iter().map(|game| game_item(game, line(game)))).collect();
+        let items = std::iter::once(search_tile("Games")).chain(installed.iter().map(|game| tile(game, line(game)))).collect();
         add("Games", Kind::GameLibrary, items);
     }
     shelves
@@ -454,6 +464,21 @@ fn game_item(game: &steam::Game, line: String) -> Item {
         opens_add: false,
         request: None,
         game: Some(game.clone()),
+    }
+}
+
+/// A tile for a game added to Steam from outside its store: started through
+/// Steam by its id, drawn as a banner with its icon (Steam has no pictures
+/// of it), and found on screen by the window its desktop file names.
+fn shortcut_item(shortcut: &steam::Shortcut, line: String) -> Item {
+    let (from, to) = colours_for(&shortcut.game.name);
+    let window = crate::apps::window_of(&shortcut.program, &crate::apps::data_dirs());
+    Item {
+        tile: None,
+        hero: None,
+        window: window.map(|app_id| Match::app(&app_id)),
+        brand: Some(Brand { icon: shortcut.icon.clone(), from, to }),
+        ..game_item(&shortcut.game, line)
     }
 }
 

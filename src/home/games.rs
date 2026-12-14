@@ -31,29 +31,29 @@ pub(super) fn watch(events: UnboundedSender<Event>) {
     std::thread::spawn(move || {
         let log = steam::content_log();
         let (want_logos, logo_arrived) = fetch_logos();
-        let mut seen: Option<(Vec<Game>, i64)> = None;
+        let mut seen: Option<(Vec<Game>, Vec<steam::Shortcut>, i64)> = None;
         let mut log_seen = None;
         let mut read_at = Instant::now();
         let mut new_logo = false;
         loop {
             let log_now = log.as_deref().and_then(modified);
-            let moving = seen.as_ref().is_some_and(|(games, _)| games.iter().any(|game| game.download.running()));
+            let moving = seen.as_ref().is_some_and(|(games, _, _)| games.iter().any(|game| game.download.running()));
             if seen.is_none() || moving || new_logo || log_now != log_seen || read_at.elapsed() >= READ_EVERY {
                 log_seen = log_now;
                 read_at = Instant::now();
                 let now = steam::now();
                 // The day is part of it, so "Played today" turns into
                 // "Played yesterday" overnight.
-                let fresh = (steam::games(), steam::local_day(now));
+                let fresh = (steam::games(), steam::shortcuts(), steam::local_day(now));
                 if seen.as_ref() != Some(&fresh) || new_logo {
                     new_logo = false;
-                    let finished = seen.as_ref().map(|(old, _)| finished(old, &fresh.0)).unwrap_or_default();
+                    let finished = seen.as_ref().map(|(old, _, _)| finished(old, &fresh.0)).unwrap_or_default();
                     // The logos are ready before the shelves arrive, so the
                     // first look at a game already has its logo.
                     for game in &fresh.0 {
                         logo::prepare(&game.id);
                     }
-                    let shelves = library::game_shelves(&fresh.0, now);
+                    let shelves = library::game_shelves(&fresh.0, &fresh.1, now);
                     if events.unbounded_send(Event::Games(shelves, finished)).is_err() {
                         return;
                     }

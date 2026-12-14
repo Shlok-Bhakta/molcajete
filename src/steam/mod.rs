@@ -8,8 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod shortcuts;
 mod vdf;
 
+pub use shortcuts::{Shortcut, shortcuts};
 pub use vdf::Vdf;
 
 /// Steam tools that are installed like games but are not games.
