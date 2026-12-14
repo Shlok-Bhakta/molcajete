@@ -1,4 +1,5 @@
-//! A pointer for the controller while the web browser is in front: the left
+//! A pointer for the controller while the web browser is in front, and over
+//! anything at all while the controller is a mouse (Select + B): the left
 //! stick moves it, A clicks, the right stick scrolls (see input.rs for the
 //! buttons).
 //!
@@ -94,6 +95,14 @@ pub fn tilted(x: f32, y: f32) -> bool {
     tilt(x, y).0 > 0.
 }
 
+/// A mouse button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Click {
+    Left,
+    /// Only as the mouse that works everywhere (Select + B), on B.
+    Right,
+}
+
 /// The pointer: where it is, and the virtual device it moves.
 pub struct Pointer {
     device: Option<Device>,
@@ -102,6 +111,8 @@ pub struct Pointer {
     pub x: f32,
     pub y: f32,
     pub pressed: bool,
+    /// The right button held down.
+    right: bool,
     /// Since when the left stick has been all the way over.
     full_since: Option<Instant>,
     last: Instant,
@@ -116,6 +127,7 @@ impl Pointer {
             x: WIDTH / 2.,
             y: HEIGHT / 2.,
             pressed: false,
+            right: false,
             full_since: None,
             last: Instant::now(),
             scrolling: false,
@@ -145,9 +157,8 @@ impl Pointer {
 
     /// The pointer goes out of use: nothing may stay held down.
     pub fn stop(&mut self) {
-        if self.pressed {
-            self.button(false);
-        }
+        self.button(Click::Left, false);
+        self.button(Click::Right, false);
         if self.scrolling {
             self.scrolling = false;
             if let Some(device) = self.device() {
@@ -157,15 +168,20 @@ impl Pointer {
         self.full_since = None;
     }
 
-    /// A pressed (`true`) or let go: the left button.
-    pub fn button(&mut self, down: bool) {
-        if down == self.pressed {
+    /// A button pressed (`true`) or let go.
+    pub fn button(&mut self, click: Click, down: bool) {
+        let held = if click == Click::Left { &mut self.pressed } else { &mut self.right };
+        if down == std::mem::replace(held, down) {
             return;
         }
-        self.pressed = down;
         if let Some(device) = self.device() {
-            device.button(down);
+            device.button(if click == Click::Left { BTN_LEFT } else { BTN_RIGHT }, down);
         }
+    }
+
+    /// Whether either button is held down (the cursor shows it).
+    pub fn held(&self) -> bool {
+        self.pressed || self.right
     }
 
     /// Moves the pointer and scrolls for the time since the last tick, with
@@ -228,8 +244,9 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for State {
     fn event(_: &mut Self, _: &ZwlrVirtualPointerV1, _: <ZwlrVirtualPointerV1 as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-/// Linux's code for the left mouse button.
+/// Linux's codes for the left and right mouse buttons.
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 
 impl Device {
     fn connect() -> Result<Self, String> {
@@ -256,10 +273,10 @@ impl Device {
         self.send();
     }
 
-    fn button(&mut self, down: bool) {
+    fn button(&mut self, code: u32, down: bool) {
         let state = if down { wl_pointer::ButtonState::Pressed } else { wl_pointer::ButtonState::Released };
         let time = self.time();
-        self.pointer.button(time, BTN_LEFT, state);
+        self.pointer.button(time, code, state);
         self.pointer.frame();
         self.send();
     }
@@ -359,6 +376,19 @@ mod tests {
             pointer.tick(now, (1., -1.), (0., 0.));
         }
         assert_eq!((pointer.x, pointer.y), (WIDTH - 1., HEIGHT - 1.));
+    }
+
+    #[test]
+    fn going_out_of_use_lets_go_of_both_buttons() {
+        let mut pointer = Pointer { tried: true, ..Pointer::new() };
+        pointer.button(Click::Left, true);
+        pointer.button(Click::Right, true);
+        assert!(pointer.pressed && pointer.held());
+        pointer.button(Click::Left, false);
+        assert!(!pointer.pressed && pointer.held(), "B still down");
+        pointer.button(Click::Left, true);
+        pointer.stop();
+        assert!(!pointer.held());
     }
 
     #[test]

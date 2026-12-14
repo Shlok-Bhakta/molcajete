@@ -63,6 +63,10 @@ impl Home {
 
     /// A press on a controller, `repeat` while a direction is held (input.rs).
     pub(super) fn on_pad(&mut self, nav: Nav, repeat: bool, cx: &mut Context<Self>) {
+        // Not a press: a pad went away (input.rs). Nothing to snooze.
+        if nav == Nav::MouseOff {
+            return self.set_mouse(false, cx);
+        }
         self.repeating = repeat;
         self.from_keys = false;
         // In the sleep timer's last minute, a press where it
@@ -75,6 +79,14 @@ impl Home {
         let snoozed = self.snooze(cx);
         if !goes_on_after_snooze(snoozed, seen) {
             return;
+        }
+        // Select + B, and while the controller is a mouse, the presses it
+        // leaves for anything else.
+        match while_mouse(nav, self.mouse_on()) {
+            WhileMouse::Toggle => return self.set_mouse(!self.mouse_on(), cx),
+            WhileMouse::Off => return self.set_mouse(false, cx),
+            WhileMouse::Mouse => return,
+            WhileMouse::GoesOn => {}
         }
         // The B presses that stopped a video (mashed while it was
         // slow to go) must not also back out of what is under it,
@@ -109,6 +121,8 @@ impl Home {
                 None => self.toggle_quick(cx),
             }
         } else if go_home {
+            // The mouse is no use at home: the controller moves the tiles.
+            self.set_mouse(false, cx);
             // A video mpv says is playing counts as in front even
             // before the watcher has seen it.
             let video = self.video_takes_presses(cx);
@@ -179,6 +193,9 @@ impl Home {
             && self.detail.is_none()
             && self.search.is_none()
             && self.keyboard.is_none()
+            // Nor with the controller a mouse over an app, part way through
+            // whatever it was clicking.
+            && !self.mouse_on()
             && self.connect_code.is_none()
             // Nor with the sleep timer running, or its sleep waiting for a
             // video to stop: neither is kept across a restart, so the
@@ -241,6 +258,30 @@ pub(super) fn goes_on_after_snooze(snoozed: bool, seen: bool) -> bool {
     !(snoozed && seen)
 }
 
+/// What a press does with the controller a mouse (Select + B) or not.
+#[derive(Debug, PartialEq)]
+enum WhileMouse {
+    /// Select + B: the mouse on or off.
+    Toggle,
+    /// The home button: only puts the mouse away.
+    Off,
+    /// The mouse's own (input.rs has clicked with it): no further.
+    Mouse,
+    /// Everything with the mouse off; with it on, Select + Start (home,
+    /// which puts the mouse away) and Select + Y (the keyboard, likewise).
+    GoesOn,
+}
+
+fn while_mouse(nav: Nav, on: bool) -> WhileMouse {
+    match nav {
+        Nav::Mouse => WhileMouse::Toggle,
+        _ if !on => WhileMouse::GoesOn,
+        Nav::HomeButton => WhileMouse::Off,
+        Nav::Home | Nav::Keyboard => WhileMouse::GoesOn,
+        _ => WhileMouse::Mouse,
+    }
+}
+
 /// Who a controller press is for, once the home button and the on-screen
 /// keyboard have had theirs.
 #[derive(Debug, PartialEq)]
@@ -295,6 +336,26 @@ mod press_tests {
         assert!(!goes_on_after_snooze(true, true));
         // In a game or the browser: it snoozes, and goes on to it.
         assert!(goes_on_after_snooze(true, false));
+    }
+
+    #[test]
+    fn the_mouse_keeps_its_presses_and_lets_the_ways_out_through() {
+        use super::{WhileMouse, while_mouse};
+        // Select + B turns it on and off.
+        assert_eq!(while_mouse(Nav::Mouse, false), WhileMouse::Toggle);
+        assert_eq!(while_mouse(Nav::Mouse, true), WhileMouse::Toggle);
+        // Off: every press goes where it always did.
+        for nav in [Nav::Select, Nav::Back, Nav::Left, Nav::HomeButton, Nav::Secondary, Nav::Search] {
+            assert_eq!(while_mouse(nav, false), WhileMouse::GoesOn, "{nav:?}");
+        }
+        // On: A, B and the sticks are the mouse's, not the screen's under it.
+        for nav in [Nav::Select, Nav::Back, Nav::Left, Nav::Up, Nav::Secondary, Nav::Details, Nav::Search] {
+            assert_eq!(while_mouse(nav, true), WhileMouse::Mouse, "{nav:?}");
+        }
+        // The home button puts it away; Select + Start and Select + Y go on.
+        assert_eq!(while_mouse(Nav::HomeButton, true), WhileMouse::Off);
+        assert_eq!(while_mouse(Nav::Home, true), WhileMouse::GoesOn);
+        assert_eq!(while_mouse(Nav::Keyboard, true), WhileMouse::GoesOn);
     }
 
     const HOME: Front = Front { home: true, player: false, youtube: false };

@@ -7,6 +7,7 @@ impl Home {
     /// The controller's pointer is on while the web browser or Discord is in
     /// front, and its cursor is drawn over it; both go when anything else
     /// comes forward, so the pointer never fights Steam or the home screen.
+    /// As the mouse (Select + B) it is on, and drawn, over anything.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
         let front = self.screen.pointer_in_front();
         if !self.screen.browser_in_front() {
@@ -14,7 +15,15 @@ impl Home {
             windows::BROWSER_BARS.store(false, Ordering::Relaxed);
         }
         self.browser.store(front, Ordering::Relaxed);
-        if front && self.cursor.is_none() {
+        // The keys the browser buttons press are typed as by the on-screen
+        // keyboard; the device is made as the browser comes forward, so the
+        // compositor has it before the first press (the mouse's cursor may
+        // already be up). Not for the mouse alone.
+        if front && self.typist.is_none() {
+            self.typist();
+        }
+        let shown = front || self.mouse.load(Ordering::Relaxed);
+        if shown && self.cursor.is_none() {
             // The card of controls is the browser's (Y shows its bars), so
             // it waits for the browser rather than come up over Discord.
             let hint = self.screen.browser_in_front() && cursor::take_hint();
@@ -26,11 +35,7 @@ impl Home {
                 Ok(handle) => self.cursor = Some(handle),
                 Err(error) => eprintln!("molcajete: no pointer window: {error}"),
             }
-            // The keys the browser buttons press are typed as by the
-            // on-screen keyboard; the device is made now so the compositor
-            // has it before the first press.
-            self.typist();
-        } else if !front {
+        } else if !shown {
             // YouTube's remote keys too.
             if self.screen.youtube_in_front() && self.typist.is_none() {
                 self.typist();
@@ -42,6 +47,26 @@ impl Home {
             // Lets the pointer fade once it rests.
             let _ = handle.update(cx, |_, _, cx| cx.notify());
         }
+    }
+
+    /// The controller becomes a mouse over anything on screen (Select + B),
+    /// or stops being one. The keyboard and the mouse each want the pads to
+    /// themselves, so either one opening puts the other away.
+    pub(super) fn set_mouse(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.mouse.load(Ordering::Relaxed) {
+            return;
+        }
+        if on {
+            self.close_keyboard(cx);
+        }
+        self.mouse.store(on, Ordering::Relaxed);
+        sound::play(if on { Sound::Open } else { Sound::Close });
+        // The cursor comes, or goes, now rather than at the next tick.
+        self.sync_browser(cx);
+    }
+
+    pub(super) fn mouse_on(&self) -> bool {
+        self.mouse.load(Ordering::Relaxed)
     }
 
     /// A controller press while YouTube is in front: the key its remote
@@ -139,7 +164,7 @@ impl Home {
     pub(super) fn on_browse(&mut self, news: Browse, cx: &mut Context<Self>) {
         use evdev::KeyCode as K;
         // News from just before something else came forward.
-        if !self.screen.pointer_in_front() {
+        if !self.screen.pointer_in_front() && !self.mouse_on() {
             return;
         }
         if let Some(handle) = self.cursor {

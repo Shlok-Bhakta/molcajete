@@ -64,6 +64,8 @@ pub enum Key {
     Home,
     /// Right stick click: move the keyboard to the other end of the screen.
     Flip,
+    /// Select + B: the controller as a mouse in the keyboard's place.
+    Mouse,
 }
 
 /// How far a stick has to tilt before it counts, as a share of its range.
@@ -340,6 +342,7 @@ impl Pad {
                 self.left.repeat = None;
                 Key::Press
             }
+            KeyCode::BTN_EAST if self.select => Key::Mouse,
             KeyCode::BTN_EAST => Key::Back,
             KeyCode::BTN_TL => {
                 self.erase = Some(Repeat::new(Key::Backspace, now, DELETE_REPEAT));
@@ -1030,6 +1033,21 @@ mod tests {
         assert_eq!(press(&mut pad, KeyCode::BTN_WEST, now), Some(Key::Close));
         pad.input(Input::Button(KeyCode::BTN_SELECT, false), now);
         assert_eq!(press(&mut pad, KeyCode::BTN_WEST, now), Some(Key::PreviousField));
+    }
+
+    #[test]
+    fn select_and_b_is_the_mouse() {
+        let now = Instant::now();
+        let mut pad = Pad::default();
+        assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
+        assert_eq!(press(&mut pad, KeyCode::BTN_EAST, now), Some(Key::Mouse));
+        // X with Select is still the next field.
+        assert_eq!(press(&mut pad, KeyCode::BTN_NORTH, now), Some(Key::NextField));
+        pad.input(Input::Button(KeyCode::BTN_SELECT, false), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_EAST, now), Some(Key::Back));
+        // Select still held from the Select + Y that opened the keyboard.
+        let mut held = Pad { select: true, ..Pad::default() };
+        assert_eq!(press(&mut held, KeyCode::BTN_EAST, now), Some(Key::Mouse));
     }
 
     #[test]

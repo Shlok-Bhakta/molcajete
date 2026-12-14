@@ -11,6 +11,12 @@
 //! While the web browser is in front, the same thread also drives a pointer
 //! (pointer.rs): the left stick moves it, A clicks, the right stick scrolls,
 //! and B, LB, RB and Y go to the home screen as browser keys.
+//!
+//! Select + B makes the controller that pointer over anything on screen (a
+//! game, Big Picture, an app whose setup only takes a mouse), until Select +
+//! B or the home button again. The pads are grabbed for it as they are for
+//! the home screen, and only a pad already grabbed moves or clicks it, so A
+//! and B click there and reach nothing else.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +31,7 @@ use std::{
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, LinuxGamepadExt};
 
-use crate::pointer::{self, Browse, Pointer};
+use crate::pointer::{self, Browse, Click, Pointer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -46,6 +52,12 @@ pub enum Nav {
     Secondary,
     /// Select + Y: open or close the on-screen keyboard.
     Keyboard,
+    /// Select + B: the controller becomes a mouse over anything on screen,
+    /// or stops being one.
+    Mouse,
+    /// A pad went away: the mouse ends. Sent in order after any Select + B
+    /// still on its way, so one handled late cannot turn it back on.
+    MouseOff,
     /// Start (the menu button) pressed and let go on its own: search.
     Search,
     /// Y (the top face button) alone: the details page of the focused show
@@ -187,6 +199,11 @@ fn someone_arrived(name: &str) -> bool {
     crate::settings::controllers::read().iter().any(|pad| pad.name == name)
 }
 
+/// A pad gone while the keyboard had the pads turns the mouse off again as
+/// they come back only if it went this recently: a Select + B already on its
+/// way then, not one pressed on another pad well after.
+const IN_FLIGHT: Duration = Duration::from_millis(500);
+
 /// How often the grab on the pads is brought in line with what is in front.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
 /// For this long after a pad's last event its thread wakes every 30 ms (a
@@ -303,8 +320,10 @@ impl Pad {
 /// Grabs the pads while `own` is set and lets go of them otherwise. A pad only
 /// changes hands with no button down, so the A that starts a game is not
 /// also seen by the game, and Start held to come home is let go of in the
-/// game too. The keyboard takes the pads at once.
-fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
+/// game too. The keyboard takes the pads at once. Returns the pads grabbed
+/// just now.
+fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) -> Vec<GamepadId> {
+    let mut taken = Vec::new();
     // Read only when a pad is to be grabbed: most of the time every pad is
     // already where it should be, and this runs every `HOLD_EVERY`. New
     // files are marked close-on-exec as pads come, not here.
@@ -326,11 +345,13 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
                     && set_grab(fd, true)
                 {
                     held.insert(id, fd);
+                    taken.push(id);
                 }
             }
             _ => {}
         }
     }
+    taken
 }
 
 /// The files this process has open on input devices, by device path. A pad's
@@ -398,7 +419,10 @@ pub struct Controllers {
 /// so their presses reach nothing else.
 /// `browser` is set while the web browser or Discord is in front: the pads
 /// then also drive a pointer.
-pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>) -> Controllers {
+/// `mouse` is set while the controller is a mouse everywhere (Select + B):
+/// the pads then drive the pointer and are grabbed for it. A pad that goes
+/// away sends `Nav::MouseOff`.
+pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>, mouse: Arc<AtomicBool>) -> Controllers {
     let (send, nav) = unbounded();
     let (send_browse, browse) = unbounded();
     // Test copies (screenshots in a hidden session) must not react to the
@@ -413,7 +437,7 @@ pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser
     // home screen down: no controllers are read, but a keyboard still works.
     if let Err(error) = std::thread::Builder::new()
         .name("controllers".into())
-        .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, preview))
+        .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, mouse, preview))
     {
         eprintln!("molcajete: could not start the controller thread: {error}");
     }
@@ -437,16 +461,53 @@ fn let_go_for<Id: PartialEq>(pressed_by: &mut Option<Id>, gone: Id) -> bool {
 
 /// What a button does to the browser while the pointer is in use. A is the
 /// left mouse button, held as long as A is (so dragging works); the rest are
-/// presses. Y with Select held is the keyboard, not the bars.
+/// presses. Y with Select held is the keyboard, not the bars, and B the
+/// mouse (Select + B), not back.
 fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<bool, Browse>> {
     match (button, down) {
         (Button::South, _) => Some(Ok(down)),
-        (Button::East, true) => Some(Err(Browse::Back)),
+        (Button::East, true) if !select => Some(Err(Browse::Back)),
         (Button::LeftTrigger, true) => Some(Err(Browse::Tab { next: false })),
         (Button::RightTrigger, true) => Some(Err(Browse::Tab { next: true })),
         (Button::North, true) if !select => Some(Err(Browse::Bars)),
         _ => None,
     }
+}
+
+/// The mouse button a controller button is while the controller is a mouse
+/// everywhere (Select + B): A the left, B the right, each held as long as
+/// the button is. Nothing else clicks. B pressed with Select held is the
+/// mouse going off, not a click; a release always lets go.
+fn mouse_button(button: Button, down: bool, select: bool) -> Option<Click> {
+    match button {
+        Button::South => Some(Click::Left),
+        Button::East if !(down && select) => Some(Click::Right),
+        _ => None,
+    }
+}
+
+/// B pressed: back, or with Select held the mouse on or off (Select + B).
+fn b_button(select: bool) -> Nav {
+    if select { Nav::Mouse } else { Nav::Back }
+}
+
+/// Whether pad `id`'s presses reach only this thread: grabbed here (`held`),
+/// or the made-up pad of a test copy, which nothing else reads.
+fn grabbed_here(held: &HashMap<GamepadId, RawFd>, id: PadId) -> bool {
+    match id {
+        PadId::Real(id) => held.contains_key(&id),
+        PadId::Preview => true,
+    }
+}
+
+/// Whether Select and Start are held on the pad at `path` now, read from the
+/// device on a file of its own (so nothing queued on gilrs's is dropped).
+/// What cannot be read is not held.
+fn select_start_held(path: &std::path::Path) -> (bool, bool) {
+    use evdev::{KeyCode, raw_stream::RawDevice};
+    let keys = RawDevice::open(path).and_then(|device| device.get_key_state()).ok();
+    let down = |code| keys.as_ref().is_some_and(|keys| keys.contains(code));
+    (down(KeyCode::BTN_SELECT), down(KeyCode::BTN_START))
 }
 
 fn read_pads(
@@ -455,6 +516,7 @@ fn read_pads(
     keyboard_open: Arc<AtomicBool>,
     own: Arc<AtomicBool>,
     browser: Arc<AtomicBool>,
+    mouse: Arc<AtomicBool>,
     preview: Option<std::sync::mpsc::Receiver<Ev>>,
 ) {
     // A test copy driven by a made-up pad reads no real ones.
@@ -490,11 +552,16 @@ fn read_pads(
     let pads_since = Instant::now();
     let mut pads: HashMap<PadId, Pad> = HashMap::new();
     let mut grabbed = false;
+    // When a pad went away while the keyboard had the pads: a Select + B on
+    // it, still on its way, must not leave the mouse on once they come back.
+    let mut gone_with_keyboard: Option<Instant> = None;
     // Pads this thread holds exclusively, and the file it holds each through.
     let mut held: HashMap<GamepadId, RawFd> = HashMap::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
     let mut pointer = Pointer::new();
     let mut pointing = false;
+    // Whether the pointer is the mouse that works everywhere (Select + B).
+    let mut mousing = false;
     // The pad whose A last pressed the browser's mouse button.
     let mut pressed_by: Option<PadId> = None;
     let mut logged_at = Instant::now();
@@ -503,37 +570,63 @@ fn read_pads(
     let mut last_event = Instant::now();
 
     loop {
-        // The pointer is in use while the browser (or Discord) is in front
-        // and the keyboard does not have the pads.
-        let want = browser.load(Ordering::Relaxed) && !keyboard_open.load(Ordering::Relaxed);
-        if want != pointing {
-            pointing = want;
+        // The pointer is in use while the browser (or Discord) is in front,
+        // or anywhere while the controller is a mouse, and the keyboard does
+        // not have the pads.
+        let keyboard = keyboard_open.load(Ordering::Relaxed);
+        let mouse_on = mouse.load(Ordering::Relaxed) && !keyboard;
+        let want = (browser.load(Ordering::Relaxed) || mouse_on) && !keyboard;
+        if (want, mouse_on) != (pointing, mousing) {
+            // Nothing stays held from one use to the next (B is the right
+            // button only as the mouse).
+            pointer.stop();
+            pressed_by = None;
+            (pointing, mousing) = (want, mouse_on);
+            // The mouse takes the pads at once, not at the next look.
+            if mousing {
+                last_hold = Instant::now() - HOLD_EVERY;
+            }
             if want {
                 pointer.start();
                 let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: false });
-            } else {
-                pointer.stop();
-                pressed_by = None;
             }
             if debug {
-                eprintln!("molcajete: pointer {}", if want { "on" } else { "off" });
+                eprintln!("molcajete: pointer {}{}", if want { "on" } else { "off" }, if mouse_on { ", as the mouse" } else { "" });
             }
         }
+        // Buttons released while the keyboard had the pads never reached us;
+        // start from a clean state once they are back (before the mouse's
+        // grab below reads what is still held).
+        let now_grabbed = keyboard_open.load(Ordering::Relaxed);
+        if grabbed && !now_grabbed {
+            pads.clear();
+            // After whatever turned the mouse on as the keyboard closed.
+            if gone_with_keyboard.take().is_some_and(|at| at.elapsed() < IN_FLIGHT) && send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                return;
+            }
+        }
+        grabbed = now_grabbed;
         // Checked a few times a second: the home screen coming forward or
         // stepping back, and the keyboard opening, take effect within that.
         if last_hold.elapsed() >= HOLD_EVERY {
             last_hold = Instant::now();
             if let Some(gilrs) = &gilrs {
-                hold_pads(gilrs, &pads, &mut held, own.load(Ordering::Relaxed), keyboard_open.load(Ordering::Relaxed));
+                // The mouse keeps the pads as the home screen does, wherever.
+                let own = own.load(Ordering::Relaxed) || mouse.load(Ordering::Relaxed);
+                let taken = hold_pads(gilrs, &pads, &mut held, own, keyboard_open.load(Ordering::Relaxed));
+                // Select (and Start) still held from the keyboard's Select + B
+                // that brought the mouse count, as grab.rs counts them when it
+                // takes a pad: Select + B again ends the mouse, Select + Y
+                // swaps back. Read from the device once the grab is in, so the
+                // keyboard has let go and every later change comes here; not
+                // from gilrs's state, which missed what the keyboard had.
+                for id in taken.into_iter().filter(|_| mouse.load(Ordering::Relaxed)) {
+                    let (select, start) = select_start_held(gilrs.gamepad(id).devpath());
+                    let pad = pads.entry(PadId::Real(id)).or_default();
+                    (pad.select, pad.start) = (select, start);
+                }
             }
         }
-        // Buttons released while the keyboard had the pads never reached us;
-        // start from a clean state once they are back.
-        let now_grabbed = keyboard_open.load(Ordering::Relaxed);
-        if grabbed && !now_grabbed {
-            pads.clear();
-        }
-        grabbed = now_grabbed;
         if grabbed {
             // The keyboard has the pads, and their presses are its own. gilrs
             // is still read, for pads plugged in or out meanwhile: it takes
@@ -546,6 +639,12 @@ fn read_pads(
             {
                 held.remove(&id);
                 pad_files();
+                if event == Ev::Disconnected {
+                    gone_with_keyboard = Some(Instant::now());
+                    if send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                        return;
+                    }
+                }
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?}, keyboard open");
                 }
@@ -586,9 +685,21 @@ fn read_pads(
                 }
                 Ev::Released(button) => {
                     pad.down.remove(&button);
+                    // The mouse takes a pad the moment it is let go of, not
+                    // up to `HOLD_EVERY` later (`hold_pads`): until then its
+                    // presses reach the app, and are not the mouse's.
+                    if pad.down.is_empty() && mouse.load(Ordering::Relaxed) {
+                        last_hold = Instant::now() - HOLD_EVERY;
+                    }
                 }
                 // A pad that comes back is a newly opened file, not grabbed.
                 Ev::Connected | Ev::Disconnected => {
+                    // A pad going away (switched off, asleep) ends the mouse,
+                    // so nothing stays grabbed or held for it. Through the
+                    // presses' own channel, after any Select + B before it.
+                    if event == Ev::Disconnected && send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                        return;
+                    }
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                         pad_files();
@@ -623,13 +734,22 @@ fn read_pads(
                 if let Ev::Pressed(Button::South) | Ev::Released(Button::South) = event {
                     pressed_by = matches!(event, Ev::Pressed(_)).then_some(id);
                 }
-                match button.and_then(|(button, down)| browse_button(button, down, pad.select)) {
-                    Some(Ok(down)) => {
-                        pointer.button(down);
+                let press = button.and_then(|(button, down)| {
+                    // Only a pad already grabbed: before that its presses
+                    // reach the app too. Letting go always counts.
+                    if mousing {
+                        mouse_button(button, down, pad.select).filter(|_| !down || grabbed_here(&held, id)).map(|click| Ok((click, down)))
+                    } else {
+                        browse_button(button, down, pad.select).map(|press| press.map(|down| (Click::Left, down)))
+                    }
+                });
+                match press {
+                    Some(Ok((click, down))) => {
+                        pointer.button(click, down);
                         if debug {
-                            eprintln!("molcajete: pointer button {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
+                            eprintln!("molcajete: pointer {click:?} {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
                         }
-                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: down });
+                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.held() });
                     }
                     Some(Err(key)) => {
                         if debug {
@@ -653,7 +773,7 @@ fn read_pads(
                     None
                 }
                 Ev::Pressed(Button::South) => Some(Nav::Select),
-                Ev::Pressed(Button::East) => Some(Nav::Back),
+                Ev::Pressed(Button::East) => Some(b_button(pad.select)),
                 Ev::Pressed(Button::North) if pad.select => Some(Nav::Keyboard),
                 Ev::Pressed(Button::North) => Some(Nav::Details),
                 Ev::Pressed(Button::West) => Some(Nav::Secondary),
@@ -661,7 +781,9 @@ fn read_pads(
                 Ev::Pressed(button @ (Button::Select | Button::Start)) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }
-                    pad.start_alone = button == Button::Start && !pad.select;
+                    // Not as the mouse: Start is not search there, even if
+                    // the mouse has gone when it is let go of.
+                    pad.start_alone = button == Button::Start && !pad.select && !mousing;
                     (pad.select && pad.start && !both_before).then_some(Nav::Home)
                 }
                 Ev::Released(Button::Select) => {
@@ -710,14 +832,16 @@ fn read_pads(
         }
         let now = Instant::now();
         if pointing {
-            let left = furthest(pads.values().map(|pad| (pad.x, pad.y)));
-            let right = furthest(pads.values().map(|pad| (pad.rx, pad.ry)));
+            // As the mouse, only the sticks of pads already grabbed.
+            let steering = || pads.iter().filter(|(id, _)| !mousing || grabbed_here(&held, **id)).map(|(_, pad)| pad);
+            let left = furthest(steering().map(|pad| (pad.x, pad.y)));
+            let right = furthest(steering().map(|pad| (pad.rx, pad.ry)));
             if pointer.tick(now, left, right) {
                 if debug && logged_at.elapsed() >= Duration::from_millis(250) {
                     logged_at = now;
                     eprintln!("molcajete: pointer at ({:.0}, {:.0}), stick ({:.2}, {:.2})", pointer.x, pointer.y, left.0, left.1);
                 }
-                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.pressed });
+                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.held() });
             }
         }
         for (id, pad) in &mut pads {
@@ -816,6 +940,8 @@ mod tests {
         assert_eq!(browse_button(Button::South, true, false), Some(Ok(true)));
         assert_eq!(browse_button(Button::South, false, false), Some(Ok(false)));
         assert_eq!(browse_button(Button::East, true, false), Some(Err(Browse::Back)));
+        // Select + B is the mouse, not back.
+        assert_eq!(browse_button(Button::East, true, true), None);
         assert_eq!(browse_button(Button::East, false, false), None);
         assert_eq!(browse_button(Button::LeftTrigger, true, false), Some(Err(Browse::Tab { next: false })));
         assert_eq!(browse_button(Button::RightTrigger, true, false), Some(Err(Browse::Tab { next: true })));
@@ -823,6 +949,33 @@ mod tests {
         // Select + Y is the keyboard, not the bars.
         assert_eq!(browse_button(Button::North, true, true), None);
         assert_eq!(browse_button(Button::Start, true, false), None);
+    }
+
+    #[test]
+    fn select_and_b_is_the_mouse() {
+        assert_eq!(b_button(true), Nav::Mouse);
+        // B alone is still back.
+        assert_eq!(b_button(false), Nav::Back);
+    }
+
+    #[test]
+    fn mouse_buttons() {
+        assert_eq!(mouse_button(Button::South, true, false), Some(Click::Left));
+        assert_eq!(mouse_button(Button::East, true, false), Some(Click::Right));
+        assert_eq!(mouse_button(Button::East, false, false), Some(Click::Right));
+        // B of Select + B turns the mouse off and clicks nothing; a B let go
+        // of with Select down since still lets go of the right button.
+        assert_eq!(mouse_button(Button::East, true, true), None);
+        assert_eq!(mouse_button(Button::East, false, true), Some(Click::Right));
+        // The browser's own keys are not the mouse's.
+        for button in [Button::North, Button::West, Button::LeftTrigger, Button::RightTrigger, Button::Start, Button::Select, Button::Mode] {
+            assert_eq!(mouse_button(button, true, false), None, "{button:?}");
+        }
+    }
+
+    #[test]
+    fn the_preview_pad_counts_as_grabbed() {
+        assert!(grabbed_here(&HashMap::new(), PadId::Preview));
     }
 
     #[test]

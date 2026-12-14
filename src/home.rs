@@ -215,8 +215,13 @@ pub struct Home {
     /// Set while the web browser or Discord is in front: the controllers
     /// then drive a pointer (input.rs, pointer.rs).
     browser: Arc<AtomicBool>,
-    /// The pointer drawn over the browser or Discord, while it is in front
-    /// (cursor.rs).
+    /// Set while the controller is a mouse over anything on screen (Select +
+    /// B): the controllers are grabbed for it and drive the pointer
+    /// (input.rs). Only this thread changes it; a pad that goes away sends
+    /// `Nav::MouseOff`.
+    mouse: Arc<AtomicBool>,
+    /// The pointer drawn over the browser or Discord, while it is in front,
+    /// and over everything while the controller is a mouse (cursor.rs).
     cursor: Option<WindowHandle<CursorView>>,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
@@ -506,7 +511,8 @@ impl Home {
         let keyboard_open = Arc::new(AtomicBool::new(false));
         let own_pads = Arc::new(AtomicBool::new(false));
         let browser = Arc::new(AtomicBool::new(false));
-        let controllers = input::controllers(keyboard_open.clone(), own_pads.clone(), browser.clone());
+        let mouse = Arc::new(AtomicBool::new(false));
+        let controllers = input::controllers(keyboard_open.clone(), own_pads.clone(), browser.clone(), mouse.clone());
         follow(controllers.browse, cx, Home::on_browse);
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
@@ -562,6 +568,7 @@ impl Home {
             keyboard_session: Arc::new(AtomicBool::new(false)),
             own_pads,
             browser,
+            mouse,
             cursor: None,
             handed_over: None,
             stay_home,

@@ -291,8 +291,9 @@ impl Board {
             Key::PreviousField => Action::Field { back: true },
             Key::Cursor(dir) => Action::Cursor(dir),
             Key::Enter => Action::Enter,
-            // The home screen moves the window itself.
-            Key::Flip => Action::Nothing,
+            // The home screen moves the window itself, and puts it away for
+            // the mouse.
+            Key::Flip | Key::Mouse => Action::Nothing,
         }
     }
 }
