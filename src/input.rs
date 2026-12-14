@@ -315,8 +315,10 @@ impl Pad {
 /// Grabs the pads while `own` is set and lets go of them otherwise. A pad only
 /// changes hands with no button down, so the A that starts a game is not
 /// also seen by the game, and Start held to come home is let go of in the
-/// game too. The keyboard takes the pads at once.
-fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) {
+/// game too. The keyboard takes the pads at once. Returns the pads grabbed
+/// just now.
+fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, RawFd>, own: bool, keyboard_open: bool) -> Vec<GamepadId> {
+    let mut taken = Vec::new();
     // Read only when a pad is to be grabbed: most of the time every pad is
     // already where it should be, and this runs every `HOLD_EVERY`. New
     // files are marked close-on-exec as pads come, not here.
@@ -338,11 +340,13 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
                     && set_grab(fd, true)
                 {
                     held.insert(id, fd);
+                    taken.push(id);
                 }
             }
             _ => {}
         }
     }
+    taken
 }
 
 /// The files this process has open on input devices, by device path. A pad's
@@ -543,6 +547,9 @@ fn read_pads(
     let pads_since = Instant::now();
     let mut pads: HashMap<PadId, Pad> = HashMap::new();
     let mut grabbed = false;
+    // A pad went away while the keyboard had the pads: a Select + B on it,
+    // still on its way, must not leave the mouse on once they come back.
+    let mut gone_with_keyboard = false;
     // Pads this thread holds exclusively, and the file it holds each through.
     let mut held: HashMap<GamepadId, RawFd> = HashMap::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
@@ -589,7 +596,18 @@ fn read_pads(
             if let Some(gilrs) = &gilrs {
                 // The mouse keeps the pads as the home screen does, wherever.
                 let own = own.load(Ordering::Relaxed) || mouse.load(Ordering::Relaxed);
-                hold_pads(gilrs, &pads, &mut held, own, keyboard_open.load(Ordering::Relaxed));
+                let taken = hold_pads(gilrs, &pads, &mut held, own, keyboard_open.load(Ordering::Relaxed));
+                // Select (and Start) still held from the keyboard's Select + B
+                // that brought the mouse count, as grab.rs counts them when it
+                // takes a pad: Select + B again ends the mouse, Select + Y
+                // swaps back. Read from the device once the grab is in, so the
+                // keyboard has let go and every later change comes here; not
+                // from gilrs's state, which missed what the keyboard had.
+                for id in taken.into_iter().filter(|_| mouse.load(Ordering::Relaxed)) {
+                    let (select, start) = select_start_held(gilrs.gamepad(id).devpath());
+                    let pad = pads.entry(PadId::Real(id)).or_default();
+                    (pad.select, pad.start) = (select, start);
+                }
             }
         }
         // Buttons released while the keyboard had the pads never reached us;
@@ -597,15 +615,9 @@ fn read_pads(
         let now_grabbed = keyboard_open.load(Ordering::Relaxed);
         if grabbed && !now_grabbed {
             pads.clear();
-            // Select (and Start) still held from the keyboard's Select + B
-            // that brought the mouse count, as grab.rs counts them when it
-            // takes a pad: Select + B again ends the mouse, Select + Y swaps
-            // back. Read from the device, which gilrs's stale state is not.
-            for (id, gamepad) in gilrs.iter().flat_map(|gilrs| gilrs.gamepads()) {
-                let (select, start) = select_start_held(gamepad.devpath());
-                if select || start {
-                    pads.insert(PadId::Real(id), Pad { select, start, ..Pad::default() });
-                }
+            // After whatever turned the mouse on as the keyboard closed.
+            if std::mem::take(&mut gone_with_keyboard) && send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                return;
             }
         }
         grabbed = now_grabbed;
@@ -621,6 +633,12 @@ fn read_pads(
             {
                 held.remove(&id);
                 pad_files();
+                if event == Ev::Disconnected {
+                    gone_with_keyboard = true;
+                    if send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                        return;
+                    }
+                }
                 if debug {
                     eprintln!("molcajete: pad {id:?} {event:?}, keyboard open");
                 }

@@ -15,6 +15,13 @@ impl Home {
             windows::BROWSER_BARS.store(false, Ordering::Relaxed);
         }
         self.browser.store(front, Ordering::Relaxed);
+        // The keys the browser buttons press are typed as by the on-screen
+        // keyboard; the device is made as the browser comes forward, so the
+        // compositor has it before the first press (the mouse's cursor may
+        // already be up). Not for the mouse alone.
+        if front && self.typist.is_none() {
+            self.typist();
+        }
         let shown = front || self.mouse.load(Ordering::Relaxed);
         if shown && self.cursor.is_none() {
             // The card of controls is the browser's (Y shows its bars), so
@@ -27,12 +34,6 @@ impl Home {
             }) {
                 Ok(handle) => self.cursor = Some(handle),
                 Err(error) => eprintln!("molcajete: no pointer window: {error}"),
-            }
-            // The keys the browser buttons press are typed as by the
-            // on-screen keyboard; the device is made now so the compositor
-            // has it before the first press. Not for the mouse alone.
-            if front {
-                self.typist();
             }
         } else if !shown {
             // YouTube's remote keys too.
