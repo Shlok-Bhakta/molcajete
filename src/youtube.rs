@@ -292,7 +292,7 @@ pub fn remote_key(nav: Nav) -> Option<KeyCode> {
         Nav::Select => KeyCode::KEY_ENTER,
         Nav::Back => KeyCode::KEY_ESC,
         Nav::Secondary => KeyCode::KEY_PLAYPAUSE,
-        Nav::Details | Nav::Search | Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse => return None,
+        Nav::Details | Nav::Search | Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff => return None,
     })
 }
 

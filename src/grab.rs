@@ -64,7 +64,7 @@ pub enum Key {
     Home,
     /// Right stick click: move the keyboard to the other end of the screen.
     Flip,
-    /// Select + X: the controller as a mouse in the keyboard's place.
+    /// Select + B: the controller as a mouse in the keyboard's place.
     Mouse,
 }
 
@@ -342,6 +342,7 @@ impl Pad {
                 self.left.repeat = None;
                 Key::Press
             }
+            KeyCode::BTN_EAST if self.select => Key::Mouse,
             KeyCode::BTN_EAST => Key::Back,
             KeyCode::BTN_TL => {
                 self.erase = Some(Repeat::new(Key::Backspace, now, DELETE_REPEAT));
@@ -353,7 +354,6 @@ impl Pad {
             // Linux's names for these two are swapped relative to the labels
             // on Xbox-style pads: the X button sends BTN_NORTH (0x133) and
             // the Y button BTN_WEST (0x134).
-            KeyCode::BTN_NORTH if self.select => Key::Mouse,
             KeyCode::BTN_NORTH => Key::NextField,
             KeyCode::BTN_WEST if self.select => Key::Close,
             KeyCode::BTN_WEST => Key::PreviousField,
@@ -1036,17 +1036,18 @@ mod tests {
     }
 
     #[test]
-    fn select_and_x_is_the_mouse() {
+    fn select_and_b_is_the_mouse() {
         let now = Instant::now();
         let mut pad = Pad::default();
-        // BTN_NORTH is the X button (see `Pad::button`).
         assert_eq!(press(&mut pad, KeyCode::BTN_SELECT, now), None);
-        assert_eq!(press(&mut pad, KeyCode::BTN_NORTH, now), Some(Key::Mouse));
-        pad.input(Input::Button(KeyCode::BTN_SELECT, false), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_EAST, now), Some(Key::Mouse));
+        // X with Select is still the next field.
         assert_eq!(press(&mut pad, KeyCode::BTN_NORTH, now), Some(Key::NextField));
+        pad.input(Input::Button(KeyCode::BTN_SELECT, false), now);
+        assert_eq!(press(&mut pad, KeyCode::BTN_EAST, now), Some(Key::Back));
         // Select still held from the Select + Y that opened the keyboard.
         let mut held = Pad { select: true, ..Pad::default() };
-        assert_eq!(press(&mut held, KeyCode::BTN_NORTH, now), Some(Key::Mouse));
+        assert_eq!(press(&mut held, KeyCode::BTN_EAST, now), Some(Key::Mouse));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! A pointer for the controller while the web browser is in front, and over
-//! anything at all while the controller is a mouse (Select + X): the left
+//! anything at all while the controller is a mouse (Select + B): the left
 //! stick moves it, A clicks, the right stick scrolls (see input.rs for the
 //! buttons).
 //!
@@ -99,7 +99,7 @@ pub fn tilted(x: f32, y: f32) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Click {
     Left,
-    /// Only as the mouse that works everywhere (Select + X), on B.
+    /// Only as the mouse that works everywhere (Select + B), on B.
     Right,
 }
 

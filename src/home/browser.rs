@@ -7,7 +7,7 @@ impl Home {
     /// The controller's pointer is on while the web browser or Discord is in
     /// front, and its cursor is drawn over it; both go when anything else
     /// comes forward, so the pointer never fights Steam or the home screen.
-    /// As the mouse (Select + X) it is on, and drawn, over anything.
+    /// As the mouse (Select + B) it is on, and drawn, over anything.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
         let front = self.screen.pointer_in_front();
         if !self.screen.browser_in_front() {
@@ -30,8 +30,10 @@ impl Home {
             }
             // The keys the browser buttons press are typed as by the
             // on-screen keyboard; the device is made now so the compositor
-            // has it before the first press.
-            self.typist();
+            // has it before the first press. Not for the mouse alone.
+            if front {
+                self.typist();
+            }
         } else if !shown {
             // YouTube's remote keys too.
             if self.screen.youtube_in_front() && self.typist.is_none() {
@@ -46,7 +48,7 @@ impl Home {
         }
     }
 
-    /// The controller becomes a mouse over anything on screen (Select + X),
+    /// The controller becomes a mouse over anything on screen (Select + B),
     /// or stops being one. The keyboard and the mouse each want the pads to
     /// themselves, so either one opening puts the other away.
     pub(super) fn set_mouse(&mut self, on: bool, cx: &mut Context<Self>) {

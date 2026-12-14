@@ -63,7 +63,7 @@ impl Home {
         };
         match cx.open_window(options, |_, cx| view(cx)) {
             Ok(handle) => {
-                // The keyboard takes the pads from the mouse (Select + X).
+                // The keyboard takes the pads from the mouse (Select + B).
                 self.set_mouse(false, cx);
                 if !already_grabbed {
                     sound::play(Sound::Open);
@@ -109,7 +109,7 @@ impl Home {
             self.close_keyboard(cx);
             return self.on_pad(Nav::Home, false, cx);
         }
-        // Select + X: the mouse in the keyboard's place (it puts the
+        // Select + B: the mouse in the keyboard's place (it puts the
         // keyboard away).
         if key == Key::Mouse {
             return self.set_mouse(true, cx);

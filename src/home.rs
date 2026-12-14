@@ -216,8 +216,9 @@ pub struct Home {
     /// then drive a pointer (input.rs, pointer.rs).
     browser: Arc<AtomicBool>,
     /// Set while the controller is a mouse over anything on screen (Select +
-    /// X): the controllers are grabbed for it and drive the pointer
-    /// (input.rs). The controller thread clears it when a pad goes away.
+    /// B): the controllers are grabbed for it and drive the pointer
+    /// (input.rs). Only this thread changes it; a pad that goes away sends
+    /// `Nav::MouseOff`.
     mouse: Arc<AtomicBool>,
     /// The pointer drawn over the browser or Discord, while it is in front,
     /// and over everything while the controller is a mouse (cursor.rs).

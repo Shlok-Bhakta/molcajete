@@ -1,5 +1,5 @@
 //! The controller's pointer, drawn over the web browser (and over anything
-//! while the controller is a mouse, Select + X), and the card that shows the
+//! while the controller is a mouse, Select + B), and the card that shows the
 //! browser's controls the first time it opens.
 //!
 //! The session's cursor theme is an invisible one (nothing should hover over

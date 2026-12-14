@@ -63,6 +63,10 @@ impl Home {
 
     /// A press on a controller, `repeat` while a direction is held (input.rs).
     pub(super) fn on_pad(&mut self, nav: Nav, repeat: bool, cx: &mut Context<Self>) {
+        // Not a press: a pad went away (input.rs). Nothing to snooze.
+        if nav == Nav::MouseOff {
+            return self.set_mouse(false, cx);
+        }
         self.repeating = repeat;
         self.from_keys = false;
         // In the sleep timer's last minute, a press where it
@@ -76,7 +80,7 @@ impl Home {
         if !goes_on_after_snooze(snoozed, seen) {
             return;
         }
-        // Select + X, and while the controller is a mouse, the presses it
+        // Select + B, and while the controller is a mouse, the presses it
         // leaves for anything else.
         match while_mouse(nav, self.mouse_on()) {
             WhileMouse::Toggle => return self.set_mouse(!self.mouse_on(), cx),
@@ -254,10 +258,10 @@ pub(super) fn goes_on_after_snooze(snoozed: bool, seen: bool) -> bool {
     !(snoozed && seen)
 }
 
-/// What a press does with the controller a mouse (Select + X) or not.
+/// What a press does with the controller a mouse (Select + B) or not.
 #[derive(Debug, PartialEq)]
 enum WhileMouse {
-    /// Select + X: the mouse on or off.
+    /// Select + B: the mouse on or off.
     Toggle,
     /// The home button: only puts the mouse away.
     Off,
@@ -337,7 +341,7 @@ mod press_tests {
     #[test]
     fn the_mouse_keeps_its_presses_and_lets_the_ways_out_through() {
         use super::{WhileMouse, while_mouse};
-        // Select + X turns it on and off.
+        // Select + B turns it on and off.
         assert_eq!(while_mouse(Nav::Mouse, false), WhileMouse::Toggle);
         assert_eq!(while_mouse(Nav::Mouse, true), WhileMouse::Toggle);
         // Off: every press goes where it always did.
