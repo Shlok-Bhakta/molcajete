@@ -199,6 +199,11 @@ fn someone_arrived(name: &str) -> bool {
     crate::settings::controllers::read().iter().any(|pad| pad.name == name)
 }
 
+/// A pad gone while the keyboard had the pads turns the mouse off again as
+/// they come back only if it went this recently: a Select + B already on its
+/// way then, not one pressed on another pad well after.
+const IN_FLIGHT: Duration = Duration::from_millis(500);
+
 /// How often the grab on the pads is brought in line with what is in front.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
 /// For this long after a pad's last event its thread wakes every 30 ms (a
@@ -547,9 +552,9 @@ fn read_pads(
     let pads_since = Instant::now();
     let mut pads: HashMap<PadId, Pad> = HashMap::new();
     let mut grabbed = false;
-    // A pad went away while the keyboard had the pads: a Select + B on it,
-    // still on its way, must not leave the mouse on once they come back.
-    let mut gone_with_keyboard = false;
+    // When a pad went away while the keyboard had the pads: a Select + B on
+    // it, still on its way, must not leave the mouse on once they come back.
+    let mut gone_with_keyboard: Option<Instant> = None;
     // Pads this thread holds exclusively, and the file it holds each through.
     let mut held: HashMap<GamepadId, RawFd> = HashMap::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
@@ -589,6 +594,18 @@ fn read_pads(
                 eprintln!("molcajete: pointer {}{}", if want { "on" } else { "off" }, if mouse_on { ", as the mouse" } else { "" });
             }
         }
+        // Buttons released while the keyboard had the pads never reached us;
+        // start from a clean state once they are back (before the mouse's
+        // grab below reads what is still held).
+        let now_grabbed = keyboard_open.load(Ordering::Relaxed);
+        if grabbed && !now_grabbed {
+            pads.clear();
+            // After whatever turned the mouse on as the keyboard closed.
+            if gone_with_keyboard.take().is_some_and(|at| at.elapsed() < IN_FLIGHT) && send.unbounded_send((Nav::MouseOff, false)).is_err() {
+                return;
+            }
+        }
+        grabbed = now_grabbed;
         // Checked a few times a second: the home screen coming forward or
         // stepping back, and the keyboard opening, take effect within that.
         if last_hold.elapsed() >= HOLD_EVERY {
@@ -610,17 +627,6 @@ fn read_pads(
                 }
             }
         }
-        // Buttons released while the keyboard had the pads never reached us;
-        // start from a clean state once they are back.
-        let now_grabbed = keyboard_open.load(Ordering::Relaxed);
-        if grabbed && !now_grabbed {
-            pads.clear();
-            // After whatever turned the mouse on as the keyboard closed.
-            if std::mem::take(&mut gone_with_keyboard) && send.unbounded_send((Nav::MouseOff, false)).is_err() {
-                return;
-            }
-        }
-        grabbed = now_grabbed;
         if grabbed {
             // The keyboard has the pads, and their presses are its own. gilrs
             // is still read, for pads plugged in or out meanwhile: it takes
@@ -634,7 +640,7 @@ fn read_pads(
                 held.remove(&id);
                 pad_files();
                 if event == Ev::Disconnected {
-                    gone_with_keyboard = true;
+                    gone_with_keyboard = Some(Instant::now());
                     if send.unbounded_send((Nav::MouseOff, false)).is_err() {
                         return;
                     }
