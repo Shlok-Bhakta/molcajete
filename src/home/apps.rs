@@ -76,6 +76,10 @@ impl Home {
             games.find(|game| game.id == id).map(|game| game.name.clone())
         };
         let mut running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
+        // One tile for each game, however many windows it has open (Prism
+        // Launcher and the Minecraft it started).
+        let mut seen = std::collections::HashSet::new();
+        running.retain(|game| seen.insert(game.window.clone().map(|find| find.app_id)));
         // A game added to Steam keeps its banner: Steam has no pictures of it.
         for game in &mut running {
             let tile = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window == game.window && item.brand.is_some());

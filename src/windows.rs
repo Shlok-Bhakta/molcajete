@@ -212,7 +212,9 @@ impl Match {
     /// knows it by (a game found through Steam's id has an app id of its
     /// own).
     pub fn front(&self, windows: &[Window]) -> Match {
-        match windows.iter().find(|window| self.title.is_none() && self.finds(window)) {
+        // The newest of its windows: a game started from a launcher (Minecraft
+        // from Prism Launcher) is the one to come back to.
+        match windows.iter().rev().find(|window| self.title.is_none() && self.finds(window)) {
             Some(window) => Match::app(&window.app_id),
             None => self.clone(),
         }
@@ -629,36 +631,52 @@ struct Games {
     named: std::collections::HashMap<String, Option<String>>,
     /// When the running programs were last looked through.
     looked: Option<std::time::Instant>,
-    /// Windows put down to the one running game added to Steam from outside
-    /// its store, for want of a better match: looked at again until it ends.
-    guessed: std::collections::HashSet<String>,
+    /// When each open window was first seen.
+    seen: std::collections::HashMap<String, std::time::Instant>,
+    /// Since when a game added to Steam from outside its store has been seen
+    /// running. Only windows that came after are put down to it.
+    added_since: Option<std::time::Instant>,
+    /// Whether the last look put a window down to such a game, for want of a
+    /// better match: looked at again until it ends.
+    guessed: bool,
 }
 
 impl Games {
     fn name(&mut self, snapshot: &mut Snapshot) {
+        let now = std::time::Instant::now();
+        for window in &snapshot.windows {
+            self.seen.entry(window.app_id.clone()).or_insert(now);
+        }
         let unknown = |window: &Window| !known(&window.app_id);
         let new = snapshot.windows.iter().any(|window| unknown(window) && !self.named.contains_key(&window.app_id));
         // A window not yet matched may belong to a game still starting up, so
         // it is looked for again now and then, but not on every pass.
         let again = self.looked.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
-            && (!self.guessed.is_empty()
+            && (self.guessed
                 || snapshot.windows.iter().any(|window| unknown(window) && self.named.get(&window.app_id) == Some(&None)));
         if new || again {
-            self.looked = Some(std::time::Instant::now());
+            self.looked = Some(now);
             let (programs, added) = game_programs();
-            self.guessed.clear();
+            if added.is_empty() {
+                self.added_since = None;
+            } else {
+                self.added_since.get_or_insert(now);
+            }
+            self.guessed = false;
             for window in snapshot.windows.iter().filter(|window| unknown(window)) {
                 let game = game_of(window, &programs);
-                let guess = added_game(game.is_some(), &added);
-                if guess.is_some() {
-                    self.guessed.insert(window.app_id.clone());
-                }
+                // A window that was open before the game started (Kodi, say)
+                // is not one of its own.
+                let since = self.added_since.is_some_and(|since| self.seen.get(&window.app_id).is_some_and(|seen| *seen >= since));
+                let guess = added_game(game.is_some() || !since, &added);
+                self.guessed |= guess.is_some();
                 self.named.insert(window.app_id.clone(), game.or(guess));
             }
         }
         // Forget windows that have closed: the same program may be another
         // game next time.
         self.named.retain(|app_id, _| snapshot.windows.iter().any(|window| &window.app_id == app_id));
+        self.seen.retain(|app_id, _| snapshot.windows.iter().any(|window| &window.app_id == app_id));
         for window in snapshot.windows.iter_mut().chain(snapshot.active.iter_mut()).chain(snapshot.top.iter_mut()) {
             window.game = self.named.get(&window.app_id).cloned().flatten();
         }
@@ -967,6 +985,10 @@ mod tests {
         let terraria = window("Terraria.bin.x86_64", "Terraria", Some("steam_app_105600"));
         assert!(tile.finds(&terraria));
         assert_eq!(tile.front(std::slice::from_ref(&terraria)), Match::app("Terraria.bin.x86_64"));
+        // A launcher and the game it started: the game, the newer.
+        let prism = window("org.prismlauncher.PrismLauncher", "Prism Launcher", Some("steam_app_1"));
+        let minecraft = window("Minecraft* 1.21.4", "Minecraft* 1.21.4", Some("steam_app_1"));
+        assert_eq!(Match::app("steam_app_1").front(&[prism, minecraft]), Match::app("Minecraft* 1.21.4"));
         // Nothing open yet: asked for by the tile's own name.
         assert_eq!(tile.front(&[]), tile);
         // A title narrows it down, and is kept.
