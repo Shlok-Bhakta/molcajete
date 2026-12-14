@@ -206,7 +206,7 @@ impl Home {
                 }
                 None => self.search_not_yet(),
             },
-            Nav::Home | Nav::HomeButton | Nav::Keyboard => {}
+            Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse => {}
         }
         let after = (self.shelf, self.item[self.shelf]);
         if after != before {

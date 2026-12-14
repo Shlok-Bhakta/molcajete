@@ -697,6 +697,7 @@ a dry one, so none of them can act on the TV's own copy.
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
 | Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |
+| Select + X | The controller becomes a mouse over anything on screen, Big Picture included (see below) |
 | Left stick, in the browser or Discord | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
 | A, in the browser or Discord | Click (held, it drags) |
 | Right stick, in the browser or Discord | Scroll |
@@ -729,6 +730,7 @@ ES-DE's; the rest are on buttons ES-DE leaves free:
 | Start | Enter, keeping the keyboard up |
 | Right stick click | Move the keyboard to the top or bottom of the screen; not on the search page |
 | Select + Y, Home button | Put the keyboard away |
+| Select + X | Put the keyboard away and make the controller a mouse |
 
 OK presses Enter and puts the keyboard away, Cancel just puts it away, and
 Clear empties the text box (Ctrl+A, then Backspace). Other apps are typed into
@@ -741,6 +743,27 @@ In a Steam game, picking a text box can bring up Steam's own keyboard. It
 typed nothing into a Proton game here (Big Walk): put it away and use
 Select + Y instead, which types through a virtual keyboard, as a real one
 would. Big Picture keeps its own keyboard.
+
+Select + X makes the controller a mouse over whatever is on screen, for apps
+that only take one (Prism Launcher's first-run setup, say, started from
+Steam with Steam Input off). The pointer is the browser's, with its cursor
+drawn on top, and the controller is grabbed as for the keyboard, so its
+presses reach only the mouse:
+
+| Button | As a mouse |
+| --- | --- |
+| Left stick | Move the pointer |
+| A | Left click (held, it drags) |
+| B | Right click |
+| Right stick | Scroll |
+| Select + X, Home button | Stop being a mouse |
+| Select + Start | Stop, and back to the home screen |
+| Select + Y | Stop, and open the on-screen keyboard in its place (not in Big Picture) |
+
+The mouse and the keyboard never share the controller: opening either puts
+the other away. A controller that goes away (switched off, asleep) ends the
+mouse, as does the home screen restarting, and an update does not restart it
+while the mouse is on.
 
 ## YouTube
 

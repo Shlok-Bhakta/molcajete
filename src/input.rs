@@ -11,6 +11,11 @@
 //! While the web browser is in front, the same thread also drives a pointer
 //! (pointer.rs): the left stick moves it, A clicks, the right stick scrolls,
 //! and B, LB, RB and Y go to the home screen as browser keys.
+//!
+//! Select + X makes the controller that pointer over anything on screen (a
+//! game, Big Picture, an app whose setup only takes a mouse), until Select +
+//! X or the home button again. The pads are grabbed for it as they are for
+//! the home screen, so A and B click there and reach nothing else.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +30,7 @@ use std::{
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, LinuxGamepadExt};
 
-use crate::pointer::{self, Browse, Pointer};
+use crate::pointer::{self, Browse, Click, Pointer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -46,6 +51,9 @@ pub enum Nav {
     Secondary,
     /// Select + Y: open or close the on-screen keyboard.
     Keyboard,
+    /// Select + X: the controller becomes a mouse over anything on screen,
+    /// or stops being one.
+    Mouse,
     /// Start (the menu button) pressed and let go on its own: search.
     Search,
     /// Y (the top face button) alone: the details page of the focused show
@@ -398,7 +406,10 @@ pub struct Controllers {
 /// so their presses reach nothing else.
 /// `browser` is set while the web browser or Discord is in front: the pads
 /// then also drive a pointer.
-pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>) -> Controllers {
+/// `mouse` is set while the controller is a mouse everywhere (Select + X):
+/// the pads then drive the pointer and are grabbed for it. A pad that goes
+/// away clears it.
+pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser: Arc<AtomicBool>, mouse: Arc<AtomicBool>) -> Controllers {
     let (send, nav) = unbounded();
     let (send_browse, browse) = unbounded();
     // Test copies (screenshots in a hidden session) must not react to the
@@ -413,7 +424,7 @@ pub fn controllers(keyboard_open: Arc<AtomicBool>, own: Arc<AtomicBool>, browser
     // home screen down: no controllers are read, but a keyboard still works.
     if let Err(error) = std::thread::Builder::new()
         .name("controllers".into())
-        .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, preview))
+        .spawn(move || read_pads(send, send_browse, keyboard_open, own, browser, mouse, preview))
     {
         eprintln!("molcajete: could not start the controller thread: {error}");
     }
@@ -449,12 +460,37 @@ fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<bool
     }
 }
 
+/// The mouse button a controller button is while the controller is a mouse
+/// everywhere (Select + X): A the left, B the right, each held as long as
+/// the button is. Nothing else clicks.
+fn mouse_button(button: Button) -> Option<Click> {
+    match button {
+        Button::South => Some(Click::Left),
+        Button::East => Some(Click::Right),
+        _ => None,
+    }
+}
+
+/// X and Y (gilrs' West and North), with Select held or not: Select + Y is
+/// the keyboard and Select + X the mouse, over anything; alone, the focused
+/// item's details and closing its app.
+fn face_button(button: Button, select: bool) -> Option<Nav> {
+    match (button, select) {
+        (Button::North, true) => Some(Nav::Keyboard),
+        (Button::North, false) => Some(Nav::Details),
+        (Button::West, true) => Some(Nav::Mouse),
+        (Button::West, false) => Some(Nav::Secondary),
+        _ => None,
+    }
+}
+
 fn read_pads(
     send: UnboundedSender<(Nav, bool)>,
     browse: UnboundedSender<Browse>,
     keyboard_open: Arc<AtomicBool>,
     own: Arc<AtomicBool>,
     browser: Arc<AtomicBool>,
+    mouse: Arc<AtomicBool>,
     preview: Option<std::sync::mpsc::Receiver<Ev>>,
 ) {
     // A test copy driven by a made-up pad reads no real ones.
@@ -495,6 +531,8 @@ fn read_pads(
     let mut last_hold = Instant::now() - HOLD_EVERY;
     let mut pointer = Pointer::new();
     let mut pointing = false;
+    // Whether the pointer is the mouse that works everywhere (Select + X).
+    let mut mousing = false;
     // The pad whose A last pressed the browser's mouse button.
     let mut pressed_by: Option<PadId> = None;
     let mut logged_at = Instant::now();
@@ -503,20 +541,24 @@ fn read_pads(
     let mut last_event = Instant::now();
 
     loop {
-        // The pointer is in use while the browser (or Discord) is in front
-        // and the keyboard does not have the pads.
-        let want = browser.load(Ordering::Relaxed) && !keyboard_open.load(Ordering::Relaxed);
-        if want != pointing {
-            pointing = want;
+        // The pointer is in use while the browser (or Discord) is in front,
+        // or anywhere while the controller is a mouse, and the keyboard does
+        // not have the pads.
+        let keyboard = keyboard_open.load(Ordering::Relaxed);
+        let mouse_on = mouse.load(Ordering::Relaxed) && !keyboard;
+        let want = (browser.load(Ordering::Relaxed) || mouse_on) && !keyboard;
+        if (want, mouse_on) != (pointing, mousing) {
+            // Nothing stays held from one use to the next (B is the right
+            // button only as the mouse).
+            pointer.stop();
+            pressed_by = None;
+            (pointing, mousing) = (want, mouse_on);
             if want {
                 pointer.start();
                 let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: false });
-            } else {
-                pointer.stop();
-                pressed_by = None;
             }
             if debug {
-                eprintln!("molcajete: pointer {}", if want { "on" } else { "off" });
+                eprintln!("molcajete: pointer {}{}", if want { "on" } else { "off" }, if mouse_on { ", as the mouse" } else { "" });
             }
         }
         // Checked a few times a second: the home screen coming forward or
@@ -524,7 +566,9 @@ fn read_pads(
         if last_hold.elapsed() >= HOLD_EVERY {
             last_hold = Instant::now();
             if let Some(gilrs) = &gilrs {
-                hold_pads(gilrs, &pads, &mut held, own.load(Ordering::Relaxed), keyboard_open.load(Ordering::Relaxed));
+                // The mouse keeps the pads as the home screen does, wherever.
+                let own = own.load(Ordering::Relaxed) || mouse.load(Ordering::Relaxed);
+                hold_pads(gilrs, &pads, &mut held, own, keyboard_open.load(Ordering::Relaxed));
             }
         }
         // Buttons released while the keyboard had the pads never reached us;
@@ -589,6 +633,11 @@ fn read_pads(
                 }
                 // A pad that comes back is a newly opened file, not grabbed.
                 Ev::Connected | Ev::Disconnected => {
+                    // A pad going away (switched off, asleep) ends the mouse,
+                    // so nothing stays grabbed or held for it.
+                    if event == Ev::Disconnected && mousing {
+                        mouse.store(false, Ordering::Relaxed);
+                    }
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                         pad_files();
@@ -623,13 +672,20 @@ fn read_pads(
                 if let Ev::Pressed(Button::South) | Ev::Released(Button::South) = event {
                     pressed_by = matches!(event, Ev::Pressed(_)).then_some(id);
                 }
-                match button.and_then(|(button, down)| browse_button(button, down, pad.select)) {
-                    Some(Ok(down)) => {
-                        pointer.button(down);
+                let press = button.and_then(|(button, down)| {
+                    if mousing {
+                        mouse_button(button).map(|click| Ok((click, down)))
+                    } else {
+                        browse_button(button, down, pad.select).map(|press| press.map(|down| (Click::Left, down)))
+                    }
+                });
+                match press {
+                    Some(Ok((click, down))) => {
+                        pointer.button(click, down);
                         if debug {
-                            eprintln!("molcajete: pointer button {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
+                            eprintln!("molcajete: pointer {click:?} {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
                         }
-                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: down });
+                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.held() });
                     }
                     Some(Err(key)) => {
                         if debug {
@@ -654,9 +710,7 @@ fn read_pads(
                 }
                 Ev::Pressed(Button::South) => Some(Nav::Select),
                 Ev::Pressed(Button::East) => Some(Nav::Back),
-                Ev::Pressed(Button::North) if pad.select => Some(Nav::Keyboard),
-                Ev::Pressed(Button::North) => Some(Nav::Details),
-                Ev::Pressed(Button::West) => Some(Nav::Secondary),
+                Ev::Pressed(button @ (Button::North | Button::West)) => face_button(button, pad.select),
                 Ev::Pressed(Button::Mode) => Some(Nav::HomeButton),
                 Ev::Pressed(button @ (Button::Select | Button::Start)) => {
                     let both_before = pad.select && pad.start;
@@ -717,7 +771,7 @@ fn read_pads(
                     logged_at = now;
                     eprintln!("molcajete: pointer at ({:.0}, {:.0}), stick ({:.2}, {:.2})", pointer.x, pointer.y, left.0, left.1);
                 }
-                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.pressed });
+                let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.held() });
             }
         }
         for (id, pad) in &mut pads {
@@ -823,6 +877,26 @@ mod tests {
         // Select + Y is the keyboard, not the bars.
         assert_eq!(browse_button(Button::North, true, true), None);
         assert_eq!(browse_button(Button::Start, true, false), None);
+    }
+
+    #[test]
+    fn select_and_x_is_the_mouse() {
+        assert_eq!(face_button(Button::West, true), Some(Nav::Mouse));
+        // X alone still closes the focused tile's app; Y's are unchanged.
+        assert_eq!(face_button(Button::West, false), Some(Nav::Secondary));
+        assert_eq!(face_button(Button::North, true), Some(Nav::Keyboard));
+        assert_eq!(face_button(Button::North, false), Some(Nav::Details));
+        assert_eq!(face_button(Button::South, true), None);
+    }
+
+    #[test]
+    fn mouse_buttons() {
+        assert_eq!(mouse_button(Button::South), Some(Click::Left));
+        assert_eq!(mouse_button(Button::East), Some(Click::Right));
+        // The browser's own keys are not the mouse's.
+        for button in [Button::North, Button::West, Button::LeftTrigger, Button::RightTrigger, Button::Start, Button::Select, Button::Mode] {
+            assert_eq!(mouse_button(button), None, "{button:?}");
+        }
     }
 
     #[test]
