@@ -341,7 +341,11 @@ mod tests {
         }
     }
 
+    // Starts real processes and reads them back through /proc: it passes on
+    // the machine, but not in the Nix build's sandbox, which stops CI from
+    // publishing updates. Run with `cargo test -- --ignored`.
     #[test]
+    #[ignore]
     fn a_run_is_found_whole_and_ended_through_its_pidfds() {
         // A stand-in reaper: a shell copied to a folder of its own as
         // `reaper` (that folder standing for Steam's install), with a child
