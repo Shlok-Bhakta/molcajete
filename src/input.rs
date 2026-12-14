@@ -396,10 +396,13 @@ fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: Gamep
     if events.is_empty() {
         return;
     }
-    // Before the write: everything it sends is stamped later than this,
-    // anything already queued earlier.
-    let written = SystemTime::now();
-    if let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| device.send_events(&events)) {
+    let mut written = SystemTime::now();
+    // Stamped just before the write: everything it sends is stamped later
+    // than this, anything already queued earlier.
+    if let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| {
+        written = SystemTime::now();
+        device.send_events(&events)
+    }) {
         eprintln!("molcajete: could not catch {} up: {error}", path.display());
         return;
     }
@@ -737,6 +740,9 @@ fn read_pads(
             }
         }
         if grabbed {
+            // Echoes read back now are dropped unread below: none stays to
+            // be mistaken for a press once the pads are back.
+            echoes.clear();
             // The keyboard has the pads, and their presses are its own. gilrs
             // is still read, for pads plugged in or out meanwhile: it takes
             // in one such change each time it wakes for them, and changes
