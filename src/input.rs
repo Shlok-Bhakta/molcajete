@@ -182,7 +182,7 @@ fn preview_pad() -> Option<std::sync::mpsc::Receiver<Ev>> {
 }
 
 /// The next event from the real pads or the made-up one, waiting at most
-/// `wait`, with the kernel's code of a button pressed.
+/// `wait`, with the kernel's code of a button pressed or let go of.
 fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Receiver<Ev>>, wait: Duration) -> Option<(PadId, Ev, Option<u16>)> {
     if let Some(preview) = preview {
         return preview.recv_timeout(wait).ok().map(|event| (PadId::Preview, event, None));
@@ -190,7 +190,7 @@ fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Recei
     let event = gilrs?.next_event_blocking(Some(wait))?;
     // gilrs's code is the event's type over its code; 1 is a key.
     let key = match event.event {
-        EventType::ButtonPressed(_, code) if code.into_u32() >> 16 == 1 => Some(code.into_u32() as u16),
+        EventType::ButtonPressed(_, code) | EventType::ButtonReleased(_, code) if code.into_u32() >> 16 == 1 => Some(code.into_u32() as u16),
         _ => None,
     };
     Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?, key))
@@ -350,7 +350,9 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
             .get(&PadId::Real(id))
             .is_none_or(|pad| pad.down.is_empty() || pad.pressed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(5)));
         match held.contains_key(&id) {
-            true if keyboard_open || (!own && idle) => let_go(gamepad.devpath(), held, id, None),
+            true if keyboard_open || (!own && idle) => {
+                let_go(gamepad.devpath(), held, id, None);
+            }
             // While the keyboard still has its own file open on this pad,
             // there are two and gilrs's cannot be told apart: wait.
             false if own && !keyboard_open && idle && take(gamepad.devpath(), files.get_or_insert_with(pad_files), held, id) => taken.push(id),
@@ -375,17 +377,21 @@ fn take(path: &std::path::Path, files: &HashMap<std::path::PathBuf, Vec<RawFd>>,
 
 /// Lets go of pad `id`, and shows the apps behind what they missed while it
 /// was held (`catch_up`), with `pass`, a button pressed meanwhile that is
-/// theirs.
-fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: GamepadId, pass: Option<u16>) {
-    let Some(hold) = held.remove(&id) else { return };
+/// theirs. Returns the button changes written: gilrs reads them back too,
+/// and they are not presses of the home screen's.
+fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: GamepadId, pass: Option<u16>) -> Vec<(u16, i32)> {
+    let Some(hold) = held.remove(&id) else { return Vec::new() };
     set_grab(hold.fd, false);
     let now = shown(path);
     let events = catch_up(&hold.shown, &now, pass);
-    if !events.is_empty()
-        && let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| device.send_events(&events))
-    {
-        eprintln!("molcajete: could not catch {} up: {error}", path.display());
+    if events.is_empty() {
+        return Vec::new();
     }
+    if let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| device.send_events(&events)) {
+        eprintln!("molcajete: could not catch {} up: {error}", path.display());
+        return Vec::new();
+    }
+    events.iter().filter(|event| event.event_type().0 == 1).map(|event| (event.code(), event.value())).collect()
 }
 
 /// A pad's buttons down and axes, as the apps reading it see them.
@@ -412,9 +418,10 @@ fn shown(path: &std::path::Path) -> Shown {
 /// it as `then` when the grab began, see it as it is `now`. The kernel
 /// passes on only changes from what it last had, which is `now`: a button
 /// let go of meanwhile is pressed again and let go of, an axis that moved
-/// goes aside and back. `pass`, pressed meanwhile and still down, is let go
-/// of and pressed. Other buttons pressed meanwhile (the B, Y or Start of a
-/// Select chord) stay hidden.
+/// goes aside and back. `pass`, pressed meanwhile, is let go of and pressed
+/// if it is still down, or pressed and let go of if it is up again. Other
+/// buttons pressed meanwhile (the B, Y or Start of a Select chord) stay
+/// hidden.
 fn catch_up(then: &Shown, now: &Shown, pass: Option<u16>) -> Vec<evdev::InputEvent> {
     const SYN: u16 = 0;
     const KEY: u16 = 1;
@@ -425,9 +432,10 @@ fn catch_up(then: &Shown, now: &Shown, pass: Option<u16>) -> Vec<evdev::InputEve
         send(KEY, key, 1);
         send(KEY, key, 0);
     }
-    if let Some(key) = pass.filter(|key| now.keys.contains(key) && !then.keys.contains(key)) {
-        send(KEY, key, 0);
-        send(KEY, key, 1);
+    if let Some(key) = pass.filter(|key| !then.keys.contains(key)) {
+        let down = i32::from(now.keys.contains(&key));
+        send(KEY, key, 1 - down);
+        send(KEY, key, down);
     }
     for &(axis, value, fuzz) in &now.axes {
         if then.axes.iter().any(|&(was, before, _)| was == axis && before != value) {
@@ -643,6 +651,9 @@ fn read_pads(
     let mut gone_with_keyboard: Option<Instant> = None;
     // Pads this thread holds exclusively.
     let mut held: HashMap<GamepadId, Hold> = HashMap::new();
+    // Button changes written to a pad as it was let go of, still to come
+    // back through gilrs (`let_go`).
+    let mut echoes: Vec<(GamepadId, u16, i32, Instant)> = Vec::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
     let mut pointer = Pointer::new();
     let mut pointing = false;
@@ -765,22 +776,50 @@ fn read_pads(
             // B, Y or Start that makes it a chord (the mouse, the keyboard,
             // home) reaches only the home screen, not the game as well.
             // Anything else pressed with it, or a stick pushed, is the app's:
-            // the pad is let go of, and the app shown what it missed.
+            // the pad is let go of, and the app shown what it missed. Best
+            // effort: a chord button in the very same report as Select, or
+            // within the moment the grab takes, still reaches the app.
             if let (PadId::Real(pad_id), Some(gilrs)) = (id, &gilrs) {
+                // What was written as the pad was let go of comes back here
+                // too: the app's, not a press of the home screen's.
+                echoes.retain(|echo: &(GamepadId, u16, i32, Instant)| echo.3.elapsed() < Duration::from_millis(250));
+                let value = match event {
+                    Ev::Pressed(_) => 1,
+                    _ => 0,
+                };
+                if let Some(at) = key.and_then(|key| echoes.iter().position(|echo| (echo.0, echo.1, echo.2) == (pad_id, key, value))) {
+                    echoes.remove(at);
+                    continue;
+                }
                 let gamepad = gilrs.gamepad(pad_id);
                 let path = gamepad.devpath();
                 let keyboard = keyboard_open.load(Ordering::Relaxed);
                 let theirs = held.contains_key(&pad_id) && !keyboard && !own.load(Ordering::Relaxed) && !mouse.load(Ordering::Relaxed);
-                match event {
+                // Only a stick pushed over now: one already held over (walking)
+                // goes on reporting small changes.
+                let was = pads.get(&id).map_or(0., |pad| match event {
+                    Ev::Axis(Axis::LeftStickX, _) => pad.x,
+                    Ev::Axis(Axis::LeftStickY, _) => pad.y,
+                    Ev::Axis(Axis::RightStickX, _) => pad.rx,
+                    Ev::Axis(Axis::RightStickY, _) => pad.ry,
+                    _ => 1.,
+                });
+                let written = match event {
                     Ev::Pressed(Button::Select) if !held.contains_key(&pad_id) && !keyboard => {
                         take(path, &pad_files(), &mut held, pad_id);
+                        Vec::new()
                     }
                     Ev::Pressed(button) if theirs && !matches!(button, Button::East | Button::North | Button::Start | Button::Select) => {
-                        let_go(path, &mut held, pad_id, key);
+                        let_go(path, &mut held, pad_id, key)
                     }
-                    Ev::Axis(_, value) if theirs && value.abs() > TILT => let_go(path, &mut held, pad_id, None),
-                    _ => {}
-                }
+                    // Select let go of: the pad is the app's again, whatever
+                    // else is still held.
+                    Ev::Released(Button::Select) if theirs => let_go(path, &mut held, pad_id, None),
+                    Ev::Axis(_, value) if theirs && value.abs() > TILT && was.abs() <= TILT => let_go(path, &mut held, pad_id, None),
+                    _ => Vec::new(),
+                };
+                let now = Instant::now();
+                echoes.extend(written.into_iter().map(|(key, value)| (pad_id, key, value, now)));
             }
             let pad = pads.entry(id).or_default();
             match event {
@@ -1105,9 +1144,9 @@ mod tests {
         let then = Shown { keys: vec![SELECT], axes: vec![] };
         let now = Shown { keys: vec![SELECT, X], axes: vec![] };
         assert_eq!(caught_up(&then, &now, Some(X)), [(1, X, 0), (1, X, 1)]);
-        // Let go of again before the app could be told: nothing to pass.
+        // Let go of again before the app could be told: a tap.
         let now = Shown { keys: vec![SELECT], axes: vec![] };
-        assert!(caught_up(&then, &now, Some(X)).is_empty());
+        assert_eq!(caught_up(&then, &now, Some(X)), [(1, X, 1), (1, X, 0)]);
     }
 
     #[test]
