@@ -248,12 +248,12 @@ impl Match {
 /// `Watcher::fill`, with `filled` the games' windows seen before.
 fn fill_once(filled: &mut Vec<String>, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
     filled.retain(|app_id| snapshot.windows.iter().any(|window| &window.app_id == app_id));
-    let new: Vec<String> = snapshot
-        .windows
-        .iter()
-        .filter(|window| window.steam_game().is_some() && !filled.contains(&window.app_id))
-        .map(|window| window.app_id.clone())
-        .collect();
+    let mut new: Vec<String> = Vec::new();
+    for window in snapshot.windows.iter().filter(|window| window.steam_game().is_some()) {
+        if !filled.contains(&window.app_id) && !new.contains(&window.app_id) {
+            new.push(window.app_id.clone());
+        }
+    }
     filled.extend(new.iter().cloned());
     new.into_iter().filter(|app_id| windowed.iter().any(|window| &window.app_id == app_id)).collect()
 }
@@ -310,7 +310,7 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                     // fresh look.
                     tidy(list(&["state:unminimized"]).as_deref(), None, &[], false);
                     let windowed = list(&["state:unfullscreen", "state:unminimized"]);
-                    let fill = watcher.fill(&snapshot, windowed.as_deref().unwrap_or_default());
+                    let fill = windowed.as_deref().map(|windowed| watcher.fill(&snapshot, windowed)).unwrap_or_default();
                     tidy(None, windowed.as_deref(), &fill, false);
                     watcher.check_bare(&snapshot, || list(&["state:unminimized"]), true);
                 }
@@ -633,11 +633,17 @@ fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, fill: &[String]
             return;
         }
     }
+    // A game's windows are all asked for at once, by its app id.
+    let mut asked: Vec<&str> = Vec::new();
     for window in windowed.unwrap_or_default() {
         let bars = window.app_id == BROWSER_APP_ID && BROWSER_BARS.load(Ordering::Relaxed);
         let keep = KEEP_FULLSCREEN.contains(&window.app_id.as_str()) && !bars;
-        if (keep || fill.contains(&window.app_id)) && !ask(Match::app(&window.app_id), Action::Fullscreen) {
+        let first = fill.contains(&window.app_id) && !asked.contains(&window.app_id.as_str());
+        if (keep || first) && !ask(Match::app(&window.app_id), Action::Fullscreen) {
             return;
+        }
+        if first {
+            asked.push(&window.app_id);
         }
     }
 }
