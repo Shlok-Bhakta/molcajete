@@ -30,7 +30,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -183,9 +183,9 @@ fn preview_pad() -> Option<std::sync::mpsc::Receiver<Ev>> {
 
 /// The next event from the real pads or the made-up one, waiting at most
 /// `wait`, with the kernel's code of a button pressed or let go of.
-fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Receiver<Ev>>, wait: Duration) -> Option<(PadId, Ev, Option<u16>)> {
+fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Receiver<Ev>>, wait: Duration) -> Option<(PadId, Ev, Option<u16>, SystemTime)> {
     if let Some(preview) = preview {
-        return preview.recv_timeout(wait).ok().map(|event| (PadId::Preview, event, None));
+        return preview.recv_timeout(wait).ok().map(|event| (PadId::Preview, event, None, SystemTime::now()));
     }
     let event = gilrs?.next_event_blocking(Some(wait))?;
     // gilrs's code is the event's type over its code; 1 is a key.
@@ -193,7 +193,7 @@ fn next_event(gilrs: Option<&mut Gilrs>, preview: Option<&std::sync::mpsc::Recei
         EventType::ButtonPressed(_, code) | EventType::ButtonReleased(_, code) if code.into_u32() >> 16 == 1 => Some(code.into_u32() as u16),
         _ => None,
     };
-    Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?, key))
+    Some((PadId::Real(event.id), Ev::from_gilrs(event.event)?, key, event.time))
 }
 
 /// Pads that say they connected this soon after gilrs started are the ones
@@ -339,7 +339,14 @@ struct Hold {
 /// also seen by the game, and Start held to come home is let go of in the
 /// game too. The keyboard takes the pads at once. Returns the pads grabbed
 /// just now.
-fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<GamepadId, Hold>, own: bool, keyboard_open: bool) -> Vec<GamepadId> {
+fn hold_pads(
+    gilrs: &Gilrs,
+    pads: &HashMap<PadId, Pad>,
+    held: &mut HashMap<GamepadId, Hold>,
+    echoes: &mut Vec<Echo>,
+    own: bool,
+    keyboard_open: bool,
+) -> Vec<GamepadId> {
     let mut taken = Vec::new();
     // Read only when a pad is to be grabbed: most of the time every pad is
     // already where it should be, and this runs every `HOLD_EVERY`. New
@@ -350,9 +357,7 @@ fn hold_pads(gilrs: &Gilrs, pads: &HashMap<PadId, Pad>, held: &mut HashMap<Gamep
             .get(&PadId::Real(id))
             .is_none_or(|pad| pad.down.is_empty() || pad.pressed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(5)));
         match held.contains_key(&id) {
-            true if keyboard_open || (!own && idle) => {
-                let_go(gamepad.devpath(), held, id, None);
-            }
+            true if keyboard_open || (!own && idle) => let_go(gamepad.devpath(), held, id, None, echoes),
             // While the keyboard still has its own file open on this pad,
             // there are two and gilrs's cannot be told apart: wait.
             false if own && !keyboard_open && idle && take(gamepad.devpath(), files.get_or_insert_with(pad_files), held, id) => taken.push(id),
@@ -375,23 +380,30 @@ fn take(path: &std::path::Path, files: &HashMap<std::path::PathBuf, Vec<RawFd>>,
     true
 }
 
+/// A button change written to a pad as it was let go of: the pad, the key,
+/// its value, and when it was written. gilrs reads these back too, and they
+/// are the app's, not presses of the home screen's.
+type Echo = (GamepadId, u16, i32, SystemTime);
+
 /// Lets go of pad `id`, and shows the apps behind what they missed while it
 /// was held (`catch_up`), with `pass`, a button pressed meanwhile that is
-/// theirs. Returns the button changes written: gilrs reads them back too,
-/// and they are not presses of the home screen's.
-fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: GamepadId, pass: Option<u16>) -> Vec<(u16, i32)> {
-    let Some(hold) = held.remove(&id) else { return Vec::new() };
+/// theirs. The button changes written go on `echoes`.
+fn let_go(path: &std::path::Path, held: &mut HashMap<GamepadId, Hold>, id: GamepadId, pass: Option<u16>, echoes: &mut Vec<Echo>) {
+    let Some(hold) = held.remove(&id) else { return };
     set_grab(hold.fd, false);
     let now = shown(path);
     let events = catch_up(&hold.shown, &now, pass);
     if events.is_empty() {
-        return Vec::new();
+        return;
     }
+    // Before the write: everything it sends is stamped later than this,
+    // anything already queued earlier.
+    let written = SystemTime::now();
     if let Err(error) = evdev::raw_stream::RawDevice::open(path).and_then(|mut device| device.send_events(&events)) {
         eprintln!("molcajete: could not catch {} up: {error}", path.display());
-        return Vec::new();
+        return;
     }
-    events.iter().filter(|event| event.event_type().0 == 1).map(|event| (event.code(), event.value())).collect()
+    echoes.extend(events.iter().filter(|event| event.event_type().0 == 1).map(|event| (id, event.code(), event.value(), written)));
 }
 
 /// A pad's buttons down and axes, as the apps reading it see them.
@@ -653,7 +665,7 @@ fn read_pads(
     let mut held: HashMap<GamepadId, Hold> = HashMap::new();
     // Button changes written to a pad as it was let go of, still to come
     // back through gilrs (`let_go`).
-    let mut echoes: Vec<(GamepadId, u16, i32, Instant)> = Vec::new();
+    let mut echoes: Vec<Echo> = Vec::new();
     let mut last_hold = Instant::now() - HOLD_EVERY;
     let mut pointer = Pointer::new();
     let mut pointing = false;
@@ -710,7 +722,7 @@ fn read_pads(
             if let Some(gilrs) = &gilrs {
                 // The mouse keeps the pads as the home screen does, wherever.
                 let own = own.load(Ordering::Relaxed) || mouse.load(Ordering::Relaxed);
-                let taken = hold_pads(gilrs, &pads, &mut held, own, keyboard_open.load(Ordering::Relaxed));
+                let taken = hold_pads(gilrs, &pads, &mut held, &mut echoes, own, keyboard_open.load(Ordering::Relaxed));
                 // Select (and Start) still held from the keyboard's Select + B
                 // that brought the mouse count, as grab.rs counts them when it
                 // takes a pad: Select + B again ends the mouse, Select + Y
@@ -731,7 +743,7 @@ fn read_pads(
             // that pile up while it is not read are lost. A pad unplugged and
             // plugged in again with the keyboard open then never reached the
             // home screen again.
-            if let Some((PadId::Real(id), event @ (Ev::Connected | Ev::Disconnected), _)) =
+            if let Some((PadId::Real(id), event @ (Ev::Connected | Ev::Disconnected), ..)) =
                 next_event(gilrs.as_mut(), preview.as_ref(), Duration::from_millis(30))
             {
                 held.remove(&id);
@@ -769,7 +781,7 @@ fn read_pads(
                 },
                 Duration::min,
             );
-        if let Some((id, event, key)) = next_event(gilrs.as_mut(), preview.as_ref(), wait) {
+        if let Some((id, event, key, stamp)) = next_event(gilrs.as_mut(), preview.as_ref(), wait) {
             let now = Instant::now();
             last_event = now;
             // Select held over an app or game grabs the pad at once, so the
@@ -782,12 +794,14 @@ fn read_pads(
             if let (PadId::Real(pad_id), Some(gilrs)) = (id, &gilrs) {
                 // What was written as the pad was let go of comes back here
                 // too: the app's, not a press of the home screen's.
-                echoes.retain(|echo: &(GamepadId, u16, i32, Instant)| echo.3.elapsed() < Duration::from_millis(250));
+                echoes.retain(|echo| echo.3.elapsed().is_ok_and(|age| age < Duration::from_millis(250)));
                 let value = match event {
                     Ev::Pressed(_) => 1,
                     _ => 0,
                 };
-                if let Some(at) = key.and_then(|key| echoes.iter().position(|echo| (echo.0, echo.1, echo.2) == (pad_id, key, value))) {
+                // Only events stamped after the write: a real one queued
+                // before it keeps its place.
+                if let Some(at) = key.and_then(|key| echoes.iter().position(|echo| (echo.0, echo.1, echo.2) == (pad_id, key, value) && stamp >= echo.3)) {
                     echoes.remove(at);
                     continue;
                 }
@@ -804,22 +818,19 @@ fn read_pads(
                     Ev::Axis(Axis::RightStickY, _) => pad.ry,
                     _ => 1.,
                 });
-                let written = match event {
+                match event {
                     Ev::Pressed(Button::Select) if !held.contains_key(&pad_id) && !keyboard => {
                         take(path, &pad_files(), &mut held, pad_id);
-                        Vec::new()
                     }
                     Ev::Pressed(button) if theirs && !matches!(button, Button::East | Button::North | Button::Start | Button::Select) => {
-                        let_go(path, &mut held, pad_id, key)
+                        let_go(path, &mut held, pad_id, key, &mut echoes);
                     }
                     // Select let go of: the pad is the app's again, whatever
                     // else is still held.
-                    Ev::Released(Button::Select) if theirs => let_go(path, &mut held, pad_id, None),
-                    Ev::Axis(_, value) if theirs && value.abs() > TILT && was.abs() <= TILT => let_go(path, &mut held, pad_id, None),
-                    _ => Vec::new(),
-                };
-                let now = Instant::now();
-                echoes.extend(written.into_iter().map(|(key, value)| (pad_id, key, value, now)));
+                    Ev::Released(Button::Select) if theirs => let_go(path, &mut held, pad_id, None, &mut echoes),
+                    Ev::Axis(_, value) if theirs && value.abs() > TILT && was.abs() <= TILT => let_go(path, &mut held, pad_id, None, &mut echoes),
+                    _ => {}
+                }
             }
             let pad = pads.entry(id).or_default();
             match event {
