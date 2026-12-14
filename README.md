@@ -34,7 +34,10 @@ machine. Everything under "Planned" is not written yet.
   Tools such as Proton and the Steam Linux Runtime are left out. Games
   added to Steam from outside its store (Prism Launcher, through Steam's
   "Add a Non-Steam Game") are there too, as a banner with their icon, and
-  start through Steam, so Steam's controller layout for them applies.
+  start through Steam, so Steam's controller layout for them applies. A
+  game whose window opens smaller than the screen (Minecraft does) is put
+  full screen once, as there are no title bars to make it bigger; one put
+  back in a window from its own settings stays so.
   `MOLCAJETE_STEAM_ROOT` points a test copy at a made-up Steam folder.
 - Starting a game whose last run is still going (quit from its menu, a
   process can stay: Slay the Spire 2's crash reporter did, for a day, and
