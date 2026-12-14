@@ -75,7 +75,12 @@ impl Home {
             let mut games = self.shelves.iter().flat_map(|shelf| &shelf.items).filter_map(|item| item.game.as_ref());
             games.find(|game| game.id == id).map(|game| game.name.clone())
         };
-        let running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
+        let mut running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
+        // A game added to Steam keeps its banner: Steam has no pictures of it.
+        for game in &mut running {
+            let tile = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window == game.window && item.brand.is_some());
+            game.brand = tile.and_then(|tile| tile.brand.clone());
+        }
         let shelf = &mut self.shelves[0];
         let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
         let before = shelf.items.iter().take_while(|item| item.is_running_game).count();
