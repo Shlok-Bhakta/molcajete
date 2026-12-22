@@ -66,6 +66,17 @@ fn go_to(page: &mut Settings, section: Section) {
 }
 
 #[test]
+fn the_shoulder_buttons_change_section_from_its_rows_too() {
+    let mut page = page();
+    let first = page.section();
+    press(&mut page, &[Nav::Jump { on: true }, Nav::Right, Nav::Jump { on: true }]);
+    assert!(!page.in_rows);
+    assert_eq!(page.section(), SECTIONS[2]);
+    press(&mut page, &[Nav::Jump { on: false }, Nav::Jump { on: false }, Nav::Jump { on: false }]);
+    assert_eq!(page.section(), first);
+}
+
+#[test]
 fn opens_on_the_list_of_sections() {
     let page = page();
     assert_eq!(page.section(), Section::Network);

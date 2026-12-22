@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// How many tiles LB and RB go along a shelf: about a screenful.
+const JUMP: usize = 5;
+
 impl Home {
     /// A press from a keyboard: a real one, or the on-screen keyboard, which
     /// types into whichever window has focus, this one while the home screen
@@ -113,6 +116,8 @@ impl Home {
         match nav {
             Nav::Left => *item = item.saturating_sub(1),
             Nav::Right => *item = (*item + 1).min(count - 1),
+            Nav::Jump { on: false } => *item = item.saturating_sub(JUMP),
+            Nav::Jump { on: true } => *item = (*item + JUMP).min(count - 1),
             // Up from the top row goes round to the bottom one and down from
             // the bottom back to the top, on a fresh press; a held direction
             // stops at the end.
@@ -160,13 +165,18 @@ impl Home {
                 self.stop_item(&focused);
             }
             // B puts away the Quick Connect code, or gives up on one still
-            // being asked for.
+            // being asked for. Else back to the start of the shelf, and from
+            // there to the first one.
             Nav::Back => {
                 let asking = std::mem::take(&mut self.connect_asking);
                 if self.connect_code.take().is_some() || asking {
                     // Given up on: when it runs out it says nothing.
                     self.connect_attempt += 1;
                     sound::play(Sound::Back);
+                } else if *item > 0 {
+                    *item = 0;
+                } else {
+                    self.shelf = 0;
                 }
             }
             // Y: the details page of any Jellyfin tile.
@@ -209,7 +219,7 @@ impl Home {
             self.moved_at = Instant::now();
             self.want_hero();
             self.read_ahead_later(cx);
-        } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down) {
+        } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) {
             sound::play(Sound::Bump);
         }
         match nav {

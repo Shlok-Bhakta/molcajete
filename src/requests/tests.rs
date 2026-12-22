@@ -123,6 +123,19 @@ fn a_title_opened_alone_takes_the_page_with_it_when_it_goes() {
 }
 
 #[test]
+fn the_shoulder_buttons_change_tab_from_inside_one_too() {
+    let mut page = page();
+    page.tab = 0;
+    page.nav(Nav::Right, false);
+    assert!(page.in_tab);
+    page.nav(Nav::Jump { on: true }, false);
+    assert_eq!((page.tab, page.in_tab), (1, false));
+    page.nav(Nav::Jump { on: false }, false);
+    page.nav(Nav::Jump { on: false }, false);
+    assert_eq!(page.tab, 0);
+}
+
+#[test]
 fn a_title_over_the_tabs_goes_back_to_them() {
     let mut page = page();
     page.open_title(results().remove(0));

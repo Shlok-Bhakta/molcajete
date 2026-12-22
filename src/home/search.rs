@@ -60,6 +60,8 @@ const ADD_ROW_H: f32 = 224.;
 /// A row of results: a 190 tall tile and two lines of text under it.
 const ROW_H: f32 = 256.;
 const ROW_GAP: f32 = 16.;
+/// How many rows LB and RB go: as many as fit.
+const JUMP: usize = 3;
 /// The name of a group of results, over its first row.
 const HEADING_H: f32 = 50.;
 /// Where the results start, under the field, and how far down they may go.
@@ -408,6 +410,9 @@ impl Search {
             Nav::Up if row == 0 => Some(None),
             Nav::Up => in_row(row - 1),
             Nav::Down if row + 1 < lines.len() => in_row(row + 1),
+            // LB and RB: a screenful of rows.
+            Nav::Jump { on: false } if row > 0 => in_row(row.saturating_sub(JUMP)),
+            Nav::Jump { on: true } if row + 1 < lines.len() => in_row((row + JUMP).min(lines.len() - 1)),
             _ => None,
         }
     }
@@ -971,7 +976,7 @@ impl Home {
                     self.close_keyboard(cx);
                 }
             }
-            (Some(index), Nav::Left | Nav::Right | Nav::Up | Nav::Down) => {
+            (Some(index), Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) => {
                 match search.step(index, nav) {
                     // Up from the Add page's first row: its filters.
                     Some(None) if add => {

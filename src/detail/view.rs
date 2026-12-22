@@ -86,6 +86,11 @@ impl Detail {
                 linear_color_stop(clear, 1.),
             )));
 
+        // Soft shade behind a show's words, which reach over the middle of its
+        // picture; a movie's are at the bottom, where it is black.
+        let shade = gpui::BoxShadow::new(px(0.), px(0.), black.opacity(0.7 * (1. - 0.5 * lift))).blur_radius(u(120.));
+        let shade = series.then(|| div().absolute().top(u(270. + dy)).left(u(60. + dx)).w(u(960.)).h(u(230.)).shadow(vec![shade]));
+
         let page = div()
             .absolute()
             .top_0()
@@ -94,6 +99,7 @@ impl Detail {
             .overflow_hidden()
             .bg(black)
             .child(art)
+            .children(shade)
             .child(self.header(k, dx, dy, lift, arrived));
         let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
         let page = page.children(self.corner_and_hints(k, dx, dy)).children(self.asking_view(k)).children(self.menu_view(k)).children(self.versions_view(k));
