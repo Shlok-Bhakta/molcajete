@@ -386,10 +386,17 @@ impl Requests {
     fn close(&mut self) -> Outcome {
         if self.closing.is_none() {
             sound::play(Sound::Back);
+            self.leave();
+        }
+        Outcome::Close
+    }
+
+    /// Fades away, from wherever on it, with no sound of its own.
+    pub fn leave(&mut self) {
+        if self.closing.is_none() {
             self.closing = Some(Instant::now());
             self.stop();
         }
-        Outcome::Close
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool) {
