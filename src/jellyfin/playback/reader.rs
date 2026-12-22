@@ -153,6 +153,7 @@ impl Now {
 /// to its `end-file`. Returns the one still playing when mpv went, if any.
 pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now> {
     let mut now: Option<Now> = None;
+    let mut keys = keys::Keys::default();
     // mpv can pass on a title that is not valid UTF-8: read bytes, so one
     // odd file cannot end the reader.
     for line in BufReader::new(stream).split(b'\n').map_while(|line| line.ok()) {
@@ -216,6 +217,13 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
             Some("client-message") if event["args"][0] == "clicked" => {
                 if let Some(now) = now.as_ref() {
                     (now.video.on_event)(now.video.playback, PlayerEvent::Clicked);
+                }
+            }
+            Some("client-message") if event["args"][0] == "key" => {
+                if let Some(now) = now.as_ref()
+                    && let Some((key, held)) = keys.heard(event["args"][1].as_str().unwrap_or_default(), Instant::now())
+                {
+                    (now.video.on_event)(now.video.playback, PlayerEvent::Key(key, held));
                 }
             }
             Some("playback-restart") => {

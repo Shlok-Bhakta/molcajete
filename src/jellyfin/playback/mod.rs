@@ -4,11 +4,13 @@
 
 use super::*;
 
+mod keys;
 mod reader;
 mod reports;
 mod slot;
 mod spare;
 
+pub use keys::VideoKey;
 pub use reader::Track;
 use reader::*;
 use reports::*;
@@ -341,6 +343,8 @@ pub enum PlayerEvent {
     /// The picture was clicked with the mouse. (While it has the whole
     /// screen the controls over it take the clicks.)
     Clicked,
+    /// A key of a keyboard's, and whether it is only still held down.
+    Key(VideoKey, bool),
 }
 
 /// The preview frame for a moment in a video, cut from Jellyfin's preview
@@ -613,6 +617,8 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         "--load-positioning=no",
         "--load-context-menu=no",
         "--load-auto-profiles=no",
+        // Nor its keys: it passes on the few the home screen has (keys.rs).
+        "--input-default-bindings=no",
         // Nor its logo and "Drop files or URLs to play here" while it has
         // nothing open yet.
         "--script-opts-append=osc-idlescreen=no",
@@ -707,9 +713,9 @@ fn reap(
 }
 
 /// Waits for mpv's control socket, giving up if it has exited, and asks it
-/// for what the controls follow, and to say when it is clicked (twice would
-/// put it out of full screen, with no way back). Tried at once: a quick mpv
-/// is not kept waiting for a first sleep. Returns the half the reader reads.
+/// for what the controls follow, and to say when it is clicked or a key is
+/// pressed. Tried at once: a quick mpv is not kept waiting for a first
+/// sleep. Returns the half the reader reads.
 fn connect(mpv: &Mpv, socket: &std::path::Path, gone: &std::sync::atomic::AtomicBool) -> Option<UnixStream> {
     let asked = Instant::now();
     let stream = loop {
@@ -725,8 +731,9 @@ fn connect(mpv: &Mpv, socket: &std::path::Path, gone: &std::sync::atomic::Atomic
     let _ = out.write_all(
         b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n\
           {\"command\":[\"observe_property\",4,\"track-list\"]}\n{\"command\":[\"observe_property\",5,\"paused-for-cache\"]}\n{\"command\":[\"observe_property\",6,\"seeking\"]}\n\
-          {\"command\":[\"keybind\",\"MBTN_LEFT\",\"script-message clicked\"]}\n{\"command\":[\"keybind\",\"MBTN_LEFT_DBL\",\"ignore\"]}\n",
+          {\"command\":[\"keybind\",\"MBTN_LEFT\",\"script-message clicked\"]}\n{\"command\":[\"keybind\",\"CLOSE_WIN\",\"quit\"]}\n",
     );
+    let _ = out.write_all(keys::binds().as_bytes());
     // An mpv that stops reading must not hold up whoever writes to it.
     let _ = out.set_write_timeout(Some(WRITE_WAIT));
     *mpv.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(out);

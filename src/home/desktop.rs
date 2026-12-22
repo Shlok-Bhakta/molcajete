@@ -353,7 +353,7 @@ impl Home {
     }
 
     /// The menu of apps, opened, or put away again.
-    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, cx: &mut Context<Self>) {
         // Its button on the bar shows whether it is open.
         cx.notify();
         let Some(desktop) = &mut self.desktop else { return };

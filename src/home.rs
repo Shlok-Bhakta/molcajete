@@ -603,7 +603,7 @@ impl Home {
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
         follow(crate::seat::watch(rest::seat_after()), cx, Home::on_seat);
-        follow(crate::mice::watch(), cx, Home::on_mouse);
+        follow(crate::plugged::watch(), cx, Home::on_plugged);
         follow(update::watch(), cx, Home::on_update);
 
         // Repaint twice a second (a few times while the idle pan runs):

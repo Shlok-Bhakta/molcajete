@@ -158,6 +158,7 @@ impl Home {
                 }
             }
             Event::Player(_, PlayerEvent::Clicked) => self.video_clicked(cx),
+            Event::Player(_, PlayerEvent::Key(key, held)) => self.video_key(key, held, cx),
             Event::Player(playback, PlayerEvent::Minimized) => {
                 if self.hidden != Some((playback, false)) {
                     self.hidden = Some((playback, true));

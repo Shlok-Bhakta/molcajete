@@ -252,6 +252,22 @@ impl Home {
         }
     }
 
+    /// A key of a keyboard's over the video: as the button it stands for.
+    pub(super) fn video_key(&mut self, key: jellyfin::VideoKey, held: bool, cx: &mut Context<Self>) {
+        match key {
+            // What the on-screen keyboard types is text, not commands.
+            _ if self.keyboard.is_some() => {}
+            jellyfin::VideoKey::Press(nav) => self.on_pad(nav, held, cx),
+            jellyfin::VideoKey::Pause => self.pause_video(cx),
+        }
+    }
+
+    /// A key that does nothing but pause, or play on: not "Skip opening",
+    /// whatever A would do. Quick settings over the video stays up.
+    pub(super) fn pause_video(&mut self, cx: &mut Context<Self>) {
+        self.on_pointed(&player::Pointed::Pause, cx);
+    }
+
     /// Asks for the picture there, for the timeline.
     fn picture_at(&self, media: &jellyfin::Media, at: f64) {
         if let (Some(session), Some(trickplay)) = (self.jellyfin.clone(), media.trickplay.clone()) {
