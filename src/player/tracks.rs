@@ -13,8 +13,19 @@ impl PlayerView {
         self.media.kind == "Episode" && self.media.series_id.is_some() && lacks_english(&self.tracks)
     }
 
-    pub(super) fn column(&self, column: usize) -> Vec<Option<&Track>> {
-        column_of(&self.tracks, column)
+    /// The video's tracks, as mpv lists them. Named here, once: how one is
+    /// told from the rest takes reading all of their titles.
+    pub fn set_tracks(&mut self, tracks: Vec<Track>) {
+        let of = |audio: bool| tracks.iter().filter(|track| track.audio == audio).collect::<Vec<_>>();
+        let (mut audio, mut subtitles) = (track_labels(&of(true)).into_iter(), track_labels(&of(false)).into_iter());
+        self.labels = tracks.iter().filter_map(|track| if track.audio { audio.next() } else { subtitles.next() }).collect();
+        self.tracks = tracks;
+    }
+
+    /// The panel's rows of a column, with what each is called.
+    pub(super) fn column(&self, column: usize) -> Vec<(Option<&Track>, &str)> {
+        let label = |track: &Track| self.tracks.iter().position(|other| std::ptr::eq(other, track)).and_then(|at| self.labels.get(at));
+        column_of(&self.tracks, column).into_iter().map(|track| (track, track.map_or("Off", |track| label(track).map_or("", String::as_str)))).collect()
     }
 
     /// Opens the audio and subtitle panel at the current subtitle track.
@@ -49,9 +60,12 @@ impl PlayerView {
 }
 
 /// Whether there are sound tracks and none is English, by language or name.
+/// One in a language the file does not say may well be.
 fn lacks_english(tracks: &[Track]) -> bool {
     let english = |track: &Track| {
-        track.lang.as_deref().is_some_and(|lang| matches!(lang.to_ascii_lowercase().as_str(), "en" | "eng" | "english"))
+        let lang = language_name(track.lang.as_deref().unwrap_or(""));
+        lang.is_empty()
+            || lang.eq_ignore_ascii_case("english")
             || track.title.as_deref().is_some_and(|title| title.to_lowercase().contains("english"))
     };
     let mut audio = tracks.iter().filter(|track| track.audio).peekable();
@@ -128,7 +142,11 @@ mod tests {
         let audio = |lang: Option<&str>, title: Option<&str>| Track { id: 1, audio: true, title: title.map(String::from), lang: lang.map(String::from), channels: None, forced: false, selected: true };
         assert!(lacks_english(&[audio(Some("jpn"), None), track(3, false, false)]));
         assert!(!lacks_english(&[audio(Some("jpn"), None), audio(Some("eng"), None)]));
-        assert!(!lacks_english(&[audio(None, Some("English 5.1"))]));
+        assert!(!lacks_english(&[audio(Some("en-US"), None)]));
+        assert!(!lacks_english(&[audio(Some("jpn"), Some("English 5.1"))]));
+        // A file that does not say what language its sound is in.
+        assert!(!lacks_english(&[audio(Some("und"), None)]));
+        assert!(!lacks_english(&[audio(None, None), audio(Some("jpn"), None)]));
         // No sound tracks read yet: nothing offered.
         assert!(!lacks_english(&[track(3, false, false)]));
     }

@@ -519,33 +519,12 @@ pub(super) fn looks_like_a_file(name: &str) -> bool {
 pub(super) fn audio_languages(item: &Value) -> Vec<String> {
     let mut languages: Vec<String> = Vec::new();
     for stream in list(&item["MediaStreams"]).iter().filter(|stream| stream["Type"].as_str() == Some("Audio")) {
-        let name = language_name(stream["Language"].as_str().unwrap_or(""));
+        let name = crate::player::language_name(stream["Language"].as_str().unwrap_or(""));
         if !name.is_empty() && !languages.contains(&name) {
             languages.push(name);
         }
     }
     languages
-}
-
-/// A language's name from its ISO 639 code (`jpn`, `en`).
-pub fn language_name(code: &str) -> String {
-    let name = match code.to_ascii_lowercase().as_str() {
-        "eng" | "en" => "English",
-        "jpn" | "ja" => "Japanese",
-        "spa" | "es" => "Spanish",
-        "fre" | "fra" | "fr" => "French",
-        "ger" | "deu" | "de" => "German",
-        "ita" | "it" => "Italian",
-        "por" | "pt" => "Portuguese",
-        "kor" | "ko" => "Korean",
-        "chi" | "zho" | "zh" => "Chinese",
-        "hin" | "hi" => "Hindi",
-        "rus" | "ru" => "Russian",
-        "ara" | "ar" => "Arabic",
-        "" | "und" => "",
-        other => return other.to_uppercase(),
-    };
-    name.to_string()
 }
 
 /// `1h 52m` or `24m`.
@@ -608,9 +587,9 @@ mod tests {
     fn sound_languages_are_named_once_each() {
         let item = json!({ "MediaStreams": [
             { "Type": "Video" }, { "Type": "Audio", "Language": "jpn" }, { "Type": "Audio", "Language": "eng" },
-            { "Type": "Audio", "Language": "jpn" }, { "Type": "Subtitle", "Language": "fre" }, { "Type": "Audio", "Language": "tam" },
+            { "Type": "Audio", "Language": "jpn" }, { "Type": "Subtitle", "Language": "fre" }, { "Type": "Audio", "Language": "tlh" },
         ] });
-        assert_eq!(audio_languages(&item), vec!["Japanese", "English", "TAM"]);
+        assert_eq!(audio_languages(&item), vec!["Japanese", "English", "TLH"]);
         assert!(audio_languages(&json!({})).is_empty());
     }
 
