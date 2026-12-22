@@ -213,19 +213,18 @@ impl Render for Home {
                 linear_color_stop(clear, 1.),
             )));
         // Soft shade behind the clock and behind the title, so they read over
-        // bright pictures: a blurred shadow of an empty box has no edges.
-        // Wider when the clock has the network and controllers beside it.
+        // bright pictures. Wider when the clock has the network and
+        // controllers beside it.
         let corner_w = 560. + 150. * self.status.pads.len() as f32 + if self.sleep.left(Instant::now()).is_some() { 240. } else { 0. };
-        let shade = |alpha: f32, blur: f32| vec![gpui::BoxShadow::new(px(0.), px(0.), black.opacity(alpha)).blur_radius(u(blur))];
         let readable = div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            // The shadow only reaches full strength where its box is wider
-            // than the blur, so the clock's box is well past the clock.
-            .child(div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(corner_w)).h(u(240.)).shadow(shade(0.85, 80.)))
-            .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(shade(0.55, 130.)));
+            .child(super::corner::shade(corner_w, k, dx, dy))
+            .child(div().absolute().top(u(600. + dy)).left(u(60. + dx)).w(u(1000.)).h(u(170.)).shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), black.opacity(0.55)).blur_radius(u(130.)),
+            ]));
 
         // The shelf names grow and shrink into place rather than jumping.
         // Names sliding out at either end of the list fade as they go.

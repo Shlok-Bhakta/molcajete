@@ -75,7 +75,7 @@ const STILL_FETCHERS: usize = 4;
 
 /// Where the seasons row sits with the buttons focused (0) and with the
 /// episodes focused (1), and how far below it the episode tiles start.
-const SEASONS_TOP: (f32, f32) = (668., 318.);
+const SEASONS_TOP: (f32, f32) = (636., 318.);
 const TILES_BELOW: (f32, f32) = (72., 262.);
 
 /// News for an open page from its background threads. Each carries the

@@ -121,6 +121,7 @@ impl Requests {
             .items_center()
             .child(note.unwrap_or_else(div))
             .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)));
+        let clock = crate::home::clock_over_art(k, dx, dy);
 
         div()
             .absolute()
@@ -131,6 +132,7 @@ impl Requests {
             .bg(black)
             .opacity(shown)
             .child(art)
+            .children(clock)
             .child(column)
             .children(bottom)
             .child(foot)
