@@ -21,7 +21,7 @@ pub const EPISODES_ACROSS: usize = 5;
 /// page waits for it to arrive.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How long after a page that could not be read it is read again.
-const AGAIN: Duration = Duration::from_secs(5);
+pub(super) const AGAIN: Duration = Duration::from_secs(5);
 /// Title pages open over one another (a similar title's, then one like
 /// that): past this many the oldest goes.
 const DEEPEST: usize = 12;
@@ -798,6 +798,18 @@ mod tests {
         assert_eq!(title.buttons()[..3], [Button::Open, Button::Watch, Button::Request]);
         // The one season still open starts ticked.
         assert_eq!((title.watch_words(), title.request_words()), ("Watch S1:E1".to_string(), "Download season 4".to_string()));
+    }
+
+    #[test]
+    fn how_a_request_went_is_told_where_the_page_is_gone() {
+        let key = (MediaType::Movie, 909);
+        let told = |update: Update| update.told().map(|(title, detail, wrong)| format!("{title} / {detail} / {wrong}"));
+        assert_eq!(told(Update::Requested(Some(1), key, "Salt Road".into(), false, Err("No answer".into()))).as_deref(), Some("Salt Road / Could not ask for it: No answer / true"));
+        assert_eq!(told(Update::Requested(Some(1), key, "Salt Road".into(), false, Ok(()))).as_deref(), Some("Salt Road / Asked for / false"));
+        assert_eq!(told(Update::Decided(None, key, "Salt Road".into(), false, Ok(()))).as_deref(), Some("Salt Road / Declined / false"));
+        // Only the page is about these.
+        assert_eq!(told(Update::Known), None);
+        assert_eq!(told(Update::Info(1, Err("No answer".into()))), None);
     }
 
     #[test]

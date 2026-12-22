@@ -213,6 +213,11 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                     now.heard_seek();
                 }
             }
+            Some("client-message") if event["args"][0] == "clicked" => {
+                if let Some(now) = now.as_ref() {
+                    (now.video.on_event)(now.video.playback, PlayerEvent::Clicked);
+                }
+            }
             Some("playback-restart") => {
                 if let Some(now) = now.as_mut() {
                     now.heard_restart();

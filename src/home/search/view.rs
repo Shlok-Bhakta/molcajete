@@ -112,13 +112,15 @@ impl Home {
             }))
         });
 
-        // What it searches, before the field.
+        // What it searches, before the field, which ends short of a small
+        // video in the corner.
+        let head = div().flex().items_center().gap(u(40.)).child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title())).child(field);
         let header = div()
             .flex()
             .items_center()
+            .justify_between()
             .gap(u(40.))
-            .child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title()))
-            .child(field)
+            .child(if search.narrow { head.flex_none().w(u(BESIDE_VIDEO)) } else { head.flex_1().min_w_0() })
             // Not in line with the field, but where every page has it.
             .child(div().flex_none().self_start().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(crate::clock::now()));
 

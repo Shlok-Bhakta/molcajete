@@ -157,6 +157,7 @@ impl Home {
                     });
                 }
             }
+            Event::Player(_, PlayerEvent::Clicked) => self.video_clicked(cx),
             Event::Player(playback, PlayerEvent::Minimized) => {
                 if self.hidden != Some((playback, false)) {
                     self.hidden = Some((playback, true));
@@ -205,6 +206,7 @@ impl Home {
                     });
                 }
             }
+            Event::Slow(title, detail) => self.show_notice(title, detail, LAVENDER),
             Event::Detail(update) => {
                 if let Some(page) = &mut self.detail {
                     page.update(*update);
@@ -275,7 +277,7 @@ impl Home {
                 })
                 .detach();
             }
-            Event::Waiting(what) => self.notify("Jellyfin", format!("{what}; trying again"), YELLOW),
+            Event::Waiting(what) => self.notify(what, "Trying again", YELLOW),
             // Signed out from now on, as at a start with a revoked sign-in.
             Event::SignedOut => {
                 self.jellyfin = None;

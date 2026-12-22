@@ -391,6 +391,35 @@ impl Detail {
         }
     }
 
+    /// What it was opened for, as its tile had it.
+    pub fn opened(&self) -> &Media {
+        &self.opened
+    }
+
+    /// An episode starts over the page, the next one after another among
+    /// them: focus goes along to it, into the next season too, so that is
+    /// where the page is once the video is left. Nobody sees it move.
+    pub fn follow(&mut self, media: &Media) {
+        let Some(details) = self.details.as_ref().filter(|_| media.series_id.is_some() && media.series_id == self.series_id()) else { return };
+        let Some(season) = details.seasons.iter().position(|season| Some(&season.id) == media.season_id.as_ref()) else { return };
+        if season != self.season {
+            self.season = season;
+            (self.episode, self.placed, self.leaving_row) = (0, false, None);
+            if let Some(season) = self.season_id() {
+                self.show_cached_season(&season);
+                if !self.loaded.borrow().contains(&season) {
+                    self.load_season(season, Duration::ZERO);
+                }
+            }
+            self.read_next_seasons();
+        }
+        if let Some(at) = self.current_episodes().iter().position(|episode| episode.media.id == media.id) {
+            (self.episode, self.placed) = (at, true);
+        }
+        self.tiles_scroll.jump(self.tiles_offset());
+        self.tabs_scroll.jump(self.tabs_offset());
+    }
+
     /// Reads the details. With `ask_season`, the season the details choose
     /// has its episodes asked for as soon as it is known (`Update::Season`).
     fn load_details(&self, delay: Duration, ask_season: bool) {
@@ -1051,6 +1080,33 @@ mod tests {
         // All watched, or nothing yet: the first.
         assert_eq!(start_at(&[episode("e1", true)], None), 0);
         assert_eq!(start_at(&[], None), 0);
+    }
+
+    #[test]
+    fn the_page_goes_along_as_the_next_episode_starts_by_itself() {
+        let session = Session { token: String::new(), user_id: String::new() };
+        let mut page = Detail::open(session, media("Series", "show", None), |_| {});
+        let season = |id: &str| crate::jellyfin::Season { id: id.into(), name: id.into() };
+        let mut shown = details(Some(episode("e1", false)));
+        shown.seasons = vec![season("s1"), season("s2")];
+        let number = page.page;
+        page.update(Update::Details(number, Box::new(shown)));
+        page.update(Update::Episodes(number, "s1".into(), vec![episode("e1", false), episode("e2", false)]));
+        page.update(Update::Episodes(number, "s2".into(), vec![episode("f1", true), episode("f2", false)]));
+        let plays = |id: &str, season: &str, series: &str| {
+            let mut next = media("Episode", id, Some(series));
+            next.season_id = Some(season.into());
+            next
+        };
+        assert_eq!((page.season, page.episode), (0, 0));
+        page.follow(&plays("e2", "s1", "show"));
+        assert_eq!((page.season, page.episode), (0, 1));
+        // Into the next season.
+        page.follow(&plays("f1", "s2", "show"));
+        assert_eq!((page.season, page.episode), (1, 0));
+        // Another show's changes nothing here.
+        page.follow(&plays("e2", "s1", "other"));
+        assert_eq!((page.season, page.episode), (1, 0));
     }
 
     #[test]

@@ -545,14 +545,16 @@ pub fn parse_stream_tag(service: &Value) -> Option<u64> {
     service["tags"].as_array().into_iter().flatten().find(|tag| tag["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(STREAM_TAG)))?["id"].as_u64()
 }
 
-/// Asks Jellyseerr which of its servers can stream. Whatever cannot be
-/// read counts as not being able to.
-pub fn stream_tags(server: &Server) -> StreamTags {
-    let tag = |service: &str| {
-        let id = default_service(&call(server, "GET", &format!("/api/v1/service/{service}"), None).ok()?)?;
-        parse_stream_tag(&call(server, "GET", &format!("/api/v1/service/{service}/{id}"), None).ok()?)
+/// Asks Jellyseerr which of its servers can stream, and says whether it
+/// answered for both. Whatever cannot be read counts as not being able to.
+pub fn stream_tags(server: &Server) -> (StreamTags, bool) {
+    let tag = |service: &str| -> Result<Option<u64>> {
+        let Some(id) = default_service(&call(server, "GET", &format!("/api/v1/service/{service}"), None)?) else { return Ok(None) };
+        Ok(parse_stream_tag(&call(server, "GET", &format!("/api/v1/service/{service}/{id}"), None)?))
     };
-    StreamTags { movie: tag("radarr"), tv: tag("sonarr") }
+    let (movie, tv) = (tag("radarr"), tag("sonarr"));
+    let answered = movie.is_ok() && tv.is_ok();
+    (StreamTags { movie: movie.unwrap_or_default(), tv: tv.unwrap_or_default() }, answered)
 }
 
 /// Asks Jellyseerr to look at what Jellyfin has added now, rather than at

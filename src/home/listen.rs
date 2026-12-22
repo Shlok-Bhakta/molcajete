@@ -18,7 +18,13 @@ impl Home {
             self.back_at.get_or_insert_with(Instant::now);
         }
         let player_was_in_front = self.screen.player_in_front();
+        let late = snapshot.over_the_video(&self.screen).cloned();
         self.screen = snapshot;
+        if let Some(late) = late
+            && self.leave_behind(&late, cx)
+        {
+            return;
+        }
         if let Some(window) = self.screen.active.as_ref().filter(|window| window.app_id != windows::HOME_APP_ID) {
             self.left = Some(window.clone());
         }
@@ -31,6 +37,7 @@ impl Home {
             self.put_quick_away();
         }
         let small = self.screen.small || self.screen.small_video;
+        windows::take_corner(small);
         if let Some(search) = &mut self.search {
             search.beside_video(small);
         }
@@ -166,6 +173,7 @@ impl Home {
         } else {
             let video = self.video_takes_presses(cx);
             match press_for(nav, self.front(), video) {
+                PressFor::Home if self.shelves_woken() => cx.notify(),
                 PressFor::Home => self.nav(nav, cx),
                 PressFor::Video => {
                     if let Some(handle) = self.player {

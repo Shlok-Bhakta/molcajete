@@ -245,11 +245,10 @@ mod tests {
                 assert!(!error.contains(KEY), "{error}");
             }
         }
-        // No answer at all (a server that hangs up): the address alone,
-        // never the key.
-        let url = answering(None);
-        let error = sabnzbd_at(url.clone()).unwrap_err();
-        assert_eq!(error, format!("No answer from {}", url.trim_start_matches("http://")));
-        assert!(!error.contains(KEY));
+        // No answer at all (a server that hangs up): the address at most,
+        // never the key, and not even that for one on this machine.
+        assert_eq!(sabnzbd_at(answering(None)).unwrap_err(), "No answer");
+        let error = sabnzbd_at("http://media.invalid:8080".into()).unwrap_err();
+        assert_eq!(error, "No answer from media.invalid:8080");
     }
 }

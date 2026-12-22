@@ -54,7 +54,7 @@ pub(super) const WIDTH: f32 = 680.;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How tall the rows may be together: what is left of the panel under its
 /// heading and over its last line. More scroll.
-const ROWS_HEIGHT: f32 = 648.;
+const ROWS_HEIGHT: f32 = 684.;
 const ROW_GAP: f32 = 10.;
 /// How tall the fade is where rows are scrolled out.
 const FADE: f32 = 56.;
@@ -347,6 +347,12 @@ impl Home {
             let over = home.quick.as_ref().and_then(|quick| quick.over.as_ref());
             over.and_then(|over| over.app.as_ref()).is_some_and(|app| !home.running(app))
         };
+        // A video that ended under the panel, or an app's that closed.
+        let (video, youtube) = (self.playback.is_some(), self.screen.youtube_open());
+        if let Some(quick) = &mut self.quick {
+            quick.video &= video;
+            quick.youtube &= youtube;
+        }
         if gone(self)
             && let Some(quick) = &mut self.quick
             && let Some(over) = &mut quick.over
@@ -929,10 +935,11 @@ impl Home {
             );
         let panel = div()
             .absolute()
-            .top(u(64. + dy))
+            // As tall as to cover a page's own line of buttons and its clock.
+            .top(u(36. + dy))
             .right(u(72. - dx - (1. - shown) * 80.))
             .w(u(WIDTH))
-            .h(u(952.))
+            .h(u(1008.))
             .px(u(56.))
             .py(u(48.))
             .flex()
@@ -1480,7 +1487,7 @@ mod tests {
         let total: f32 = heights.iter().sum::<f32>() + ROW_GAP * 9.;
         // Going down to the last one brings its bottom to the bottom.
         assert_eq!(scroll_to(0., &heights, 9), total - ROWS_HEIGHT);
-        // What is out of sight is counted: 648 is six and a half of them.
+        // What is out of sight is counted: 684 is six of them and a bit.
         assert_eq!((rows_below(0., &heights), rows_below(total - ROWS_HEIGHT, &heights)), (4, 0));
         assert_eq!(rows_below(0., &short), 0);
         // Coming back up a row still in view moves nothing.

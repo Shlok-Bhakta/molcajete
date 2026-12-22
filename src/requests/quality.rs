@@ -43,7 +43,8 @@ impl Requests {
 
     pub(super) fn quality_card(&self, card: Div, details: &api::Details, stream: bool, choice: usize, k: f32) -> Div {
         let u = |x: f32| px(x * k);
-        let how = if stream { "Stream" } else { "Download" };
+        // The word on the button that led here (`TitlePage::request_words`).
+        let how = if stream { "Stream" } else if self.stream.of(details.kind).is_some() { "Download" } else { "Request" };
         let rows = QUALITIES.iter().enumerate().map(|(index, (name, ..))| (name.to_string(), super::api::size_words(index, details.kind))).chain([("Cancel".to_string(), String::new())]);
         card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).tails(u(52.)).child(format!("{how} {}", details.title)))
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child("In which size?"))

@@ -95,7 +95,8 @@ machine.
   video, or anything else that can be heard, is left alone, and so is a
   Discord call. A keyboard left up on the screen is put away first.
   Whatever wakes it does nothing else: the press is not the
-  game's, nor the click the page's. "Rest the screen" in Settings > Picture turns it off.
+  game's, nor the click the page's, and on the dimmed home screen nothing
+  moves or opens. "Rest the screen" in Settings > Picture turns it off.
 - "With nobody here" in Settings > Power turns it off after one, two or four
   hours like that: the machine sleeps, or where it may not, the TV goes off.
   A notice a minute before says so, and any button calls it off. Not over a
@@ -353,8 +354,8 @@ puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
 there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
 `apps`, `jellyfin`, `add`, or a library's name such as `Shows`) opens one at
-start, for screenshots. While a small video is in the corner the rows are
-shorter, clear of it.
+start, for screenshots. While a small video is in the corner the rows and
+the text field are shorter, clear of it.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
@@ -368,9 +369,13 @@ as the first tile on the Home row, where A goes back to it and X closes it.
 After ten minutes it closes by itself, with its place kept. Y puts it **in
 the corner** instead: small, on the right below the clock, where it plays on
 over everything, games included, and takes no presses. The next episode starts
-there too. A on its tile brings it back to the whole screen, and quick settings
-has it as a row (**Video in the corner**), to bring up one that waits, or put
-it away, without leaving a game. Tracks are
+there too, and Settings, menus and side panels are drawn beside it. A on its
+tile, or a click on the video itself, brings it back to the whole screen, and
+quick settings has it as a row (**Video in the corner**), to bring up one that
+waits, or put it away, without leaving a game. An app that was still opening
+when a video was started opens behind it, and says so. Quick settings over a
+video holds back the next episode's countdown. A show's page left for one of
+its episodes is found at the episode last played. Tracks are
 listed by what they are for ("English · Signs & songs", "Spanish · Latin
 America", "Japanese · 5.1"), whatever the file titles them. Under the tracks
 are two choices that hold for every video, kept with the settings: **Even
@@ -492,7 +497,8 @@ themselves while nothing is downloading:
   or Declined, or its download's bar with how far, how fast and how long to
   go. Left and right on the first row filter the list. It is read again
   every five seconds while the page is open, and a request that becomes
-  available raises a notice.
+  available raises a notice, as does one that could not be made after its
+  page was left.
 
 **A title's own page** (from the Add page, the search or a request):
 its wide picture, age rating, year, length or seasons, score, genres, what

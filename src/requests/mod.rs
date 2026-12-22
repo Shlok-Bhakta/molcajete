@@ -307,7 +307,19 @@ impl Requests {
         // Straight into the downloads.
         page.in_tab = true;
         let (server, send) = (page.jellyseerr(), page.send.clone());
-        std::thread::spawn(move || send(Update::Streaming(discover::stream_tags(&server))));
+        let alive = page.alive.clone();
+        // Asked again until it answers: a page opened while it was away
+        // would never offer to watch.
+        std::thread::spawn(move || {
+            while alive.load(Ordering::Relaxed) {
+                let (tags, answered) = discover::stream_tags(&server);
+                send(Update::Streaming(tags));
+                if answered {
+                    break;
+                }
+                std::thread::sleep(title::AGAIN);
+            }
+        });
         page.read_trash();
         page
     }
@@ -389,6 +401,11 @@ impl Requests {
             self.leave();
         }
         Outcome::Close
+    }
+
+    /// On its way out, or gone.
+    pub fn leaving(&self) -> bool {
+        self.closing.is_some()
     }
 
     /// Fades away, from wherever on it, with no sound of its own.

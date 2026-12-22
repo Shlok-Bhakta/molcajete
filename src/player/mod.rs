@@ -289,6 +289,8 @@ pub struct PlayerView {
     /// It plays on in the corner of the screen (home/small_video.rs): the
     /// next episode starts there as it does in front.
     pub small: bool,
+    /// Quick settings are open over it: its card waits, as it cannot be seen.
+    pub covered: bool,
     /// Y puts it there: the session can.
     pub shrinks: bool,
     /// Whether the window takes the pointer; None before it is first drawn.
@@ -376,6 +378,7 @@ impl PlayerView {
             // still in front.
             in_front: false,
             small: false,
+            covered: false,
             shrinks: false,
             points: None,
             mouse: Default::default(),
@@ -418,6 +421,11 @@ impl PlayerView {
     /// True from the press that started the video until mpv first reports.
     pub fn starting(&self) -> bool {
         self.start.as_ref().is_some_and(Start::waiting)
+    }
+
+    /// Whether its first picture has only just come.
+    pub fn just_started(&self) -> bool {
+        self.start.as_ref().is_some_and(|start| start.just_played(Instant::now()))
     }
 
     /// Whether controller presses are the video's rather than the home
@@ -676,7 +684,7 @@ impl PlayerView {
             && self.credits_start().is_some_and(|at| self.position >= at);
         // The countdown waits while the home screen is in front, so the
         // next episode never jumps in front of it.
-        let counting = comfort::next() == Next::Soon && (in_front || self.small) && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
+        let counting = comfort::next() == Next::Soon && (in_front || self.small) && !self.held();
         match &mut self.next {
             None => {
                 if wants {
@@ -729,10 +737,7 @@ impl PlayerView {
         let counting = self.next.as_ref().is_some_and(|card| card.pop.up())
             && comfort::next() == Next::Soon
             && (self.in_front || self.demo.is_some())
-            && !self.paused
-            && !self.unattended
-            && self.scrub.is_none()
-            && self.panel.is_none();
+            && !self.held();
         self.front.moving_at(now)
             || self.controls.moving_at(now)
             || self.pause_sign.moving_at(now)
@@ -782,11 +787,16 @@ impl PlayerView {
         play.then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
     }
 
+    /// What stops the next episode's countdown, wherever the video is.
+    fn held(&self) -> bool {
+        self.paused || self.unattended || self.covered || self.scrub.is_some() || self.panel.is_some()
+    }
+
     /// The next episode, once its countdown has run out.
     pub fn next_due(&mut self) -> Option<Media> {
         // The same holds that stop the countdown: a render can reach zero
         // just before the tracks panel opens or a scrub starts.
-        let held = self.paused || self.unattended || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.small || self.demo.is_some());
+        let held = self.held() || !(self.in_front || self.small || self.demo.is_some());
         if !held && self.next.as_ref().is_some_and(|card| card.pop.up() && card.left <= 0.) {
             self.close_next(true)
         } else {

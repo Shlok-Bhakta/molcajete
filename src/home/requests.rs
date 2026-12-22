@@ -137,8 +137,15 @@ impl Home {
         true
     }
 
-    /// News for page number `id`; a page closed since does not get it.
+    /// News for page number `id`. One closed since does not get it: how
+    /// something asked for there turned out is said in a notice instead.
     pub(super) fn on_requests_update(&mut self, id: u64, update: Update, cx: &mut Context<Self>) {
+        if self.requests.as_ref().is_none_or(|page| page.id != id || page.leaving())
+            && let Some((title, detail, wrong)) = update.told()
+        {
+            self.notify(title, detail, if wrong { RED } else { GREEN });
+            return cx.notify();
+        }
         let Some(page) = self.requests.as_mut().filter(|page| page.id == id) else { return };
         let outcome = page.update(update);
         let notices = page.notices();

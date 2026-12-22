@@ -120,10 +120,24 @@ impl Home {
         }
         self.corner = Some(Corner::Growing { front });
         if !front {
+            if self.aside.is_none() {
+                self.put_aside(cx);
+            }
             self.wait_from_now();
         }
         self.place_video(if front { Place::Whole } else { Place::Behind });
         cx.notify();
+    }
+
+    /// A click on it while it is small: back to the whole screen.
+    pub(super) fn video_clicked(&mut self, cx: &mut Context<Self>) {
+        if self.corner != Some(Corner::There) {
+            return;
+        }
+        // It plays on once it is seen in front (`sync_aside`).
+        self.stay_home = None;
+        self.video_asked = self.launches;
+        self.grow_video(true, cx);
     }
 
     fn place_video(&self, place: Place) {

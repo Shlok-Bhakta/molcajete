@@ -122,10 +122,10 @@ impl Home {
 
     /// Tells Jellyfin, on a thread of its own (a long show takes a moment).
     pub(super) fn mark_media(&mut self, session: Session, mark: Mark) {
-        let events = self.events.clone();
-        let _ = std::thread::Builder::new().name("mark".into()).spawn(move || {
+        let said = (if mark.watched { "Marking it as watched…" } else { "Marking it as not watched…" }, mark.name.clone());
+        self.do_apart("mark", said, move || {
             let result = jellyfin::mark(&session, &mark);
-            let _ = events.unbounded_send(Event::Marked(Box::new(mark), result));
+            Event::Marked(Box::new(mark), result)
         });
     }
 

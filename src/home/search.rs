@@ -58,6 +58,8 @@ const ADD_COLUMNS: usize = 6;
 /// As many of them would be under a small video in the corner (labwc's
 /// region "corner", from 65% of the way across).
 const UNDER_VIDEO: usize = 2;
+/// How wide the title and the field are beside it.
+const BESIDE_VIDEO: f32 = 1124.;
 /// A row of the Add page's smaller tiles.
 const ADD_ROW_H: f32 = 224.;
 /// A row of results: a 190 tall tile and two lines of text under it.
@@ -1211,7 +1213,7 @@ impl Home {
             search.looking = match &self.jellyfin_poke {
                 Some(poke) => {
                     let _ = poke.try_send(());
-                    Looking::Failed("Jellyfin isn't answering yet; trying again".into())
+                    Looking::Failed("Jellyfin is not answering yet; trying again".into())
                 }
                 None => Looking::Failed("Not signed in to Jellyfin".into()),
             };

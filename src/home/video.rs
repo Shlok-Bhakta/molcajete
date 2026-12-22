@@ -24,6 +24,10 @@ impl Home {
     fn play_in(&mut self, session: Session, media: jellyfin::Media, corner: bool, cx: &mut Context<Self>) {
         // A game waiting on its last run is not started over the video.
         self.cancel_pending_steam();
+        // Its show's page is where it is left for.
+        if let Some(page) = self.detail.as_mut().filter(|_| !corner) {
+            page.follow(&media);
+        }
         // The mpv already open plays it, and may be behind the home screen
         // (the home button was pressed during the last video): forward.
         // Out of the corner it comes by itself, once it is the whole screen.
@@ -44,6 +48,7 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+        self.video_asked = self.launches;
         self.aside = None;
         self.sleep.playing(&media.kind);
         let then = self.after_video_words();
@@ -153,6 +158,7 @@ impl Home {
             // about 20 MB the allocator would otherwise keep.
             crate::pictures::give_back_memory();
         }
+        self.settle_quick_app();
     }
 
     /// Whether controller presses are for the video playing (or starting)
@@ -291,6 +297,10 @@ impl Home {
                 view.seeked(to);
             };
 
+            // A pressed once more while it was starting is no pause.
+            if nav == Nav::Select && view.just_started() {
+                return;
+            }
             // While it starts, B gives up on it; nothing else does anything.
             if view.starting() {
                 if view.start_nav(nav) == player::StartPress::Cancel {
@@ -448,9 +458,11 @@ impl Home {
         let shrinks = self.corner_here;
         let small = self.corner == Some(super::small_video::Corner::There);
         let unattended = self.unpressed() >= rest::minute() * STILL_WATCHING;
+        let covered = !small && self.quick_over() && self.quick_in_front();
         let due = handle.update(cx, |view, _, cx| {
             view.then = then;
             view.small = small;
+            view.covered = covered;
             view.shrinks = shrinks;
             view.unattended = unattended;
             // This can be the tick that hides the controls. With nothing

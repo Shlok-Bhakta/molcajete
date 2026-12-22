@@ -207,7 +207,7 @@ impl Requests {
         let mut block = div().flex().flex_col().gap(u(10.));
         let Some(info) = &page.info else {
             let words = match &page.failed {
-                Some(error) => div().text_color(rgb(RED)).child(format!("Could not read it: {error}")),
+                Some(error) => div().text_color(rgb(RED)).child(format!("Could not read it: {error}  ·  trying again")),
                 None => div().text_color(rgb(OVERLAY)).child("Reading…"),
             };
             return Some(block.child(words.text_size(u(28.))));
