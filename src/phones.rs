@@ -11,6 +11,7 @@
 //! a phone that has it can come back any day, until "Forget every phone"
 //! makes the key a new one.
 
+mod mouse;
 mod pad;
 
 use std::{
@@ -27,6 +28,7 @@ use std::{
 };
 
 use crate::keyboard::Typist;
+use mouse::{Does, Mouse};
 use pad::{Pad, State};
 
 const PAGE: &str = include_str!("phones/page.html");
@@ -68,6 +70,8 @@ struct Phone {
     id: String,
     name: &'static str,
     pad: Pad,
+    /// Made when its trackpad is first opened.
+    mouse: Option<Mouse>,
     /// Its latest connection, and whether that is still up.
     line: u64,
     on: bool,
@@ -295,6 +299,7 @@ enum Said {
     /// Letters taken back off the end, and then typed.
     Types { back: usize, text: String },
     Enter,
+    Mouse(Does),
     /// Only that it is there.
     Here,
 }
@@ -307,6 +312,7 @@ impl Said {
                 Some(Said::Types { back: back.parse::<usize>().ok()?.min(TYPED), text: text.chars().filter(|letter| (' '..='~').contains(letter)).take(TYPED).collect() })
             }),
             ("e", "") => Some(Said::Enter),
+            ("m", does) => Does::parse(does).map(Said::Mouse),
             _ => None,
         };
         said.unwrap_or(Said::Here)
@@ -332,7 +338,7 @@ fn came(id: &str, name: &'static str) -> Result<u64, &'static str> {
                 eprintln!("molcajete: phones: no controller: {error}");
                 "broken"
             })?;
-            phones.here.push(Phone { id: id.to_string(), name, pad, line: number, on: true });
+            phones.here.push(Phone { id: id.to_string(), name, pad, mouse: None, line: number, on: true });
             if !phones.known.iter().any(|known| known == id) {
                 // Ids are the phone's own word: no more of them than this.
                 if phones.known.len() >= 64 {
@@ -360,6 +366,14 @@ fn heard(number: u64, said: Said) -> bool {
     let Some(phone) = phones.here.iter_mut().find(|phone| phone.line == number && phone.on) else { return false };
     match (said, phones.typist.as_mut()) {
         (Said::Holds(state), _) => phone.pad.hold(state),
+        (Said::Mouse(does), _) => {
+            if phone.mouse.is_none() {
+                phone.mouse = Mouse::new().map_err(|error| eprintln!("molcajete: phones: no mouse: {error}")).ok();
+            }
+            if let Some(mouse) = phone.mouse.as_mut() {
+                mouse.does(does);
+            }
+        }
         (Said::Types { back, text }, Some(typist)) => typist.write(back, &text),
         (Said::Enter, Some(typist)) => typist.act(crate::keyboard::Action::Enter),
         _ => {}
@@ -375,6 +389,9 @@ fn went(number: u64) {
         let phone = phones.here.iter_mut().find(|phone| phone.line == number);
         phone.map(|phone| {
             phone.pad.hold(State::default());
+            if let Some(mouse) = phone.mouse.as_mut() {
+                mouse.does(Does::Hold(0));
+            }
             phone.on = false;
         })
     };
@@ -419,7 +436,8 @@ mod tests {
         assert_eq!(Said::parse("t 2 the end "), Said::Types { back: 2, text: "the end ".into() });
         assert_eq!(Said::parse("t 1 "), Said::Types { back: 1, text: String::new() });
         assert_eq!(Said::parse("e"), Said::Enter);
-        for text in ["", "p", "p x", "t", "t 1", "t x y", "e 1", "\u{1b}"] {
+        assert_eq!(Said::parse("m hold 1"), Said::Mouse(Does::Hold(1)));
+        for text in ["", "p", "p x", "t", "t 1", "t x y", "e 1", "m", "m hold 9", "\u{1b}"] {
             assert_eq!(Said::parse(text), Said::Here, "{text:?}");
         }
         // Nothing but letters: no key a shell or a shortcut would take.

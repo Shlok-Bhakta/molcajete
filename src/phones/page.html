@@ -40,6 +40,8 @@ main { position: absolute; inset: 0; padding: env(safe-area-inset-top) env(safe-
 #remote form button { width: 84px; }
 #remote .dpad { width: min(76vw, 66vh - 176px); height: min(76vw, 66vh - 176px); margin: auto 0; }
 #remote .round { position: absolute; inset: 29%; border-radius: 50%; display: grid; place-items: center; font-size: 34px; pointer-events: none; }
+#remote .track { width: calc(100% - 48px); height: min(76vw, 66vh - 176px); margin: auto 0; border: 2px solid var(--line); border-radius: 32px; display: grid; place-items: center; padding: 24px; text-align: center; line-height: 1.5; color: #7f849c; }
+#remote .track.on { border-color: #6c7086; } #remote .track.held { border-color: var(--accent); }
 .keys { width: 100%; padding: 0 24px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .keys:last-of-type { margin-bottom: 24px; }
 .keys button { height: min(62px, 8.4vh); }
@@ -76,10 +78,11 @@ main { position: absolute; inset: 0; padding: env(safe-area-inset-top) env(safe-
   <header><span>{{name}}</span><button id="turn">Gamepad</button></header>
   <form><input id="typed" placeholder="Type on the TV" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button>Enter</button></form>
   <div class="dpad" data-dpad="4"><s></s><s></s><s></s><s></s><div class="round">OK</div></div>
+  <div class="track" hidden>Slide to move, tap to click<br>Two fingers to scroll<br>Two-finger tap to right-click<br>Hold, then slide, to drag</div>
   <div class="keys">
     <button data-b="b">Back</button><button data-b="select start">Home</button><button data-b="x">Menu</button>
     <button data-b="select down">Quieter</button><button data-b="select home">Settings</button><button data-b="select up">Louder</button>
-    <button data-b="y">Details</button><button data-b="start">Start</button><button data-b="select b">Mouse</button>
+    <button data-b="y">Details</button><button data-b="start">Start</button><button id="mouse">Mouse</button>
   </div>
 </main>
 <main id="pad" hidden>
@@ -276,6 +279,58 @@ function drop() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) drop(); });
 document.addEventListener('contextmenu', event => event.preventDefault());
+
+// ---- the trackpad: a mouse of the phone's own
+const pad = document.querySelector('.track'), track = { fingers: new Map(), held: 0, x: 0, y: 0, scroll: 0, due: false };
+const hold = held => { if (track.held !== held) say(`m hold ${track.held = held}`), pad.classList.toggle('held', !!held); };
+const whole = key => { const now = Math.trunc(track[key]); track[key] -= now; return now; };
+function slide() {
+  if (track.due) return;
+  track.due = true;
+  requestAnimationFrame(() => {
+    track.due = false;
+    const [x, y, scroll] = [whole('x'), whole('y'), whole('scroll')];
+    if (x || y) say(`m move ${x} ${y}`);
+    if (scroll) say(`m scroll ${scroll}`);
+  });
+}
+pad.addEventListener('pointerdown', event => {
+  if (!track.fingers.size) Object.assign(track, { most: 0, far: 0, since: event.timeStamp });
+  track.fingers.set(event.pointerId, [event.clientX, event.clientY]);
+  track.most = Math.max(track.most, track.fingers.size);
+  pad.classList.add('on');
+  clearTimeout(track.wait);
+  if (track.fingers.size === 1) track.wait = setTimeout(() => { if (track.far < 8) hold(1), buzz(); }, 450);
+});
+document.addEventListener('pointermove', event => {
+  const at = track.fingers.get(event.pointerId);
+  if (!at) return;
+  const [dx, dy] = [event.clientX - at[0], event.clientY - at[1]];
+  track.fingers.set(event.pointerId, [event.clientX, event.clientY]);
+  track.far += Math.hypot(dx, dy);
+  if (track.far < 4) return;
+  // The page goes with the fingers, so down is up on the wheel.
+  if (track.most > 1) track.scroll += dy * 3 / track.fingers.size;
+  else track.x += dx * 1.6, track.y += dy * 1.6;
+  slide();
+});
+function off(event) {
+  if (!track.fingers.delete(event.pointerId) || track.fingers.size) return;
+  clearTimeout(track.wait);
+  pad.classList.remove('on');
+  const tap = event.type === 'pointerup' && !track.held && track.far < 8 && event.timeStamp - track.since < 300;
+  if (tap) hold(track.most > 1 ? 2 : 1), buzz();
+  hold(0);
+}
+document.addEventListener('pointerup', off);
+document.addEventListener('pointercancel', off);
+$('mouse').addEventListener('click', () => {
+  pad.hidden = !pad.hidden;
+  document.querySelector('#remote .dpad').hidden = !pad.hidden;
+  $('mouse').textContent = pad.hidden ? 'Mouse' : 'D-pad';
+  // Plugged in now, so that it is there when a finger moves.
+  if (!pad.hidden) say('m move 0 0');
+});
 
 // ---- typing: the TV gets each change to the field as it is made
 const typed = $('typed');
