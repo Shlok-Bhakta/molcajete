@@ -618,17 +618,7 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
     };
     // Waited for: a version handed over while the old file still counts
     // would be turned down as no better than it.
-    if let Ok(command) = api::call(&service, "POST", "/api/v3/command", Some(rescan))
-        && let Some(id) = command["id"].as_u64()
-    {
-        for _ in 0..60 {
-            let state = api::call(&service, "GET", &format!("/api/v3/command/{id}"), None).ok();
-            if state.as_ref().is_none_or(|state| matches!(state["status"].as_str(), Some("completed" | "failed" | "aborted" | "cancelled"))) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
+    let _ = api::command(&service, rescan, Duration::from_secs(30));
     let prowlarr_key = server(Service::Prowlarr).key;
     // What is not watched for is, while it is handed over: Sonarr and Radarr
     // turn a release for it down otherwise, and follow one they have sent to

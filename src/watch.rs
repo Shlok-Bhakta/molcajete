@@ -614,17 +614,22 @@ fn season_paths(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
 /// what was switched on (and written down), to switch off again; what was
 /// watched for already stays.
 pub fn watch_for(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
-    let mut on = Vec::new();
     let show = (place.service == Service::Sonarr).then(|| format!("/api/v3/series/{}", place.id));
-    for path in show.into_iter().chain(item_path(place)).chain(season_paths(arr, place)?) {
+    switch_on(arr, place.service, show.into_iter().chain(item_path(place)).chain(season_paths(arr, place)?))
+}
+
+/// The same by their addresses.
+pub fn switch_on(arr: &Server, service: Service, paths: impl IntoIterator<Item = String>) -> Result<Vec<String>, String> {
+    let mut on = Vec::new();
+    for path in paths {
         let item = api::call(arr, "GET", &path, None)?;
         if item["monitored"].as_bool() == Some(true) {
             continue;
         }
-        note(place.service, &path, true);
+        note(service, &path, true);
         if let Err(error) = set_monitored(arr, &path, true) {
-            stop_watching(arr, place.service, &on);
-            note(place.service, &path, false);
+            stop_watching(arr, service, &on);
+            note(service, &path, false);
             return Err(error);
         }
         on.push(path);
