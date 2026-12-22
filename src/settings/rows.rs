@@ -1,7 +1,7 @@
 //! The rows of each section of the Settings page, made from what was last
 //! read.
 
-use super::*;
+use super::{pages::video_rows, *};
 
 impl Settings {
     /// The rows of the section in front.
@@ -16,6 +16,7 @@ impl Settings {
             Section::Controllers => self.controller_rows(),
             Section::Sound => self.sound_rows(),
             Section::Picture => self.picture_rows(),
+            Section::Videos => video_rows(),
             Section::Tv => self.tv_rows(),
             Section::Power => self.power_rows(),
             Section::Storage => self.storage_rows(),

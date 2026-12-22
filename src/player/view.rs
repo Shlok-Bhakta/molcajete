@@ -258,7 +258,8 @@ impl PlayerView {
     /// "Skip opening", bottom right, `lift` above its resting place, at
     /// `fade` of its own opacity.
     fn skip_pill(&self, k: f32, lift: f32, fade: f32, now: Instant) -> Option<AnyElement> {
-        let pop = self.skip.as_ref()?.pop.value_at(now);
+        let skip = self.skip.as_ref()?;
+        let pop = skip.pop.value_at(now);
         let u = |x: f32| px(x * k);
         Some(
             div()
@@ -270,14 +271,14 @@ impl PlayerView {
                 .items_center()
                 .gap(u(18.))
                 .pl(u(30.))
-                .pr(u(14.))
+                .pr(u(if skip.done { 30. } else { 14. }))
                 .py(u(10.))
                 .rounded_full()
                 .border_2()
-                .border_color(rgb(TEXT))
+                .border_color(rgb(if skip.done { SUBTEXT } else { TEXT }))
                 .bg(hsla(0., 0., 0., 0.6))
-                .child(div().text_size(u(30.)).text_color(rgb(TEXT)).child("Skip opening"))
-                .child(crate::icons::line([crate::icons::Button::A.into()], u(30.), rgb(TEXT)))
+                .child(div().text_size(u(30.)).text_color(rgb(TEXT)).child(if skip.done { "Opening skipped" } else { "Skip opening" }))
+                .children((!skip.done).then(|| crate::icons::line([crate::icons::Button::A.into()], u(30.), rgb(TEXT))))
                 .into_any_element(),
         )
     }
@@ -303,8 +304,8 @@ impl PlayerView {
             .children(next.still.clone().map(|still| img(still).size_full().rounded(u(12.)).object_fit(ObjectFit::Cover)))
             // Darken the picture under the ring so the count reads.
             .child(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., 0.35)))
-            // Nothing counts with nobody there.
-            .children((!self.unattended).then(|| {
+            // Nothing counts with nobody there, or when it need not.
+            .children((!self.unattended && comfort::next() == comfort::Next::Soon).then(|| {
                 div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
                     div()
                         .relative()

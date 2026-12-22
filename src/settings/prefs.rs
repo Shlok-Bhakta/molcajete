@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{home::talking::Show, player::comfort::{self, Size}};
+use crate::{home::talking::Show, player::comfort::{self, Next, Size}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,11 +28,25 @@ pub struct Prefs {
     /// (player/comfort.rs).
     pub subtitle_size: Size,
     pub even_volume: bool,
+    /// Openings are skipped by themselves, and when the next episode starts.
+    pub skip_openings: bool,
+    pub next_episode: Next,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true, left_alone: 0, subtitle_size: Size::default(), even_volume: false }
+        Prefs {
+            sounds: true,
+            tv_wake: true,
+            tv_with_sleep: true,
+            talking: Show::default(),
+            rest: true,
+            left_alone: 0,
+            subtitle_size: Size::default(),
+            even_volume: false,
+            skip_openings: false,
+            next_episode: Next::default(),
+        }
     }
 }
 
@@ -69,6 +83,7 @@ pub fn apply() {
     crate::home::rest::set_enabled(prefs.rest);
     crate::home::rest::set_left_alone(prefs.left_alone);
     comfort::set(prefs.subtitle_size, prefs.even_volume);
+    comfort::set_episodes(prefs.skip_openings, prefs.next_episode);
 }
 
 /// Changes one choice and keeps the others as saved.
@@ -86,6 +101,14 @@ pub fn save_watching(size: Size, even: bool) {
     change(|prefs| {
         prefs.subtitle_size = size;
         prefs.even_volume = even;
+    });
+}
+
+pub fn save_episodes(skips: bool, next: Next) {
+    comfort::set_episodes(skips, next);
+    change(|prefs| {
+        prefs.skip_openings = skips;
+        prefs.next_episode = next;
     });
 }
 

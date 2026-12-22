@@ -41,6 +41,7 @@ use labels::track_labels;
 pub use names::{is_ending, is_opening, language_codes, language_name};
 pub use start::{Start, StartPress, start_press};
 pub use tracks::Chosen;
+use comfort::Next;
 use start::SPIN;
 #[cfg(test)]
 use start::START_CARD_FOR;
@@ -153,6 +154,8 @@ struct Skip {
     index: usize,
     since: Instant,
     pop: Presence,
+    /// It was skipped by itself: only a word that it was.
+    done: bool,
 }
 
 /// Where the subtitles are: where they always are, over the controls, or
@@ -294,6 +297,8 @@ pub struct PlayerView {
     /// Openings whose "Skip opening" has been used, dismissed or has timed
     /// out; it does not come back for them.
     skip_done: Vec<usize>,
+    /// Where one that skips itself ends, until the seek there is sent.
+    skip_to: Option<f64>,
     /// The episode after this one, once Jellyfin has said.
     pub up_next: Option<Episode>,
     /// What happens when this one ends, with the sleep timer to end with it
@@ -367,6 +372,7 @@ impl PlayerView {
             panel_shown: panel(),
             skip: None,
             skip_done: Vec::new(),
+            skip_to: None,
             up_next: None,
             unattended: false,
             then: None,
@@ -606,12 +612,25 @@ impl PlayerView {
         let opening = self.chapter_at(self.position).filter(|&index| {
             is_opening(&self.media.chapters[index].1) && index + 1 < self.media.chapters.len()
         });
+        let playing = !self.paused && !self.starting() && self.scrub.is_none() && self.panel.is_none();
         match &mut self.skip {
             None => {
                 if let Some(index) = opening
                     && !self.skip_done.contains(&index)
                 {
-                    self.skip = Some(Skip { index, since: now, pop: pop() });
+                    let done = comfort::skips_openings();
+                    if done && playing {
+                        self.skip_done.push(index);
+                        self.skip_to = self.media.chapters.get(index + 1).map(|(start, _)| *start);
+                    }
+                    if !done || playing {
+                        self.skip = Some(Skip { index, since: now, pop: pop(), done });
+                    }
+                }
+            }
+            Some(skip) if skip.done && skip.pop.up() => {
+                if skip.since.elapsed() >= NOTE_FOR {
+                    skip.pop.hide_at(now);
                 }
             }
             Some(skip) if skip.pop.up() => {
@@ -636,7 +655,7 @@ impl PlayerView {
             && self.credits_start().is_some_and(|at| self.position >= at);
         // The countdown waits while the home screen is in front, so the
         // next episode never jumps in front of it.
-        let counting = (in_front || self.small) && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
+        let counting = comfort::next() == Next::Soon && (in_front || self.small) && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
         match &mut self.next {
             None => {
                 if wants {
@@ -687,6 +706,7 @@ impl PlayerView {
     /// wanted straight away.
     fn moving(&self, now: Instant) -> bool {
         let counting = self.next.as_ref().is_some_and(|card| card.pop.up())
+            && comfort::next() == Next::Soon
             && (self.in_front || self.demo.is_some())
             && !self.paused
             && !self.unattended
@@ -710,7 +730,7 @@ impl PlayerView {
 
     /// True while "Skip opening" can be pressed.
     pub fn skip_up(&self) -> bool {
-        self.skip.as_ref().is_some_and(|skip| skip.pop.up())
+        self.skip.as_ref().is_some_and(|skip| skip.pop.up() && !skip.done)
     }
 
     /// Takes "Skip opening" away; with `skip`, returns where to seek to.
@@ -725,6 +745,11 @@ impl PlayerView {
     /// True while the next episode card can be pressed.
     pub fn next_up(&self) -> bool {
         self.next.as_ref().is_some_and(|card| card.pop.up())
+    }
+
+    /// Where an opening that skips itself ends, once, as it starts.
+    pub fn skip_due(&mut self) -> Option<f64> {
+        self.skip_to.take()
     }
 
     /// Takes the next episode card away. With `play`, returns the episode
@@ -755,7 +780,7 @@ impl PlayerView {
     /// in front.)
     pub fn next_after_end(&self, finished: bool) -> Option<Media> {
         let watching = self.behind_since.is_none_or(|since| since.elapsed() < Duration::from_secs(2));
-        (finished && watching && !self.unattended && !self.next_dismissed).then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
+        (finished && watching && !self.unattended && !self.next_dismissed && comfort::next() != Next::Asked).then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
     }
 }
 

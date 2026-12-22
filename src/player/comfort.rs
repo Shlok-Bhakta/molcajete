@@ -1,7 +1,9 @@
 //! How a video is watched, whatever it is: how big its subtitles are and its
 //! volume evened out, which hold for every video after, and how fast it plays
 //! and when its subtitles come, which do not. Each has a row under the tracks
-//! X opens (tracks.rs), where what it does shows at once.
+//! X opens (tracks.rs), where what it does shows at once. The ones that hold
+//! are on the Settings page too (Videos), with what becomes of openings and
+//! when the next episode starts.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
@@ -20,7 +22,32 @@ pub enum Size {
     Largest,
 }
 
-const SIZES: [Size; 4] = [Size::Small, Size::Normal, Size::Large, Size::Largest];
+pub const SIZES: [Size; 4] = [Size::Small, Size::Normal, Size::Large, Size::Largest];
+
+/// When the next episode starts, once this one's credits do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Next {
+    /// When its card has counted down.
+    #[default]
+    Soon,
+    /// When this one is over.
+    End,
+    /// Only with A on its card.
+    Asked,
+}
+
+pub const NEXTS: [Next; 3] = [Next::Soon, Next::End, Next::Asked];
+
+impl Next {
+    pub fn words(self) -> &'static str {
+        match self {
+            Next::Soon => "After 10 seconds",
+            Next::End => "When this one ends",
+            Next::Asked => "Only when asked",
+        }
+    }
+}
 
 impl Size {
     pub fn words(self) -> &'static str {
@@ -67,11 +94,37 @@ static SPEED: AtomicU8 = AtomicU8::new(0);
 static LATER: AtomicI32 = AtomicI32::new(0);
 static SIZE: AtomicU8 = AtomicU8::new(Size::Normal as u8);
 static EVEN: AtomicBool = AtomicBool::new(false);
+static SKIPS: AtomicBool = AtomicBool::new(false);
+static NEXT: AtomicU8 = AtomicU8::new(Next::Soon as u8);
 
 /// As kept in the settings, at start.
 pub fn set(size: Size, even: bool) {
     SIZE.store(size as u8, Ordering::Relaxed);
     EVEN.store(even, Ordering::Relaxed);
+}
+
+/// The same, for openings and the next episode.
+pub fn set_episodes(skips: bool, next: Next) {
+    SKIPS.store(skips, Ordering::Relaxed);
+    NEXT.store(next as u8, Ordering::Relaxed);
+}
+
+/// Whether openings are skipped without a word.
+pub fn skips_openings() -> bool {
+    SKIPS.load(Ordering::Relaxed)
+}
+
+pub fn next() -> Next {
+    NEXTS[usize::from(NEXT.load(Ordering::Relaxed)).min(NEXTS.len() - 1)]
+}
+
+/// Chosen on the Settings page: kept, and on a video that waits meanwhile.
+pub fn choose(size: Size, even: bool) {
+    set(size, even);
+    crate::settings::prefs::save_watching(size, even);
+    for row in [Row::Even, Row::Size] {
+        crate::jellyfin::player_command(row.command());
+    }
 }
 
 pub fn size() -> Size {
@@ -199,6 +252,7 @@ mod tests {
         let seen: Vec<_> = std::iter::successors(Some(Size::default()), |size| Some(size.next())).take(5).map(Size::words).collect();
         assert_eq!(seen, ["Normal", "Large", "Largest", "Small", "Normal"]);
         assert_eq!(serde_json::to_string(&Size::Largest).unwrap(), "\"largest\"");
+        assert_eq!(NEXTS.map(|next| next as usize), [0, 1, 2]);
     }
 
     #[test]
