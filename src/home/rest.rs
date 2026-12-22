@@ -153,6 +153,12 @@ impl Rest {
         self.stage == Stage::Dark
     }
 
+    /// Whether nobody is there, and whether the screen is still getting
+    /// darker for it.
+    pub(super) fn falls(&self) -> (bool, bool) {
+        (self.resting(), self.resting() && self.shade.moving_at(Instant::now()))
+    }
+
     /// Whether there is any shade on the screen, or is to be.
     pub(super) fn shows(&self) -> bool {
         self.resting() || self.shade.now() > 0.
@@ -179,6 +185,11 @@ impl Home {
                 cx.notify();
             }
             self.touched(cx);
+            // Moved in the last minute of "With nobody here", whose warning
+            // was under the shade.
+            if self.sleep.left_alone() {
+                self.snooze(cx);
+            }
         }
     }
 
@@ -222,8 +233,12 @@ impl Home {
             self.rest.tv_off = Some(Instant::now());
         }
         let alone = self.alone();
+        // A keyboard left open goes: its own reading of the pads would not see
+        // the press that wakes, and an empty search opens one by itself.
+        if alone >= first() && enabled() && self.keyboard.is_some() {
+            self.put_keyboard_away(cx);
+        }
         let nobody = alone >= first()
-            // Its own pads' reading would not see the press that wakes.
             && self.keyboard.is_none()
             // People talking are there, whatever they touch.
             && self.talking.call.is_none()

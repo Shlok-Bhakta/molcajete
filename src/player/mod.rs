@@ -282,6 +282,8 @@ pub struct PlayerView {
     pub small: bool,
     /// Y puts it there: the session can.
     pub shrinks: bool,
+    /// Whether the window takes the pointer; None before it is first drawn.
+    points: Option<bool>,
     /// Since when the controls have been behind something else, as last
     /// seen by `tick`.
     behind_since: Option<Instant>,
@@ -364,6 +366,7 @@ impl PlayerView {
             in_front: false,
             small: false,
             shrinks: false,
+            points: None,
             behind_since: None,
             tracks: Vec::new(),
             labels: Vec::new(),

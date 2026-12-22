@@ -637,14 +637,10 @@ fn furthest(sticks: impl Iterator<Item = (f32, f32)>) -> (f32, f32) {
     sticks.fold((0., 0.), |best, (x, y)| if x * x + y * y > best.0 * best.0 + best.1 * best.1 { (x, y) } else { best })
 }
 
-/// Whether pad `gone`, just disconnected, was holding the browser's mouse
-/// button down; if so, nobody is now.
-fn let_go_for<Id: PartialEq>(pressed_by: &mut Option<Id>, gone: Id) -> bool {
-    let held = *pressed_by == Some(gone);
-    if held {
-        *pressed_by = None;
-    }
-    held
+/// The mouse buttons pad `gone`, just disconnected, was holding down; nobody
+/// is now.
+fn let_go_for<Id: PartialEq>(pressed_by: &mut Vec<(Id, Click)>, gone: Id) -> Vec<Click> {
+    pressed_by.extract_if(.., |(id, _)| *id == gone).map(|(_, click)| click).collect()
 }
 
 /// What a button does to the browser while the pointer is in use. A is the
@@ -761,8 +757,8 @@ fn read_pads(
     let mut pointing = false;
     // Whether the pointer is the mouse that works everywhere (Select + B).
     let mut mousing = false;
-    // The pad whose A last pressed the browser's mouse button.
-    let mut pressed_by: Option<PadId> = None;
+    // The pads holding the pointer's buttons down.
+    let mut pressed_by: Vec<(PadId, Click)> = Vec::new();
     let mut logged_at = Instant::now();
     // When a pad last said anything: shortly after, the keyboard may open
     // (a press opens it) and its grab must follow at once.
@@ -785,7 +781,7 @@ fn read_pads(
             // Nothing stays held from one use to the next (B is the right
             // button only as the mouse).
             pointer.stop();
-            pressed_by = None;
+            pressed_by.clear();
             (pointing, mousing) = (want, mouse_on);
             // The mouse takes the pads at once, not at the next look.
             if mousing {
@@ -1007,14 +1003,16 @@ fn read_pads(
                 let button = match event {
                     Ev::Pressed(button) => Some((button, true)),
                     Ev::Released(button) => Some((button, false)),
-                    // A pad that goes away with A down never sends its
-                    // release: let go for it, or the browser goes on
-                    // dragging whatever another pad points at.
-                    Ev::Disconnected if let_go_for(&mut pressed_by, id) => Some((Button::South, false)),
                     _ => None,
                 };
-                if let Ev::Pressed(Button::South) | Ev::Released(Button::South) = event {
-                    pressed_by = matches!(event, Ev::Pressed(_)).then_some(id);
+                // A pad that goes away with A or X down never sends its
+                // release: let go for it, or the browser goes on dragging
+                // whatever another pad points at.
+                if event == Ev::Disconnected {
+                    for click in let_go_for(&mut pressed_by, id) {
+                        pointer.button(click, false);
+                        let _ = browse.unbounded_send(Browse::Cursor { x: pointer.x, y: pointer.y, pressed: pointer.held() });
+                    }
                 }
                 let press = button.and_then(|(button, down)| {
                     // Only a pad already grabbed: before that its presses
@@ -1028,6 +1026,10 @@ fn read_pads(
                 match press {
                     Some(Ok((click, down))) => {
                         pointer.button(click, down);
+                        pressed_by.retain(|(_, held)| *held != click);
+                        if down {
+                            pressed_by.push((id, click));
+                        }
                         if debug {
                             eprintln!("molcajete: pointer {click:?} {} at ({:.0}, {:.0})", if down { "down" } else { "up" }, pointer.x, pointer.y);
                         }
@@ -1229,13 +1231,14 @@ mod tests {
     #[test]
     fn only_the_pad_holding_the_mouse_button_lets_go_of_it() {
         // Pad 2 drags; pad 1, which held A before, goes away: still dragging.
-        let mut pressed_by = Some(2);
-        assert!(!let_go_for(&mut pressed_by, 1));
-        assert_eq!(pressed_by, Some(2));
-        // Pad 2 goes away: let go, and only once.
-        assert!(let_go_for(&mut pressed_by, 2));
-        assert_eq!(pressed_by, None);
-        assert!(!let_go_for(&mut pressed_by, 2));
+        let mut pressed_by = vec![(2, Click::Left), (3, Click::Right)];
+        assert_eq!(let_go_for(&mut pressed_by, 1), []);
+        assert_eq!(pressed_by.len(), 2);
+        // Pad 2 goes away: let go, and only once. So does the right button's.
+        assert_eq!(let_go_for(&mut pressed_by, 2), [Click::Left]);
+        assert_eq!(let_go_for(&mut pressed_by, 2), []);
+        assert_eq!(let_go_for(&mut pressed_by, 3), [Click::Right]);
+        assert!(pressed_by.is_empty());
     }
 
     #[test]

@@ -32,6 +32,11 @@ impl Home {
         } else if !corner && jellyfin::player_open() && !self.screen.player_in_front() {
             windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
         }
+        // The speed is kept for the next episode, not for something else that
+        // is started in its place.
+        let before = self.player.and_then(|handle| handle.read(cx).ok().map(|view| (view.media.id.clone(), view.media.series_id.clone())));
+        let goes_on = before.is_some_and(|(id, series)| id == media.id || series.is_some() && series == media.series_id);
+        if goes_on { player::comfort::another_file() } else { player::comfort::closed() }
         // mpv first: it starts on its own thread while the controls window
         // opens here, rather than after it.
         let events = self.events.clone();
@@ -39,7 +44,6 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
-        player::comfort::another_file();
         self.aside = None;
         self.sleep.playing(&media.kind);
         let then = self.after_video_words();
@@ -163,10 +167,14 @@ impl Home {
     pub(super) fn leave_video(&mut self, cx: &mut Context<Self>) {
         jellyfin::stop_player();
         self.close_player(cx);
+        self.left_video = Some(Instant::now());
+        // On the desktop its windows are what is under the video.
+        if self.on_desktop() {
+            return self.sync_pads();
+        }
         windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
         self.handed_over = None;
         self.own_pads.store(true, Ordering::Relaxed);
-        self.left_video = Some(Instant::now());
     }
 
     /// Whether B stopped a video less than `BACK_GUARD` ago: more B presses
@@ -184,7 +192,7 @@ impl Home {
     /// Whether the home screen has the presses: in front as the watcher saw
     /// it, or in front of a video B stopped that the watcher still sees.
     pub(super) fn home_in_front(&self) -> bool {
-        self.screen.home_in_front() || (self.leaving_video() && self.screen.player_in_front())
+        self.screen.home_in_front() || (self.leaving_video() && self.screen.player_in_front() && !self.on_desktop())
     }
 
     /// The home screen was asked for over the video: its controls hide now
@@ -552,6 +560,8 @@ fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "molcajete-player".into(),
             layer: Layer::Overlay,
+            // The whole screen, as the video has: not less the desktop's bar.
+            exclusive_zone: Some(px(-1.)),
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             keyboard_interactivity: KeyboardInteractivity::None,
             ..Default::default()

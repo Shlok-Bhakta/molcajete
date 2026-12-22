@@ -153,7 +153,7 @@ impl Home {
                 if self.aside.is_none() {
                     // Another was started over it meanwhile, to be seen.
                     self.grow_video(true, cx);
-                } else if home {
+                } else if home && !self.on_desktop() {
                     // The focus is still the video's, which counts for
                     // nothing now: asked for by name.
                     windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));

@@ -77,6 +77,16 @@ struct Phone {
     on: bool,
 }
 
+impl Phone {
+    /// Lets go of all it holds.
+    fn let_go(&mut self) {
+        self.pad.hold(State::default());
+        if let Some(mouse) = self.mouse.as_mut() {
+            mouse.does(Does::Hold(0));
+        }
+    }
+}
+
 fn phones() -> MutexGuard<'static, Phones> {
     PHONES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -326,8 +336,13 @@ fn came(id: &str, name: &'static str) -> Result<u64, &'static str> {
     phones.lines += 1;
     let number = phones.lines;
     match phones.here.iter_mut().find(|phone| phone.id == id) {
-        // Back, or in a second tab: the newest one has it.
-        Some(phone) => (phone.line, phone.on, phone.name) = (number, true, name),
+        // Back, or in a second tab: the newest one has it. What the old line
+        // held is let go of: its end may not have been heard of yet, and
+        // will not count then.
+        Some(phone) => {
+            phone.let_go();
+            (phone.line, phone.on, phone.name) = (number, true, name);
+        }
         None => {
             if phones.here.len() >= MOST {
                 // One that went gives up its place.
@@ -388,10 +403,7 @@ fn went(number: u64) {
         let mut phones = phones();
         let phone = phones.here.iter_mut().find(|phone| phone.line == number);
         phone.map(|phone| {
-            phone.pad.hold(State::default());
-            if let Some(mouse) = phone.mouse.as_mut() {
-                mouse.does(Does::Hold(0));
-            }
+            phone.let_go();
             phone.on = false;
         })
     };

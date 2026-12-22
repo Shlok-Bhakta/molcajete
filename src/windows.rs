@@ -101,10 +101,12 @@ impl Snapshot {
     /// Discord, or an app like Prism Launcher (`MOUSE_APPS`). The controllers
     /// then drive a pointer.
     pub fn pointer_in_front(&self) -> bool {
-        // On the desktop over anything but a game.
-        let desktop = DESKTOP.load(Ordering::Relaxed);
-        if desktop && self.active.as_ref().is_none_or(|window| window.steam_game().is_none() && !is_minecraft(window)) {
-            return true;
+        // On the desktop over anything but a game, or a video of the home
+        // screen's, which is as it is on the TV: whole screen, and driven by
+        // the buttons.
+        if DESKTOP.load(Ordering::Relaxed) {
+            let video = self.player_in_front() && crate::jellyfin::player_open();
+            return !video && self.active.as_ref().is_none_or(|window| window.steam_game().is_none() && !is_minecraft(window));
         }
         self.browser_in_front() || self.discord_in_front() || self.active.as_ref().is_some_and(made_for_mouse)
     }

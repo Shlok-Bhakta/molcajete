@@ -118,7 +118,7 @@ if (!/^[a-z0-9]{1,32}$/.test(id)) id = Array.from(crypto.getRandomValues(new Uin
 try { localStorage.setItem('id', id); } catch {}
 
 const up = () => line && line.readyState === 1;
-const say = text => { if (up()) line.send(text); };
+const say = text => { if (up()) line.send(text); return up(); };
 function away(words) {
   $('away').textContent = words || '';
   $('away').hidden = !words;
@@ -135,6 +135,7 @@ function connect() {
       failed = 0;
       away();
       push();
+      if (document.activeElement === typed) type();
     } else if (data) why = data;
   };
   mine.onclose = async () => {
@@ -338,13 +339,14 @@ let was = '';
 // Only what a keyboard's keys can say: é is typed as e.
 const plain = text => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').normalize('NFD').replace(/[^ -~]/g, '');
 typed.addEventListener('focus', () => { typed.value = was = ''; });
-typed.addEventListener('input', () => {
+function type() {
   const now = plain(typed.value);
   let same = 0;
   while (same < was.length && was[same] === now[same]) same++;
-  if (was !== now) say(`t ${was.length - same} ${now.slice(same)}`);
-  was = now;
-});
+  // What is typed with the line down is sent once it is back.
+  if (was !== now && say(`t ${was.length - same} ${now.slice(same)}`)) was = now;
+}
+typed.addEventListener('input', type);
 document.querySelector('form').addEventListener('submit', event => {
   event.preventDefault();
   say('e');

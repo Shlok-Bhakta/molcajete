@@ -92,8 +92,9 @@ machine.
   half an hour it goes black but for the time, somewhere else every minute.
   A game that plays its music to nobody gets 30 minutes, then an hour; a
   video, or anything else that can be heard, is left alone, and so is a
-  Discord call. Whatever wakes it does nothing else: the press is not the
-  game's. "Rest the screen" in Settings > Picture turns it off.
+  Discord call. A keyboard left up on the screen is put away first.
+  Whatever wakes it does nothing else: the press is not the
+  game's, nor the click the page's. "Rest the screen" in Settings > Picture turns it off.
 - "With nobody here" in Settings > Power turns it off after one, two or four
   hours like that: the machine sleeps, or where it may not, the TV goes off.
   A notice a minute before says so, and any button calls it off. Not over a
@@ -1070,7 +1071,8 @@ are no use for: windows with title bars to move, resize, minimise and close,
 an arrow pointer, and a bar along the bottom. Nothing is closed on the way
 there or back, so a download, a call or a paused game carries on. The
 controller is the pointer (the browser's controls above) over anything but a
-game; a mouse and keyboard work as on any desktop. The bar has:
+game, or a video of the home screen's, which it drives as on the TV; a mouse
+and keyboard work as on any desktop. The bar has:
 
 - **TV**, back to the home screen, as Select + Start and the home button are;
 - **Apps**, every app on the machine, terminals and settings panels included:

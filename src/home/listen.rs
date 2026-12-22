@@ -161,18 +161,25 @@ impl Home {
             }
         } else {
             let video = self.video_takes_presses(cx);
-            let front = Front {
-                home: self.home_in_front(),
-                player: self.screen.player_in_front(),
-                youtube: self.screen.youtube_in_front(),
-            };
-            match press_for(nav, front, video) {
+            match press_for(nav, self.front(), video) {
                 PressFor::Home => self.nav(nav, cx),
                 PressFor::Video => self.player_nav(nav, cx),
                 PressFor::Remote if nav == Nav::Details => self.shrink_youtube(cx),
                 PressFor::Remote => self.remote(nav),
                 PressFor::Nobody => {}
             }
+        }
+    }
+
+    /// What is in front, for whose the presses are. On the desktop YouTube is
+    /// a window for the pointer as any other, and an mpv may be someone's
+    /// own, opened from a folder.
+    pub(super) fn front(&self) -> Front {
+        let desktop = self.on_desktop();
+        Front {
+            home: self.home_in_front(),
+            player: self.screen.player_in_front() && (!desktop || jellyfin::player_open()),
+            youtube: self.screen.youtube_in_front() && !desktop,
         }
     }
 
@@ -215,6 +222,9 @@ impl Home {
     /// Brings the home screen forward over whatever is in front, which goes
     /// on behind it.
     pub(super) fn come_home(&mut self, cx: &mut Context<Self>) {
+        // It waits minimized there: not in front, even with everything else
+        // put away too and nothing having the focus.
+        let desktop = self.on_desktop();
         self.leave_desktop(cx);
         self.tile_menu.close();
         // The mouse is no use at home: the controller moves the tiles.
@@ -222,7 +232,7 @@ impl Home {
         // A video mpv says is playing counts as in front even
         // before the watcher has seen it.
         let video = self.video_takes_presses(cx);
-        if !self.screen.home_in_front() || video {
+        if desktop || !self.screen.home_in_front() || video {
             windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
             // Take the pads back now rather than at the next
             // look at the screen.
@@ -397,10 +407,10 @@ enum PressFor {
 
 /// What the window watcher sees in front.
 #[derive(Clone, Copy, Default)]
-struct Front {
-    home: bool,
-    player: bool,
-    youtube: bool,
+pub(super) struct Front {
+    pub home: bool,
+    pub player: bool,
+    pub youtube: bool,
 }
 
 /// `video` is whether this app's video is starting or known to be in front

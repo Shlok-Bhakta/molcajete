@@ -39,10 +39,23 @@ pub(super) fn english_instead(session: &Session, media: &Media) -> Option<Choice
     let (dub, english) = foreign_start(with_id(&media.id)?)?;
     let tmdb = with_id(title)?["ProviderIds"]["Tmdb"].as_str()?;
     let original = original_language(if episode { "tv" } else { "movie" }, tmdb)?;
-    (!same_language(&dub, &original)).then(|| {
+    (!same_tongue(&dub, &original)).then(|| {
         eprintln!("molcajete: starts in English, not its {dub} dub");
         english
     })
+}
+
+/// Whether these are one language, more or less: TMDB says `zh` or `cn` for
+/// any Chinese and `no` for any Norwegian, files say which one it is. A film's
+/// own sound is no dub for being called something closer.
+fn same_tongue(a: &str, b: &str) -> bool {
+    const KIN: [&[&str]; 3] = [
+        &["chi", "zho", "zh", "cn", "cmn", "yue", "nan"],
+        &["nor", "no", "nob", "nb", "nno", "nn"],
+        &["sh", "srp", "sr", "hrv", "hr", "bos", "bs"],
+    ];
+    let of = |code: &str| KIN.iter().position(|kin| kin.contains(&code.split(['-', '_']).next().unwrap_or(code).to_lowercase().as_str()));
+    same_language(a, b) || of(a).is_some_and(|kin| of(b) == Some(kin))
 }
 
 /// The language a file starts in, and the English it has instead. None when
@@ -122,6 +135,16 @@ mod tests {
 
     fn eng(forced: bool) -> Wanted {
         Wanted { lang: Some("eng".into()), title: None, forced }
+    }
+
+    #[test]
+    fn a_films_own_sound_is_no_dub_under_a_closer_name() {
+        for (file, tmdb) in [("yue", "cn"), ("chi", "cn"), ("cmn", "zh"), ("zh-Hans", "cn"), ("nob", "no"), ("fre", "fr")] {
+            assert!(same_tongue(file, tmdb), "{file} {tmdb}");
+        }
+        for (file, tmdb) in [("ita", "en"), ("chi", "ja"), ("dan", "no"), ("und", "zh")] {
+            assert!(!same_tongue(file, tmdb), "{file} {tmdb}");
+        }
     }
 
     #[test]

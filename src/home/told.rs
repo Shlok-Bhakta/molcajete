@@ -69,6 +69,9 @@ impl Home {
     /// The next one, once there is room: after a notice of ours has had its
     /// time, or another message has been up for a moment.
     pub(super) fn sync_told(&mut self, cx: &mut Context<Self>) {
+        // One is only seen out where it is drawn. With something opened over
+        // it meanwhile it is not, and would keep the next ones waiting.
+        self.notice.take_if(|notice| notice.since.elapsed() >= super::NOTICE_TIME + Duration::from_secs(1));
         let up = self.notice.as_ref().map(|notice| (notice.since.elapsed(), notice.from));
         let room = up.is_none_or(|(up, from)| from.is_some() && up >= EACH);
         if room && let Some(next) = self.told.waiting.pop_front() {
