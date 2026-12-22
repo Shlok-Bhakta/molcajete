@@ -33,7 +33,8 @@ pub struct App {
 
 /// Categories that mark something that is not an app to open on a TV:
 /// settings panels, system tools and monitors, terminals and programs that
-/// only run in one.
+/// only run in one. A game is never left out: Prism Launcher says it is a
+/// package manager as well, for its mods.
 const LEFT_OUT: &[&str] = &["Settings", "System", "TerminalEmulator", "Monitor", "ConsoleOnly", "PackageManager"];
 
 /// Players that do nothing until handed a file, by desktop file id.
@@ -172,7 +173,8 @@ fn parse_with(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) -
         return None;
     }
     let categories = list("Categories");
-    if !desktop && categories.iter().any(|category| LEFT_OUT.contains(&category.as_str())) {
+    let game = categories.iter().any(|category| category == "Game");
+    if !desktop && !game && categories.iter().any(|category| LEFT_OUT.contains(&category.as_str())) {
         return None;
     }
     let only = list("OnlyShowIn");
@@ -356,7 +358,10 @@ mod tests {
         assert!(read(&entry("Categories=GTK;GNOME;Settings;HardwareSettings;")).is_none());
         assert!(read(&entry("Categories=System")).is_none());
         assert!(read(&entry("Categories=Monitor;")).is_none());
+        assert!(read(&entry("Categories=PackageManager;")).is_none());
         assert!(read(&entry("Categories=Game;")).is_some());
+        // Prism Launcher's.
+        assert!(read(&entry("Categories=Game;ActionGame;AdventureGame;Simulation;PackageManager;")).is_some());
     }
 
     #[test]
