@@ -92,6 +92,7 @@ impl Requests {
                 self.download_row = self.download_row.min(items.len().saturating_sub(1));
                 self.downloads = Some(items);
                 self.download_errors = errors;
+                self.leave_empty();
             }
             Update::Checked(service, result) => {
                 self.checks.insert(service, result);
@@ -100,6 +101,7 @@ impl Requests {
                 // Row 0 empties the trash; the last thing is row `len`.
                 self.trash_row = self.trash_row.min(entries.len());
                 self.trash = Some(entries);
+                self.leave_empty();
             }
             Update::TrashDone(text, error) => {
                 if !error {

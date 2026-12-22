@@ -362,6 +362,7 @@ impl Requests {
         let hint: Vec<(&[Button], &str)> = match (&self.popup, self.in_tab, self.tab()) {
             (Some(Popup::Text { .. }), _, _) => vec![(&[Button::A], "save"), (&[Button::B], "cancel")],
             (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => vec![(&[Button::A], "choose"), (&[Button::B], "cancel")],
+            (None, false, _) if self.nothing_listed() => vec![(&[Button::B], "close")],
             (None, false, _) => vec![OPEN, (&[Button::B], "close")],
             (None, true, Tab::Requests) if self.request_row == 0 => vec![CHANGE, BACK],
             (None, true, Tab::Requests) => vec![OPEN, BACK],

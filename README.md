@@ -401,7 +401,8 @@ A (or Y) on one of those opens its page alone (one in the library opens its
 details page instead), and B comes back.
 
 The **Downloads** tile, just before Settings, opens a full-screen page with
-its tabs down the left, starting in **Downloads** (below):
+its tabs down the left, starting in **Downloads** (below), or on the tabs
+themselves while nothing is downloading:
 
 - **Requests:** everything asked for, each with its poster, who asked and
   when, and where it stands: Pending, Processing, Available, Partly available

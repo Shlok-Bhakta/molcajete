@@ -490,7 +490,8 @@ fn poster(found: &Found, picture: Option<std::path::PathBuf>, w: f32, h: f32, fo
             .text_size(u(22.))
             .line_height(relative(1.1))
             .text_color(color(TEXT, 0.5))
-            .child(found.title.clone())
+            // As wide as the poster, so a long name goes on below.
+            .child(div().w_full().line_clamp(5).text_ellipsis().tails(u(22.)).child(found.title.clone()))
             .into_any_element(),
     };
     let badge = standing(found.state).map(|words| {

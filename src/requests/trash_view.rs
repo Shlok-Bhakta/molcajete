@@ -123,7 +123,18 @@ fn entry_row(entry: &Entry, focused: bool, hue: u32, now: u64, k: f32) -> Div {
         .rounded(u(12.))
         .overflow_hidden()
         .bg(color(TEXT, 0.06))
-        .children(entry.picture_file().map(|path| img(path).size_full().object_fit(ObjectFit::Cover)));
+        .child(match entry.picture_file() {
+            Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+            // None was kept: whose it is, so the box is not just blank.
+            None => div()
+                .size_full()
+                .px(u(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().min_w_0().text_center().line_clamp(2).text_ellipsis().text_size(u(22.)).line_height(relative(1.15)).tails(u(22.)).text_color(color(TEXT, 0.5)).child(entry.title.clone()))
+                .into_any_element(),
+        });
     div()
         .relative()
         .h(u(136.))

@@ -264,15 +264,14 @@ fn looked_in_vain(series: &str, code: &str) {
 
 /// "S3:E8  ·  Hemp and Folk Religion".
 fn part_of(episode: &Episode) -> String {
-    let code = episode.code();
-    if code.is_empty() { episode.name.clone() } else { format!("{code}  ·  {}", episode.name) }
+    episode.media.line.clone()
 }
 
 /// Looks for an English version of `episode` and takes the best one Sonarr
 /// accepts as that episode. True when one is on its way.
 fn switch(session: &Session, series: &str, title: &str, episode: &Episode, tell: &Tell) -> Result<bool, String> {
     let part = part_of(episode);
-    let ask = Ask { id: episode.media.id.clone(), kind: Kind::Episode, title: title.to_string(), part: part.clone(), picture: None };
+    let ask = Ask { id: episode.media.id.clone(), kind: Kind::Episode, title: title.to_string(), part: part.clone(), picture: episode.still.clone() };
     let found = versions::find(session, &ask)?;
     for version in versions::english_first(&found.place, &found.versions).into_iter().take(TRIES) {
         // The search takes a minute or two: turned off meanwhile, the old
