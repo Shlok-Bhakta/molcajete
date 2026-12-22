@@ -800,7 +800,6 @@ pub fn media_shelf(shelf: crate::jellyfin::MediaShelf, kind: Kind) -> Shelf {
     }
 }
 
-/// A tile for something from Jellyfin.
 /// A show or movie found on Jellyseerr that is not in the library, as a
 /// search result: its wide picture when it is downloaded already.
 pub fn request_item(found: crate::requests::api::Found, tile: Option<PathBuf>) -> Item {
@@ -841,6 +840,7 @@ fn request_words(state: crate::requests::api::State) -> &'static str {
     }
 }
 
+/// A tile for something from Jellyfin.
 pub fn media_item(media: crate::jellyfin::Media) -> Item {
     Item {
         title: media.title.clone(),

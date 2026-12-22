@@ -1,6 +1,6 @@
 //! Other versions, from a details page: X on an episode, a season's tab or
-//! a movie's buttons brings up a menu (Other versions, Switch to English
-//! when it's out, Move to the trash); Other versions lists what Sonarr or
+//! a movie's buttons brings up a menu (Other versions, Mark as watched,
+//! Switch to English when it's out, Move to the trash); Other versions lists what Sonarr or
 //! Radarr can find (versions.rs), and A on one asks whether to stream it or
 //! download it. The home screen does the swap (`Action::Swap`). An episode
 //! not in the library (missing.rs) has the same list, found from where
@@ -9,6 +9,7 @@
 use super::*;
 use crate::{
     icons::{self, Button},
+    jellyfin::{Mark, Seen},
     requests::downloads::size_words,
     trash::{Ask, Kind},
     versions::{self, Found, Version},
@@ -29,14 +30,17 @@ pub(super) struct Menu {
     /// For an episode not in the library, whether it is out: nothing to put
     /// in the trash, and versions only once it is out.
     pub(super) missing: Option<bool>,
+    /// How much of it has been watched, for what it can be marked as.
+    pub(super) seen: Seen,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Versions,
+    /// Mark it watched, or not.
+    Mark(bool),
     English,
     Trash,
-    Cancel,
 }
 
 impl Menu {
@@ -46,13 +50,15 @@ impl Menu {
         if self.ask.kind != Kind::Show && self.missing != Some(false) {
             choices.push(Choice::Versions);
         }
+        if self.missing.is_none() {
+            choices.extend(self.seen.marks().iter().map(|watched| Choice::Mark(*watched)));
+        }
         if self.english.is_some() {
             choices.push(Choice::English);
         }
         if self.missing.is_none() {
             choices.push(Choice::Trash);
         }
-        choices.push(Choice::Cancel);
         choices
     }
 }
@@ -100,7 +106,9 @@ impl Detail {
                     Row::Episodes => self.current_episodes().get(self.episode).and_then(|episode| episode.missing).map(|missing| self.missing_is_out(&missing)),
                     _ => None,
                 };
-                self.menu = Some(Menu { ask, choice: 0, at: Instant::now(), english, missing });
+                let seen = self.seen(&ask);
+                let menu = Menu { ask, choice: 0, at: Instant::now(), english, missing, seen };
+                self.menu = Some(menu).filter(|menu| !menu.choices().is_empty());
             }
             None => sound::play(Sound::Bump),
         }
@@ -126,6 +134,11 @@ impl Detail {
                 self.menu = None;
                 return match choice {
                     Choice::Versions => self.open_versions(ask),
+                    Choice::Mark(watched) => {
+                        sound::play(Sound::Select);
+                        let series = matches!(ask.kind, Kind::Season | Kind::Episode).then(|| self.series_id()).flatten();
+                        Action::Mark(Box::new(Mark { name: name_of(&ask), id: ask.id, series, watched }))
+                    }
                     Choice::English => match english {
                         Some((series, title, on)) => {
                             sound::play(Sound::Select);
@@ -135,10 +148,6 @@ impl Detail {
                         None => Action::None,
                     },
                     Choice::Trash => self.ask_to_trash(Some(ask)),
-                    Choice::Cancel => {
-                        sound::play(Sound::Back);
-                        Action::None
-                    }
                 };
             }
             Nav::Back | Nav::Secondary => {
@@ -231,8 +240,11 @@ impl Detail {
     /// The menu, as a panel like quick settings'.
     pub(super) fn menu_view(&self, k: f32) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let rows = menu
-            .choices()
+        let choices = menu.choices();
+        // All there can be fits the panel only a little closer together.
+        let height = if choices.len() > 4 { 104. } else { ROW };
+        let whole = matches!(menu.ask.kind, Kind::Show | Kind::Season);
+        let rows = choices
             .into_iter()
             .enumerate()
             .map(|(index, choice)| {
@@ -240,15 +252,18 @@ impl Detail {
                 let (label, sub, tone) = match choice {
                     Choice::Versions if menu.missing.is_some() => ("Find a version", "Not downloaded yet: stream or download one", LAVENDER),
                     Choice::Versions => ("Other versions", "Another language, quality or size", LAVENDER),
+                    Choice::Mark(watched) => {
+                        let (label, sub) = menu.seen.mark_words(whole, watched);
+                        (label, sub, LAVENDER)
+                    }
                     Choice::English => ("Switch to English when it's out", "Swaps in each English dub as it comes out", LAVENDER),
                     Choice::Trash => ("Move to the trash", "Put back from Downloads > Trash for 30 days", RED),
-                    Choice::Cancel => ("Cancel", "", LAVENDER),
                 };
                 let right = (choice == Choice::English).then(|| {
                     let u = |x: f32| px(x * k);
                     div().flex_none().text_size(u(32.)).text_color(rgb(if on { GREEN } else { OVERLAY })).child(if on { "On" } else { "Off" })
                 });
-                panel_row(label.into(), (!sub.is_empty()).then(|| sub.to_string()), index == menu.choice, tone, right, k)
+                panel_row(label.into(), Some(sub.to_string()), index == menu.choice, tone, right, height, k)
             })
             .collect();
         Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.ask)), rows, &[(Button::A, "choose"), (Button::B, "back")], ease(menu.at, motion::QUICK), k))
@@ -292,7 +307,9 @@ impl Detail {
 }
 
 /// Width of the menu's panel (quick settings') and the versions'.
-pub(super) const PANEL_W: f32 = 680.;
+pub(crate) const PANEL_W: f32 = 680.;
+/// Height of a panel's row with a line under its words.
+pub(crate) const ROW: f32 = 112.;
 const VERSIONS_W: f32 = 1180.;
 
 fn name_of(ask: &Ask) -> String {
@@ -302,7 +319,7 @@ fn name_of(ask: &Ask) -> String {
 /// A panel on the right, drawn as quick settings' is: true black, a thin
 /// line round it, the title at the top and what the buttons do at the
 /// bottom; the page steps back behind it.
-pub(super) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec<gpui::Div>, hints: &[(Button, &str)], shown: f32, k: f32) -> AnyElement {
+pub(crate) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec<gpui::Div>, hints: &[(Button, &str)], shown: f32, k: f32) -> AnyElement {
     let u = |x: f32| px(x * k);
     let panel = div()
         .absolute()
@@ -344,10 +361,11 @@ pub(super) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec
 }
 
 /// A row as quick settings draws one: the words, a short mark beside them
-/// when focused, and anything on the right.
-pub(super) fn panel_row(label: String, sub: Option<String>, focused: bool, tone: u32, right: Option<gpui::Div>, k: f32) -> gpui::Div {
+/// when focused, and anything on the right. `height` with a line under the
+/// words (`ROW`); one without is lower.
+pub(crate) fn panel_row(label: String, sub: Option<String>, focused: bool, tone: u32, right: Option<gpui::Div>, height: f32, k: f32) -> gpui::Div {
     let u = |x: f32| px(x * k);
-    let height = if sub.is_some() { 112. } else { 84. };
+    let height = if sub.is_some() { height } else { height * 0.75 };
     div()
         .relative()
         .min_h(u(height))

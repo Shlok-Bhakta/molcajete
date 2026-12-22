@@ -29,6 +29,7 @@ mod sharp;
 mod sleep;
 mod small;
 pub(crate) mod talking;
+mod tile_menu;
 mod trashing;
 mod video;
 mod view;
@@ -321,6 +322,8 @@ pub struct Home {
     /// A show's or movie's details page, drawn over the shelves. The shelves
     /// keep their focus underneath for when it closes.
     detail: Option<Detail>,
+    /// X's menu on a show, movie or episode (tile_menu.rs).
+    tile_menu: Option<tile_menu::TileMenu>,
     /// How far the list of shelf names is scrolled, in 1080p units.
     names_scroll: Tween,
     /// The Settings page, while it is open (src/settings, home/settings.rs).
@@ -459,6 +462,9 @@ enum Event {
     /// What a details page asked to put in the trash, and how it went: its
     /// name, or why not (trashing.rs).
     Trashed(Box<crate::trash::Ask>, Result<String, String>),
+    /// Something was marked watched or not, or why it could not be
+    /// (tile_menu.rs).
+    Marked(Box<jellyfin::Mark>, Result<(), String>),
     /// Another version was asked for in place of this: what is happening,
     /// or why not (trashing.rs).
     Swapped(Box<crate::trash::Ask>, Result<String, String>),
@@ -674,6 +680,7 @@ impl Home {
             sleep_asks: Arc::new(AtomicU64::new(0)),
             english: None,
             english_ready: None,
+            tile_menu: None,
         };
         home.start_jellyfin();
         home.start_english();
@@ -896,9 +903,10 @@ impl Home {
         }));
     }
 
-    /// Whether the search page is what is on screen (no details page over it).
+    /// Whether the search page is what is on screen (no details page or
+    /// menu over it).
     fn search_in_front(&self) -> bool {
-        self.search.is_some() && self.detail.is_none()
+        self.search.is_some() && self.detail.is_none() && self.tile_menu.is_none()
     }
 
 }

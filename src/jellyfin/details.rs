@@ -23,6 +23,8 @@ pub struct Details {
     pub up_next: Option<Episode>,
     /// The season to show first.
     pub season_id: Option<String>,
+    /// How much of it has been watched, all its episodes for a show.
+    pub seen: Seen,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +249,7 @@ pub(super) fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_ne
         seasons,
         up_next,
         season_id,
+        seen: Seen::of(item),
     }
 }
 
@@ -494,10 +497,11 @@ pub fn episode_of(item: &Value) -> Option<Episode> {
 
 /// An episode's name, or "Episode 7" where Jellyfin has only the file's
 /// name for it ("The.Apothecary.Diaries.S03E07.1080p...", before its own
-/// details arrive).
+/// details arrive) or a database's own placeholder ("Episode #3.7").
 pub(crate) fn episode_name(name: &str, number: Option<u64>) -> String {
     let name = name.trim();
-    if !looks_like_a_file(name) {
+    let placeholder = name.strip_prefix("Episode #").is_some_and(|place| place.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit())));
+    if !looks_like_a_file(name) && !placeholder {
         return name.to_string();
     }
     number.map_or_else(|| name.to_string(), |number| format!("Episode {number}"))
@@ -569,6 +573,9 @@ mod name_tests {
     fn a_file_name_is_not_shown_as_an_episode_name() {
         assert_eq!(episode_name("The.Apothecary.Diaries.S03E07.1080p.WEB-DL", Some(7)), "Episode 7");
         assert_eq!(episode_name("The Apothecary Diaries S03E08 1080p", Some(8)), "Episode 8");
+        assert_eq!(episode_name("Episode #2.1", Some(1)), "Episode 1");
+        assert_eq!(episode_name("Episode #2.1", None), "Episode #2.1");
+        assert_eq!(episode_name("Episode #One", Some(1)), "Episode #One");
         assert_eq!(episode_name("Show_Name_Episode_3", Some(3)), "Episode 3");
         // Real names stay, dots and all.
         assert_eq!(episode_name("Hakuja Sen'nyo", Some(5)), "Hakuja Sen'nyo");

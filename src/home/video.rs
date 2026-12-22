@@ -392,6 +392,7 @@ impl Home {
             path: None,
             resume_ticks: 0,
             progress: None,
+            seen: Default::default(),
             chapters: chapters.iter().map(|(start, name)| (*start, name.to_string())).collect(),
             trickplay: None,
             art: Default::default(),

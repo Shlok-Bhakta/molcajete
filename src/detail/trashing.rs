@@ -41,7 +41,7 @@ impl Detail {
             }
             Row::Episodes => {
                 let episode = self.current_episodes().get(self.episode)?;
-                let part = episode.media.line.clone();
+                let part = episode.media.which().to_string();
                 Some(Ask { id: episode.media.id.clone(), kind: Kind::Episode, title: details.title.clone(), part, picture: episode.still.clone().or(backdrop) })
             }
         }
@@ -142,8 +142,8 @@ impl Detail {
         let days = trash::KEEP.as_secs() / 86400;
         let name = if asking.ask.part.is_empty() { asking.ask.title.clone() } else { format!("{}  ·  {}", asking.ask.title, asking.ask.part) };
         let rows = vec![
-            super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Downloads > Trash for {days} days")), asking.yes, RED, None, k),
-            super::versions::panel_row("Cancel".into(), None, !asking.yes, LAVENDER, None, k),
+            super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Downloads > Trash for {days} days")), asking.yes, RED, None, super::versions::ROW, k),
+            super::versions::panel_row("Cancel".into(), None, !asking.yes, LAVENDER, None, super::versions::ROW, k),
         ];
         Some(super::versions::side_panel(
             super::versions::PANEL_W,
@@ -157,8 +157,8 @@ impl Detail {
     }
 
     /// The clock in the corner, as on every full page, and what the
-    /// buttons do along the bottom: A for what is focused, X for other
-    /// versions or the trash, B back. Not while a panel is up (it has its
+    /// buttons do along the bottom: A for what is focused, X for more (its
+    /// menu), B back. Not while a panel is up (it has its
     /// own).
     pub(super) fn corner_and_hints(&self, k: f32, dx: f32, dy: f32) -> Vec<AnyElement> {
         let u = |x: f32| px(x * k);
@@ -177,10 +177,8 @@ impl Detail {
             (Row::Episodes, Some(_)) => {}
             (Row::Episodes, None) => hints.push((&[Pad::A], "play")),
         }
-        if missing.is_some() {
+        if self.trash_target().is_some() {
             hints.push((&[Pad::X], "more"));
-        } else if self.trash_target().is_some() {
-            hints.push((&[Pad::X], "other versions or the trash"));
         }
         hints.push((&[Pad::B], "back"));
         let foot = div()

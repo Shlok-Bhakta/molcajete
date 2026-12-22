@@ -19,11 +19,13 @@ mod dubs;
 mod files;
 mod library;
 mod playback;
+mod watched;
 
 pub use details::*;
 pub use files::*;
 pub use library::*;
 pub use playback::*;
+pub use watched::*;
 
 const CLIENT: &str = "molcajete";
 const VERSION: &str = env!("CARGO_PKG_VERSION");

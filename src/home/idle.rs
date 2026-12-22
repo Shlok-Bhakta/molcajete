@@ -85,6 +85,7 @@ impl Home {
     pub(super) fn shelves_in_front(&self) -> bool {
         self.screen.home_in_front()
             && self.detail.is_none()
+            && self.tile_menu.is_none()
             && self.search.is_none()
             && self.settings.is_none()
             && self.requests.is_none()
