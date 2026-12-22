@@ -16,6 +16,7 @@ mod keys;
 mod listen;
 mod logo;
 mod nav;
+mod over;
 mod previews;
 mod quick;
 mod requests;
@@ -223,6 +224,11 @@ pub struct Home {
     /// The pointer drawn over the browser or Discord, while it is in front,
     /// and over everything while the controller is a mouse (cursor.rs).
     cursor: Option<WindowHandle<CursorView>>,
+    /// The layer over a game or an app, while it has something on it: quick
+    /// settings, the volume as it changes (over.rs).
+    over: Option<WindowHandle<over::OverView>>,
+    over_opening: bool,
+    level: Option<over::Level>,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
     /// Until when anything coming forward is undone (see `STAY_HOME`).
@@ -399,6 +405,9 @@ enum Event {
     /// From the panel whose `alive` flag this is: a closed panel's reads
     /// do not reach the next one.
     QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
+    /// The volume, for the level shown over anything, by its `alive` flag
+    /// (over.rs).
+    Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
     Cast(crate::dial::Cast),
     /// Cast number `u64`'s YouTube (its helper, so its Chrome) has ended,
@@ -576,6 +585,9 @@ impl Home {
             browser,
             mouse,
             cursor: None,
+            over: None,
+            over_opening: false,
+            level: None,
             handed_over: None,
             stay_home,
             leave_steam: None,

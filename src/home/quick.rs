@@ -7,6 +7,10 @@
 //! the sleep timer, turning the TV off (once it is paired, tv.rs) and
 //! sleeping now. Settings itself is one row away.
 //!
+//! Select + the home button opens it over anything else: a game, a video, an
+//! app (over.rs). It then has rows for what is under it too: the keyboard,
+//! the mouse, the way home, and closing it.
+//!
 //! More rows than fit scroll, keeping the focused one in view.
 //!
 //! True black with a thin line around it; focus is a short coloured mark
@@ -23,7 +27,7 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, Context, Div, Window, div, hsla, prelude::*, px, rgb};
 
-use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
+use super::{Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
 use crate::{
     icons::{self, Button},
     input::Nav,
@@ -78,6 +82,14 @@ pub(super) enum Row {
     MicTest,
     HeadsetMic,
     Timer,
+    /// Over a game or an app: Select + Y, for those who don't know it...
+    Keyboard,
+    /// ...Select + B...
+    Mouse,
+    /// ...and Select + Start.
+    GoHome,
+    /// Closes what the panel was opened over.
+    CloseApp,
     Settings,
     TurnOffTv,
     SleepNow,
@@ -146,6 +158,16 @@ pub(super) struct Quick {
     tv: bool,
     /// Opened over the Settings page.
     over_settings: bool,
+    /// Opened over something other than the home screen (over.rs).
+    over: Option<Over>,
+}
+
+/// What the panel was opened over.
+struct Over {
+    /// Its tile, to close it by: none for a video, which B stops.
+    app: Option<Item>,
+    /// It has a keyboard of its own (Big Picture), so no row for ours.
+    types: bool,
 }
 
 impl Quick {
@@ -167,13 +189,24 @@ impl Quick {
         if mics.is_some_and(|mics| mics.mics.len() > 1) {
             rows.push(Row::MicFrom);
         }
-        if mics.is_some_and(|mics| !mics.mics.is_empty()) {
+        // Not over a game: what it plays back would be lost in it.
+        if self.over.is_none() && mics.is_some_and(|mics| !mics.mics.is_empty()) {
             rows.push(Row::MicTest);
         }
         if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
             rows.push(Row::HeadsetMic);
         }
         rows.push(Row::Timer);
+        if let Some(over) = &self.over {
+            if !over.types {
+                rows.push(Row::Keyboard);
+            }
+            rows.push(Row::Mouse);
+            rows.push(Row::GoHome);
+            if over.app.is_some() {
+                rows.push(Row::CloseApp);
+            }
+        }
         // Opened over the Settings page, "All settings" would only close
         // it and open it again.
         if !self.over_settings {
@@ -188,6 +221,10 @@ impl Quick {
 
     pub(super) fn is_up(&self) -> bool {
         self.shown.up()
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        self.over.is_some()
     }
 
     fn confirming(&self, row: Row) -> bool {
@@ -215,9 +252,51 @@ impl Home {
         if self.quick_in_front() {
             self.close_quick();
         } else {
+            // The panel and the mouse each want the pads to themselves.
+            self.set_mouse(false, cx);
             self.open_quick(Row::Volume, cx);
         }
+        self.sync_pads();
+        self.sync_over(cx);
         cx.notify();
+    }
+
+    /// The volume a step up or down with the panel up: on its own row.
+    pub(super) fn quick_volume(&mut self, up: bool, cx: &mut Context<Self>) {
+        if let Some(quick) = self.quick.as_mut().filter(|quick| quick.row != Row::Volume) {
+            quick.row = Row::Volume;
+            quick.moved_at = Instant::now();
+            quick.confirm = None;
+        }
+        self.quick_nav(if up { Nav::Right } else { Nav::Left }, cx);
+    }
+
+    /// What is in front, for a panel opened over it; None on the home screen.
+    fn what_is_under(&self) -> Option<Over> {
+        if self.screen.home_in_front() {
+            return None;
+        }
+        let front = self.screen.active.as_ref().filter(|_| !self.screen.player_in_front());
+        // Every open app has a tile on the first shelf (`place_running_games`).
+        let its = |item: &&Item| front.is_some_and(|front| item.window.as_ref().is_some_and(|find| find.finds(front)));
+        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front() })
+    }
+
+    /// What the panel was opened over has gone: nothing left to close.
+    pub(super) fn settle_quick_app(&mut self) {
+        let gone = |home: &Self| {
+            let over = home.quick.as_ref().and_then(|quick| quick.over.as_ref());
+            over.and_then(|over| over.app.as_ref()).is_some_and(|app| !home.running(app))
+        };
+        if gone(self)
+            && let Some(quick) = &mut self.quick
+            && let Some(over) = &mut quick.over
+        {
+            over.app = None;
+            if quick.row == Row::CloseApp {
+                quick.row = Row::Volume;
+            }
+        }
     }
 
     fn open_quick(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -302,6 +381,7 @@ impl Home {
             sleep,
             tv: crate::tv::paired(),
             over_settings: self.settings.is_some(),
+            over: self.what_is_under(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
@@ -317,7 +397,7 @@ impl Home {
         }
     }
 
-    fn close_quick(&mut self) {
+    pub(super) fn close_quick(&mut self) {
         if self.quick.as_ref().is_some_and(|quick| quick.is_up()) {
             sound::play(Sound::Back);
         }
@@ -402,8 +482,9 @@ impl Home {
         if first && ringing && quick.row == Row::Volume {
             quick.row = Row::Phone;
         }
-        if !quick.rows().contains(&quick.row) {
-            quick.row = Row::Timer;
+        let rows = quick.rows();
+        if !rows.contains(&quick.row) {
+            quick.row = rows[0];
         }
     }
 
@@ -584,9 +665,41 @@ impl Home {
                             sound::play(Sound::Move);
                         }
                     }
-                    Row::Settings if nav == Nav::Select => {
+                    Row::Keyboard if nav == Nav::Select => {
+                        self.put_quick_away();
+                        self.open_keyboard(cx);
+                    }
+                    Row::Mouse if nav == Nav::Select => {
+                        self.put_quick_away();
+                        self.set_mouse(true, cx);
+                    }
+                    Row::GoHome if nav == Nav::Select => {
                         self.close_quick();
-                        self.open_settings(cx);
+                        self.come_home(cx);
+                    }
+                    Row::CloseApp if nav == Nav::Select => {
+                        // Twice: a game may not have saved.
+                        if quick.confirming(Row::CloseApp) {
+                            let app = quick.over.as_mut().and_then(|over| over.app.take());
+                            self.close_quick();
+                            if let Some(app) = app {
+                                self.stop_item(&app);
+                            }
+                        } else {
+                            quick.confirm = Some((Row::CloseApp, now));
+                            sound::play(Sound::Select);
+                        }
+                    }
+                    Row::Settings if nav == Nav::Select => {
+                        let over = self.quick_over();
+                        self.close_quick();
+                        // Settings is a page of the home screen's.
+                        if over {
+                            self.come_home(cx);
+                        }
+                        if self.settings.is_none() {
+                            self.open_settings(cx);
+                        }
                     }
                     Row::TurnOffTv if nav == Nav::Select => {
                         sound::play(Sound::Select);
@@ -612,6 +725,8 @@ impl Home {
             }
             _ => {}
         }
+        // Closed over a game: the pads are the game's again.
+        self.sync_pads();
         cx.notify();
     }
 
@@ -946,6 +1061,17 @@ impl Home {
                 });
                 ("Sleep timer".into(), sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
             }
+            Row::Keyboard => ("Keyboard".into(), Some("Or Select + Y".into()), more()),
+            Row::Mouse => ("Controller as a mouse".into(), Some("Or Select + B, which also ends it".into()), more()),
+            Row::GoHome => ("Home screen".into(), Some("Or Select + Start; this stays open".into()), more()),
+            Row::CloseApp => {
+                confirming = quick.confirming(Row::CloseApp);
+                if confirming {
+                    hint = Some(["Press".into(), Button::A.into(), "again: anything not saved is lost".into()]);
+                }
+                let app = quick.over.as_ref().and_then(|over| over.app.as_ref());
+                (format!("Close {}", app.map_or("this app", |app| &app.title)), None, more())
+            }
             Row::Settings => ("All settings".into(), None, more()),
             Row::TurnOffTv => ("Turn off TV".into(), None, more()),
             Row::SleepNow if sleep_off => {
@@ -1023,7 +1149,7 @@ fn step_volume(volume: f32, step: i32) -> f32 {
 /// The volume one press of `step` gives, or `None` at either end, where it
 /// changes nothing, as on the Settings page's slider. Up at the top still
 /// counts when muted: turning it up unmutes.
-fn next_volume(volume: f32, muted: bool, step: i32) -> Option<f32> {
+pub(super) fn next_volume(volume: f32, muted: bool, step: i32) -> Option<f32> {
     // Set above 100 elsewhere: up is already at the top (and keeps it).
     if step > 0 && volume >= 1. {
         return muted.then_some(volume);
@@ -1048,7 +1174,7 @@ fn switch_output(outputs: &mut [audio::Output], step: i32) -> Option<u32> {
 }
 
 /// A thin track, filled as far as `value` (0 to 1).
-fn meter(value: f32, hue: u32, focused: bool, k: f32) -> Div {
+pub(super) fn meter(value: f32, hue: u32, focused: bool, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     div()
         .w(u(220.))
@@ -1090,7 +1216,7 @@ fn scroll_to(scroll: f32, heights: &[f32], at: usize) -> f32 {
 }
 
 /// Sets the latest level wanted (`set`) until the panel closes.
-fn volume_loop<T>(wanted: Arc<Mutex<Option<T>>>, alive: Arc<AtomicBool>, set: impl Fn(T)) {
+pub(super) fn volume_loop<T>(wanted: Arc<Mutex<Option<T>>>, alive: Arc<AtomicBool>, set: impl Fn(T)) {
     loop {
         let next = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         match next {

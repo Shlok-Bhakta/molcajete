@@ -7,7 +7,7 @@ impl Home {
     pub(super) fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
         let now = Instant::now();
         // With quick settings open, notices sit beside it rather than over it.
-        let beside = if self.quick_in_front() { quick::WIDTH + 24. } else { 0. };
+        let beside = if self.quick_in_front() && !self.quick_over() { quick::WIDTH + 24. } else { 0. };
         let hint = self.english_hint();
         let notice = self.notice.as_mut()?;
         if notice.since.elapsed() >= NOTICE_TIME {
@@ -78,7 +78,8 @@ impl Render for Home {
         let phase = self.started.elapsed().as_secs_f32() / DRIFT_PERIOD * std::f32::consts::TAU;
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = self.notice_view(window, k, dx, dy);
-        let quick = self.quick_view(window, k, dx, dy);
+        // Over a game or an app it is on a layer of its own (over.rs).
+        let quick = if self.quick_over() { None } else { self.quick_view(window, k, dx, dy) };
         let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
         if detail.is_none() {
             self.detail = None;

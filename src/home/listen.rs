@@ -25,9 +25,12 @@ impl Home {
         // Something else came forward over quick settings (a phone's cast
         // opening YouTube): the panel goes rather than wait behind it, still
         // open on coming back and holding an update's restart meanwhile.
-        if !self.screen.home_in_front() {
+        // One opened over a game is there to stay: only what it was opened
+        // over may be gone (its row to close it goes with it).
+        if !self.screen.home_in_front() && !self.quick_over() {
             self.put_quick_away();
         }
+        self.settle_quick_app();
         self.settle_opening();
         crate::dial::RUNNING.store(self.screen.youtube_open(), Ordering::Relaxed);
         let player_in_front = self.screen.player_in_front();
@@ -103,6 +106,16 @@ impl Home {
         if self.back_guarded(nav) {
             return;
         }
+        match nav {
+            Nav::Volume { up } if self.quick_in_front() => return self.quick_volume(up, cx),
+            Nav::Volume { up } => return self.step_volume(up, cx),
+            Nav::Quick => return self.toggle_quick(cx),
+            // The panel over a game takes the rest, but for what puts
+            // something else in its place.
+            Nav::Home | Nav::Keyboard if self.quick_over() => self.put_quick_away(),
+            _ if self.quick_over() && self.quick_in_front() => return self.quick_nav(nav, cx),
+            _ => {}
+        }
         // Steam borrows the controllers while it is in front:
         // Big Picture and Steam games handle the home button
         // themselves. Select + Start always comes back.
@@ -130,25 +143,7 @@ impl Home {
                 None => self.toggle_quick(cx),
             }
         } else if go_home {
-            // The mouse is no use at home: the controller moves the tiles.
-            self.set_mouse(false, cx);
-            // A video mpv says is playing counts as in front even
-            // before the watcher has seen it.
-            let video = self.video_takes_presses(cx);
-            if !self.screen.home_in_front() || video {
-                windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
-                // Take the pads back now rather than at the next
-                // look at the screen.
-                self.handed_over = None;
-                self.own_pads.store(true, Ordering::Relaxed);
-                self.stay_home = Some(Instant::now() + STAY_HOME);
-            }
-            if video {
-                if let Some(playback) = self.playback {
-                    self.hidden = Some((playback, false));
-                }
-                self.player_behind(cx);
-            }
+            self.come_home(cx);
         } else {
             let video = self.video_takes_presses(cx);
             let front = Front {
@@ -165,6 +160,30 @@ impl Home {
         }
     }
 
+    /// Brings the home screen forward over whatever is in front, which goes
+    /// on behind it.
+    pub(super) fn come_home(&mut self, cx: &mut Context<Self>) {
+        // The mouse is no use at home: the controller moves the tiles.
+        self.set_mouse(false, cx);
+        // A video mpv says is playing counts as in front even
+        // before the watcher has seen it.
+        let video = self.video_takes_presses(cx);
+        if !self.screen.home_in_front() || video {
+            windows::bring_forward(windows::Match::app(windows::HOME_APP_ID));
+            // Take the pads back now rather than at the next
+            // look at the screen.
+            self.handed_over = None;
+            self.own_pads.store(true, Ordering::Relaxed);
+            self.stay_home = Some(Instant::now() + STAY_HOME);
+        }
+        if video {
+            if let Some(playback) = self.playback {
+                self.hidden = Some((playback, false));
+            }
+            self.player_behind(cx);
+        }
+    }
+
     /// Twice a second (more often while the idle pan runs): moves the drift
     /// along, keeps the clock right, and says how long to the next tick and
     /// whether a pending update can restart the home screen now.
@@ -176,6 +195,7 @@ impl Home {
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
+        self.sync_over(cx);
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is
@@ -277,7 +297,8 @@ enum WhileMouse {
     /// The mouse's own (input.rs has clicked with it): no further.
     Mouse,
     /// Everything with the mouse off; with it on, Select + Start (home,
-    /// which puts the mouse away) and Select + Y (the keyboard, likewise).
+    /// which puts the mouse away), Select + Y (the keyboard, likewise),
+    /// Select + the home button (quick settings, likewise) and the volume.
     GoesOn,
 }
 
@@ -286,7 +307,7 @@ fn while_mouse(nav: Nav, on: bool) -> WhileMouse {
         Nav::Mouse => WhileMouse::Toggle,
         _ if !on => WhileMouse::GoesOn,
         Nav::HomeButton => WhileMouse::Off,
-        Nav::Home | Nav::Keyboard => WhileMouse::GoesOn,
+        Nav::Home | Nav::Keyboard | Nav::Quick | Nav::Volume { .. } => WhileMouse::GoesOn,
         _ => WhileMouse::Mouse,
     }
 }

@@ -116,17 +116,22 @@ impl CursorView {
 /// the keyboard. Its input region is emptied once it is open (`open`), so
 /// every click goes through to the browser.
 pub fn window_options() -> WindowOptions {
+    layer_options("molcajete-cursor")
+}
+
+/// A see-through layer over the whole screen, by this name.
+pub fn layer_options(name: &'static str) -> WindowOptions {
     WindowOptions {
         titlebar: None,
         focus: false,
-        app_id: Some("molcajete-cursor".into()),
+        app_id: Some(name.into()),
         window_background: WindowBackgroundAppearance::Transparent,
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(0.), px(0.)),
             size: size(px(WIDTH), px(HEIGHT)),
         })),
         kind: WindowKind::LayerShell(LayerShellOptions {
-            namespace: "molcajete-cursor".into(),
+            namespace: name.into(),
             layer: Layer::Overlay,
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             keyboard_interactivity: KeyboardInteractivity::None,
