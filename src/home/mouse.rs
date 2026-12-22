@@ -5,12 +5,15 @@
 //! A video has its own (player/mouse.rs), and so has the desktop's bar.
 //!
 //! The TV's session draws no pointer. While one of those that are a mouse
-//! moves (mice.rs) it is told to (`sync_pointer`), whatever is in front.
+//! moves (plugged.rs) it is told to (`sync_pointer`), whatever is in front.
 
 use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent};
 
 use super::*;
-use crate::spot::{self, Spot};
+use crate::{
+    plugged::Plugged,
+    spot::{self, Spot},
+};
 
 /// Moved less than this, a hand has only touched it.
 const NUDGE: f32 = 3.;
@@ -139,8 +142,26 @@ impl Home {
         }
     }
 
+    /// A mouse plugged in has moved, or a key of a keyboard's that means the
+    /// same over anything was pressed.
+    pub(super) fn on_plugged(&mut self, done: Plugged, cx: &mut Context<Self>) {
+        match done {
+            Plugged::Moved => self.mouse_used(),
+            // The apps menu, as on any desktop.
+            Plugged::Home if self.on_desktop() => self.toggle_menu(cx),
+            // Steam has its own use for a controller's, but not for this.
+            Plugged::Home if self.screen.steam_in_front() => self.on_pad(Nav::Home, false, cx),
+            Plugged::Home => self.on_pad(Nav::HomeButton, false, cx),
+            Plugged::Volume { up } => self.on_pad(Nav::Volume { up }, false, cx),
+            Plugged::Mute => self.mute(cx),
+            // Ours alone: YouTube and the browser hear of the key themselves.
+            Plugged::Play if self.screen.player_in_front() || self.screen.small_video => self.pause_video(cx),
+            Plugged::Play => {}
+        }
+    }
+
     /// A mouse has moved, over whatever is in front.
-    pub(super) fn on_mouse(&mut self, (): (), _: &mut Context<Self>) {
+    fn mouse_used(&mut self) {
         self.pointed.pointer.moved = Some(Instant::now());
         self.sync_pointer();
     }
@@ -184,7 +205,7 @@ impl Home {
             return;
         }
         self.pointed.at = Some(event.position);
-        self.on_mouse((), cx);
+        self.mouse_used();
         self.last_input = Instant::now();
         if let Some(page) = self.settings.as_mut() {
             page.touched();

@@ -325,6 +325,14 @@ impl Home {
         self.quick_nav(if up { Nav::Right } else { Nav::Left }, cx);
     }
 
+    /// Mute with the panel up: on its own row too.
+    pub(super) fn quick_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(quick) = &mut self.quick {
+            (quick.row, quick.moved_at, quick.confirm) = (Row::Mute, Instant::now(), None);
+        }
+        self.quick_nav(Nav::Select, cx);
+    }
+
     /// What is in front, for a panel opened over it; None on the home screen.
     fn what_is_under(&self) -> Option<Over> {
         if self.screen.home_in_front() {
@@ -370,6 +378,7 @@ impl Home {
         // A game waiting on its last run (looked for, asked about or being
         // ended) is not started over quick settings.
         self.cancel_pending_steam();
+        self.hide_level();
         sound::play(Sound::Select);
         let alive = Arc::new(AtomicBool::new(true));
         let volume_wanted = Arc::new(Mutex::new(None));

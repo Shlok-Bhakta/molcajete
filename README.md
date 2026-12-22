@@ -965,10 +965,24 @@ a key, puts the pointer away. Quick settings takes clicks over a video or an
 app as well, but not over a game, which may have taken hold of the mouse.
 
 The TV's session draws no pointer until a mouse is moved. The home screen
-watches for that (`src/mice.rs`) and has the session draw one, whatever is in
+watches for that (`src/plugged.rs`) and has the session draw one, whatever is in
 front but a game, until fifteen seconds after it was last moved. The session
 does it with `console-mode pointer-shown` and `pointer-hidden`; one without
 them has no pointer there.
+
+### A keyboard
+
+A keyboard plugged in works everywhere a controller does: arrows, Enter as A,
+Escape as B, `X` and `Y` as themselves. Over a video Space pauses, and mpv
+keeps no keys of its own.
+
+These keys mean the same whatever is in front, a game included, since the home
+screen reads them from the keyboard itself (`src/plugged.rs`):
+
+- **Volume up, volume down and mute**, with the level shown.
+- **The Windows key** on its own, or a Home key: what the controller's home
+  button does. On the desktop it opens the apps menu.
+- **Play/pause**, for a movie or an episode, also one in the corner.
 
 ### A phone as a controller
 

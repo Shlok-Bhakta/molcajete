@@ -26,6 +26,8 @@ pub(super) struct Level {
     failed: bool,
     /// Presses made before it was read, up less down.
     waiting: i32,
+    /// Mute was pressed too.
+    flip: bool,
     changed: Instant,
     shown: Presence,
     /// The volume to set next (`quick::volume_loop`).
@@ -170,7 +172,16 @@ impl Home {
 
     /// Select with up or down: the volume a step up or down, wherever.
     pub(super) fn step_volume(&mut self, up: bool, cx: &mut Context<Self>) {
-        let step = if up { 1 } else { -1 };
+        self.change_level(if up { 1 } else { -1 }, cx);
+    }
+
+    /// A keyboard's mute key: muted, or not any more, wherever.
+    pub(super) fn mute(&mut self, cx: &mut Context<Self>) {
+        if self.quick_in_front() { self.quick_mute(cx) } else { self.change_level(0, cx) }
+    }
+
+    /// `step` up or down, or 0 for mute.
+    fn change_level(&mut self, step: i32, cx: &mut Context<Self>) {
         let now = Instant::now();
         let fresh = self.level.as_ref().is_some_and(|level| level.changed.elapsed() < LEVEL_FRESH && !level.failed);
         if !fresh {
@@ -192,6 +203,7 @@ impl Home {
                 now: None,
                 failed: false,
                 waiting: 0,
+                flip: false,
                 changed: now,
                 shown: Presence::entering_at(motion::ENTER, motion::LEAVE, now),
                 wanted,
@@ -200,6 +212,7 @@ impl Home {
         }
         if let Some(level) = &mut self.level {
             level.waiting += step;
+            level.flip ^= step == 0;
             level.changed = now;
             level.shown.show_at(now);
         }
@@ -212,6 +225,13 @@ impl Home {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Quick settings comes up over it, with a level of its own.
+    pub(super) fn hide_level(&mut self) {
+        if let Some(level) = &mut self.level {
+            level.shown.hide_at(Instant::now());
+        }
     }
 
     /// The level asked for by `step_volume` has been read.
@@ -231,6 +251,11 @@ impl Home {
     fn apply_level(&mut self) {
         let Some(level) = &mut self.level else { return };
         let Some((of, volume, muted)) = level.now else { return };
+        if std::mem::take(&mut level.flip) {
+            level.now = Some((of, volume, !muted));
+            std::thread::spawn(move || audio::set_mute(of, !muted));
+            return self.apply_level();
+        }
         let steps = std::mem::take(&mut level.waiting);
         if steps == 0 {
             return;
