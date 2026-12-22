@@ -261,6 +261,7 @@ impl Home {
         self.sync_sharp();
         self.sync_over(cx);
         self.sync_talking(cx);
+        self.sync_told(cx);
         self.sync_desktop(cx);
         self.sync_small(cx);
         self.sync_small_video(cx);

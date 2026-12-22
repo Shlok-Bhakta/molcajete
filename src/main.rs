@@ -23,6 +23,7 @@ mod jellyfin;
 mod keyboard;
 mod leftovers;
 mod library;
+mod messages;
 mod motion;
 mod pictures;
 mod phones;

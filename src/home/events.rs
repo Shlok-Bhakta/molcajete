@@ -231,6 +231,7 @@ impl Home {
             Event::Sounding(sound) => self.on_sounding(sound),
             Event::Scaled(result) => self.on_scaled(result, cx),
             Event::VideoPlaced { small, worked } => self.on_video_placed(small, worked, cx),
+            Event::Message(message) => self.on_message(message, cx),
             Event::NoDesktop => self.no_desktop(cx),
             Event::NotOnDesktop(name, why) => self.not_on_desktop(&name, why),
             Event::DesktopSound(of, volume, muted) => self.on_desktop_sound((of, volume, muted)),

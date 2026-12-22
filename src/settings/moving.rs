@@ -333,6 +333,10 @@ impl Settings {
                 sound::play(Sound::Select);
                 comfort::choose(comfort::size(), !on);
             }
+            Key::Messages => {
+                sound::play(Sound::Select);
+                prefs::save_messages(!on);
+            }
             Key::UiSounds => {
                 sound::set_enabled(!on);
                 prefs::save_sounds(!on);
