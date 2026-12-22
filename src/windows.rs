@@ -70,10 +70,11 @@ impl Snapshot {
         self.active.as_ref().is_some_and(|window| window.app_id == crate::discord::APP_ID)
     }
 
-    /// True when a page made for a mouse has the focus, the web browser or
-    /// Discord: the controllers then drive a pointer.
+    /// True when something made for a mouse has the focus: the web browser,
+    /// Discord, or an app like Prism Launcher (`MOUSE_APPS`). The controllers
+    /// then drive a pointer.
     pub fn pointer_in_front(&self) -> bool {
-        self.browser_in_front() || self.discord_in_front()
+        self.browser_in_front() || self.discord_in_front() || self.active.as_ref().is_some_and(made_for_mouse)
     }
 
     /// True when YouTube's TV interface has the focus: the controllers
@@ -105,6 +106,28 @@ impl Snapshot {
 pub const HOME_APP_ID: &str = "molcajete";
 /// The web browser (Chrome).
 pub const BROWSER_APP_ID: &str = "google-chrome";
+
+/// Apps that can only be used with a mouse: game launchers, whose games then
+/// read the controller themselves in windows of their own (Minecraft, from
+/// Prism Launcher). The pointer is there as soon as one is in front, with no
+/// Select + B first, and gone once its game is.
+const MOUSE_APPS: [&str; 6] = [
+    "org.prismlauncher.PrismLauncher",
+    "com.modrinth.theseus",
+    "org.multimc.multimc",
+    "net.lutris.Lutris",
+    "heroic",
+    "com.usebottles.bottles",
+];
+
+/// Whether `window` is one of `MOUSE_APPS`, however its case comes: X11 names
+/// a window after its program, Wayland after its desktop file.
+fn made_for_mouse(window: &Window) -> bool {
+    MOUSE_APPS.iter().any(|app| {
+        let short = app.rsplit('.').next().unwrap_or(app);
+        window.app_id.eq_ignore_ascii_case(app) || window.app_id.eq_ignore_ascii_case(short)
+    })
+}
 
 /// Set while the browser shows its tabs and address bar (Y, in the
 /// browser): it is then left out of full screen, filling the screen instead.
@@ -249,7 +272,7 @@ impl Match {
 fn fill_once(filled: &mut Vec<String>, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
     filled.retain(|app_id| snapshot.windows.iter().any(|window| &window.app_id == app_id));
     let mut new: Vec<String> = Vec::new();
-    for window in snapshot.windows.iter().filter(|window| window.steam_game().is_some()) {
+    for window in snapshot.windows.iter().filter(|window| window.steam_game().is_some() || made_for_mouse(window)) {
         if !filled.contains(&window.app_id) && !new.contains(&window.app_id) {
             new.push(window.app_id.clone());
         }
@@ -340,8 +363,8 @@ struct Watcher {
 
 impl Watcher {
     /// The games' windows (Steam's, and games added to it from outside its
-    /// store) to put full screen: each once, if it is out of full screen
-    /// when first seen as a game, as a console shows its games. Some open in
+    /// store) and launchers' (`MOUSE_APPS`) to put full screen: each once, if
+    /// it is out of full screen when first seen, as a console shows them. Some open in
     /// a window (Minecraft), and there is no title bar here to make them
     /// bigger. One put in a window later, from its own settings, stays so.
     fn fill(&mut self, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
@@ -1002,6 +1025,12 @@ mod tests {
         let all = shown(&[&minecraft, &celeste, &chrome]);
         // Minecraft opens in a window, Celeste full screen: only Minecraft.
         assert_eq!(fill_once(&mut filled, &all, &[minecraft.clone(), chrome.clone()]), ["Minecraft* 1.21.1"]);
+        // A launcher made for a mouse too, once, Steam's or not; its later
+        // dialogs, named alike, are left as they come.
+        let prism = window("org.prismlauncher.PrismLauncher", "", None);
+        let with_prism = shown(&[&minecraft, &celeste, &chrome, &prism]);
+        assert_eq!(fill_once(&mut filled, &with_prism, std::slice::from_ref(&prism)), ["org.prismlauncher.PrismLauncher"]);
+        assert!(fill_once(&mut filled, &with_prism, std::slice::from_ref(&prism)).is_empty());
         // Put back in a window later, from their own settings: left so.
         assert!(fill_once(&mut filled, &all, &[minecraft.clone(), celeste.clone(), chrome.clone()]).is_empty());
         // Closed and opened again: once more.
@@ -1076,12 +1105,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_is_on_in_the_browser_and_discord_alone() {
+    fn the_pointer_is_on_in_what_is_made_for_a_mouse_alone() {
         let front = |app_id: &str| Snapshot { windows: vec![window(app_id, "", None)], active: Some(window(app_id, "", None)), top: None };
         let browser = front(BROWSER_APP_ID);
         assert!(browser.browser_in_front() && browser.pointer_in_front() && !browser.discord_in_front());
         let discord = front("molcajete-discord");
         assert!(discord.discord_in_front() && discord.pointer_in_front() && !discord.browser_in_front());
+        // Prism Launcher, on Wayland and on X11, however it was started;
+        // not the Minecraft it starts.
+        assert!(front("org.prismlauncher.PrismLauncher").pointer_in_front());
+        assert!(front("prismlauncher").pointer_in_front());
+        assert!(!front("Minecraft* 1.21.1").pointer_in_front());
         // YouTube is driven as a remote, not a pointer.
         assert!(!front(crate::youtube::APP_ID).pointer_in_front());
         // Discord's Chrome as an app window would be named after the site:

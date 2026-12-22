@@ -54,7 +54,8 @@ pub const TICK: Duration = Duration::from_millis(8);
 pub enum Browse {
     /// The pointer is now here (layout units), with A held down or not.
     Cursor { x: f32, y: f32, pressed: bool },
-    /// B: back a page (Alt+Left).
+    /// B: back a page (Alt+Left), or out of a dialog (Escape) in an app
+    /// with no pages.
     Back,
     /// LB and RB: the previous or next tab (Ctrl+Shift+Tab, Ctrl+Tab).
     Tab { next: bool },
@@ -99,7 +100,8 @@ pub fn tilted(x: f32, y: f32) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Click {
     Left,
-    /// Only as the mouse that works everywhere (Select + B), on B.
+    /// On X in the browser and the other apps made for a mouse, and on B as
+    /// the mouse that works everywhere (Select + B).
     Right,
 }
 

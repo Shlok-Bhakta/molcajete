@@ -7,7 +7,7 @@
 //! layer above every window that lets every click through to the page below.
 //! The pointer itself is moved by pointer.rs; this only follows it.
 //!
-//! OLED: a thin ring with a dot in the middle, never a filled shape, and it
+//! An arrow, light with a dark edge, as a mouse has everywhere else. OLED: it
 //! fades away a few seconds after it stops, so it never rests on one spot.
 
 use std::{
@@ -18,7 +18,7 @@ use std::{
 use gpui::{
     Bounds, Context, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    point, prelude::*, px, rgb, size,
+    point, prelude::*, px, rgb, size, svg,
 };
 
 use crate::{
@@ -30,10 +30,16 @@ use crate::{
 const TEXT: u32 = 0xcdd6f4;
 const SUBTEXT: u32 = 0xa6adc8;
 const LAVENDER: u32 = 0xb4befe;
+const CRUST: u32 = 0x11111b;
 
-/// The ring's size, and its line, in layout units (1080p).
-const RING: f32 = 40.;
-const LINE: f32 = 3.;
+/// The arrow's square, in layout units (1080p): 24 of the drawing's own.
+const ARROW: f32 = 48.;
+/// Where the arrow points, in the drawing's units.
+const TIP: (f32, f32) = (4., 3.);
+/// The arrow, and the same with a wide line around it for its dark edge. A
+/// drawing is a mask in one colour (icons.rs), so each colour is one of its own.
+const FILL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="M4 3v15.2l3.6-3.3 2.4 5.5 2.7-1.2-2.4-5.4h4.9z"/></svg>"##;
+const EDGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round" d="M4 3v15.2l3.6-3.3 2.4 5.5 2.7-1.2-2.4-5.4h4.9z"/></svg>"##;
 /// The pointer fades out after resting this long...
 const REST: Duration = Duration::from_millis(3500);
 /// ...over this long.
@@ -53,9 +59,10 @@ enum Keys {
 }
 
 /// The browser's controls, for the card.
-const CONTROLS: [(Keys, &str); 7] = [
+const CONTROLS: [(Keys, &str); 8] = [
     (Keys::Words("Left stick"), "Move the pointer"),
     (Keys::Each(&[Button::A]), "Click"),
+    (Keys::Each(&[Button::X]), "Right click"),
     (Keys::Each(&[Button::RightStick]), "Scroll"),
     (Keys::Each(&[Button::B]), "Back a page"),
     (Keys::Each(&[Button::LB, Button::RB]), "Previous and next tab"),
@@ -166,7 +173,6 @@ impl Render for CursorView {
         let viewport = window.viewport_size();
         let (kx, ky) = (f32::from(viewport.width) / WIDTH, f32::from(viewport.height) / HEIGHT);
         let k = kx.min(ky);
-        let u = |x: f32| px(x * k);
         let (pointer, hint) = self.showing(now);
         let rested = now.saturating_duration_since(self.moved);
         let fading_pointer = rested >= REST && pointer > 0.;
@@ -180,33 +186,20 @@ impl Render for CursorView {
             root = root.child(card(k, hint));
         }
         if pointer > 0. {
-            // A held A shrinks the ring a little: the click is felt.
-            let ring = if self.pressed { RING * 0.8 } else { RING };
-            let (cx, cy) = (self.x * kx, self.y * ky);
-            let half = ring * k / 2.;
-            // A dark edge around the light ring keeps it visible on white
-            // pages as well as dark ones.
+            // A held A shrinks the arrow a little, onto its tip: the click is felt.
+            let size = if self.pressed { ARROW * 0.86 } else { ARROW } * k;
+            let (left, top) = (self.x * kx - TIP.0 / 24. * size, self.y * ky - TIP.1 / 24. * size);
+            // The dark edge keeps it visible on white pages as well as dark ones.
+            let drawn = |drawing: &'static [u8], color: u32| svg().data(drawing).absolute().top_0().left_0().size(px(size)).text_color(rgb(color));
             root = root.child(
                 div()
                     .absolute()
-                    .left(px(cx - half))
-                    .top(px(cy - half))
-                    .size(u(ring))
-                    .rounded_full()
-                    .border(u(LINE))
-                    .border_color(rgb(TEXT))
+                    .left(px(left))
+                    .top(px(top))
+                    .size(px(size))
                     .opacity(pointer)
-                    .shadow(vec![gpui::BoxShadow {
-                        color: hsla(0., 0., 0., 0.7),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: u(2.),
-                        spread_radius: u(1.5),
-                        inset: false,
-                    }])
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(u(6.)).rounded_full().bg(rgb(if self.pressed { LAVENDER } else { TEXT }))),
+                    .child(drawn(EDGE, CRUST))
+                    .child(drawn(FILL, if self.pressed { LAVENDER } else { TEXT })),
             );
         }
         root

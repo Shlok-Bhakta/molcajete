@@ -4,8 +4,9 @@
 use super::*;
 
 impl Home {
-    /// The controller's pointer is on while the web browser or Discord is in
-    /// front, and its cursor is drawn over it; both go when anything else
+    /// The controller's pointer is on while the web browser, Discord or
+    /// another app made for a mouse (Prism Launcher) is in front, and its
+    /// cursor is drawn over it; both go when anything else
     /// comes forward, so the pointer never fights Steam or the home screen.
     /// As the mouse (Select + B) it is on, and drawn, over anything.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
@@ -184,8 +185,13 @@ impl Home {
         match news {
             Browse::Cursor { .. } => {}
             Browse::Back => {
+                let pages = self.screen.browser_in_front() || self.screen.discord_in_front();
                 if let Some(typist) = self.typist() {
-                    typist.chord(&[K::KEY_LEFTALT], K::KEY_LEFT);
+                    if pages {
+                        typist.chord(&[K::KEY_LEFTALT], K::KEY_LEFT);
+                    } else {
+                        typist.chord(&[], K::KEY_ESC);
+                    }
                 }
             }
             Browse::Tab { next } => {

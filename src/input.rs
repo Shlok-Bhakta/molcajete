@@ -591,12 +591,14 @@ fn let_go_for<Id: PartialEq>(pressed_by: &mut Option<Id>, gone: Id) -> bool {
 }
 
 /// What a button does to the browser while the pointer is in use. A is the
-/// left mouse button, held as long as A is (so dragging works); the rest are
-/// presses. Y with Select held is the keyboard, not the bars, and B the
-/// mouse (Select + B), not back.
-fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<bool, Browse>> {
+/// left mouse button and X the right, each held as long as the button is (so
+/// dragging works); the rest are presses. Y with Select held is the
+/// keyboard, not the bars, and B the mouse (Select + B), not back; X with
+/// it is Steam's keyboard, and only its letting go counts.
+fn browse_button(button: Button, down: bool, select: bool) -> Option<Result<Click, Browse>> {
     match (button, down) {
-        (Button::South, _) => Some(Ok(down)),
+        (Button::South, _) => Some(Ok(Click::Left)),
+        (Button::West, _) if !(down && select) => Some(Ok(Click::Right)),
         (Button::East, true) if !select => Some(Err(Browse::Back)),
         (Button::LeftTrigger, true) => Some(Err(Browse::Tab { next: false })),
         (Button::RightTrigger, true) => Some(Err(Browse::Tab { next: true })),
@@ -933,7 +935,7 @@ fn read_pads(
                     if mousing {
                         mouse_button(button, down, pad.select).filter(|_| !down || grabbed_here(&held, id)).map(|click| Ok((click, down)))
                     } else {
-                        browse_button(button, down, pad.select).map(|press| press.map(|down| (Click::Left, down)))
+                        browse_button(button, down, pad.select).map(|press| press.map(|click| (click, down)))
                     }
                 });
                 match press {
@@ -1143,8 +1145,12 @@ mod tests {
 
     #[test]
     fn browser_buttons() {
-        assert_eq!(browse_button(Button::South, true, false), Some(Ok(true)));
-        assert_eq!(browse_button(Button::South, false, false), Some(Ok(false)));
+        assert_eq!(browse_button(Button::South, true, false), Some(Ok(Click::Left)));
+        assert_eq!(browse_button(Button::South, false, false), Some(Ok(Click::Left)));
+        assert_eq!(browse_button(Button::West, true, false), Some(Ok(Click::Right)));
+        // Select + X is Steam's; X let go of always lets go.
+        assert_eq!(browse_button(Button::West, true, true), None);
+        assert_eq!(browse_button(Button::West, false, true), Some(Ok(Click::Right)));
         assert_eq!(browse_button(Button::East, true, false), Some(Err(Browse::Back)));
         // Select + B is the mouse, not back.
         assert_eq!(browse_button(Button::East, true, true), None);
