@@ -119,6 +119,8 @@ pub enum Update {
 pub enum Action {
     None,
     Play(Box<Media>),
+    /// Play it from the start, also if it is open and waiting.
+    Again(Box<Media>),
     /// Nothing to go to: say why (no episodes, or not read yet).
     Say(&'static str),
     /// The same, in words made on the spot ("Comes out on Friday").
@@ -771,7 +773,7 @@ impl Detail {
                     Some(Button::FromStart) => {
                         if let Some((mut media, _)) = self.up_next() {
                             media.resume_ticks = 0;
-                            return Action::Play(Box::new(media));
+                            return Action::Again(Box::new(media));
                         }
                     }
                     Some(Button::Episodes) if rows.contains(&Row::Episodes) => {

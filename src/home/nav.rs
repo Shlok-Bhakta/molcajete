@@ -98,9 +98,13 @@ impl Home {
             match (action, self.jellyfin.clone()) {
                 (detail::Action::Play(media), Some(session)) => {
                     sound::play(Sound::Select);
+                    self.play_or_go_back(session, *media, cx);
+                }
+                (detail::Action::Again(media), Some(session)) => {
+                    sound::play(Sound::Select);
                     self.play(session, *media, cx);
                 }
-                (detail::Action::Play(_), None) => self.play_signed_out(cx),
+                (detail::Action::Play(_) | detail::Action::Again(_), None) => self.play_signed_out(cx),
                 (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
                 (detail::Action::Tell(what), _) => self.show_notice(what, "", LAVENDER),
                 (detail::Action::English { series, title, on }, _) => self.english_turned(series, title, on),
@@ -134,6 +138,8 @@ impl Home {
                 let shelf_name = self.shelves[self.shelf].name.clone();
                 let whole_library = self.shelves[self.shelf].kind == library::Kind::Library;
                 match (&item.media, &item.window, &self.jellyfin) {
+                    // A video that was left for something else: back to it.
+                    (Some(media), _, Some(session)) if self.waits(&item) => self.play_or_go_back(session.clone(), media.clone(), cx),
                     // Library shelves list series and movies to look into first.
                     (Some(media), _, Some(session)) if whole_library || detail::opens_on_select(media, &shelf_name) => {
                         self.open_detail(session.clone(), media.clone())
@@ -161,6 +167,10 @@ impl Home {
             }
             Nav::Secondary => {
                 let focused = self.focused().clone();
+                if self.waits(&focused) {
+                    sound::play(Sound::Back);
+                    return self.close_aside(cx);
+                }
                 // On a show, movie or episode: a menu, to mark it watched.
                 if let Some(media) = focused.media.clone() {
                     self.open_tile_menu(media);

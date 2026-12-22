@@ -333,8 +333,9 @@ impl Render for Home {
                                     .child(if focused_opening {
                                         div().text_size(u(32.)).text_color(rgb(LAVENDER)).child("Opening…")
                                     } else if focused_running {
+                                        let what = if self.waits(focused) { "Paused  · " } else { "Running  · " };
                                         icons::line(
-                                            ["Running  · ".into(), Button::A.into(), "to go back  · ".into(), Button::X.into(), "to close".into()],
+                                            [what.into(), Button::A.into(), "to go back  · ".into(), Button::X.into(), "to close".into()],
                                             u(32.),
                                             rgb(GREEN),
                                         )

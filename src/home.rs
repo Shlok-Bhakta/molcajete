@@ -2,6 +2,7 @@
 //! black, with the shelf names on the left and one ribbon of tiles at the bottom.
 
 mod apps;
+mod aside;
 pub(crate) mod backdrop;
 mod browse;
 mod browser;
@@ -309,6 +310,8 @@ pub struct Home {
     /// screen was chosen while it started, which can be before the spare
     /// has taken it.
     hidden: Option<(u64, bool)>,
+    /// The video that was left for something else, paused (aside.rs).
+    aside: Option<aside::Aside>,
     /// When B last stopped a video (see `LEFT_VIDEO_FOR`, `BACK_GUARD`).
     left_video: Option<Instant>,
     /// The number of the newest short-list read applied.
@@ -659,6 +662,7 @@ impl Home {
             player: None,
             playback: None,
             hidden: None,
+            aside: None,
             left_video: None,
             shelves_asked: 0,
             search: None,

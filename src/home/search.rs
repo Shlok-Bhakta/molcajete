@@ -1036,7 +1036,7 @@ impl Home {
                     // As on the shelves: an episode plays, a show or movie
                     // opens its page (Y opens an episode's).
                     Some(media) if media.kind == "Episode" => match self.jellyfin.clone() {
-                        Some(session) => self.play(session, media, cx),
+                        Some(session) => self.play_or_go_back(session, media, cx),
                         None => self.jellyfin_not_yet(),
                     },
                     Some(media) => self.open_details(media, cx),
