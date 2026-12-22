@@ -495,6 +495,36 @@ pub fn running_game(window: &crate::windows::Window, name: impl Fn(&str) -> Opti
     Some(item)
 }
 
+/// A tile for an open window that none on the row stands for: its app's, as
+/// under All apps, or one named after the window. Reads the installed apps.
+pub fn open_window(window: &crate::windows::Window) -> Item {
+    let known = installed_apps().into_iter().map(|(_, item)| item);
+    let known = known.into_iter().find(|item| item.window.as_ref().is_some_and(|find| find.app_id.eq_ignore_ascii_case(&window.app_id)));
+    let find = Some(Match::app(&window.app_id));
+    match known {
+        Some(item) => Item { window: find, ..item },
+        None => unknown_window(window, icon_path(&window.app_id.to_lowercase())),
+    }
+}
+
+/// A tile for a window whose app no desktop file names, by its title:
+/// Minecraft's says "Minecraft* 1.21.1", with a star when it has mods.
+fn unknown_window(window: &crate::windows::Window, icon: Option<PathBuf>) -> Item {
+    let title = if window.title.trim().is_empty() { &window.app_id } else { &window.title };
+    let title = title.replace('*', "");
+    let (from, to) = colours_for(&title);
+    Item {
+        title,
+        line: "An app on this machine".into(),
+        // Nothing to start it with: it is only gone back to, or closed.
+        command: String::new(),
+        window: Some(Match::app(&window.app_id)),
+        brand: Some(Brand { icon, from, to }),
+        opens_apps: false,
+        ..all_apps_tile()
+    }
+}
+
 /// The tile shown until the home screen is signed in to Jellyfin.
 pub fn connect_jellyfin() -> Item {
     Item {

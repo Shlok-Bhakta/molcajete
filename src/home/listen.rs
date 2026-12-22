@@ -19,6 +19,9 @@ impl Home {
         }
         let player_was_in_front = self.screen.player_in_front();
         self.screen = snapshot;
+        if let Some(window) = self.screen.active.as_ref().filter(|window| window.app_id != windows::HOME_APP_ID) {
+            self.left = Some(window.clone());
+        }
         // Something else came forward over quick settings (a phone's cast
         // opening YouTube): the panel goes rather than wait behind it, still
         // open on coming back and holding an update's restart meanwhile.
@@ -49,7 +52,7 @@ impl Home {
                 }
             });
         }
-        self.watch_game_from_home();
+        self.watch_game_from_home(cx);
         // Back home: the spare opens again at once, not at the next tick.
         self.let_go_while_away(cx);
         self.keep_home();
@@ -58,6 +61,12 @@ impl Home {
         // Not seen while away, nor on the update that brings the
         // home screen back: those changes go straight in place.
         self.place_running_games(!was_shown || !shown(&self.screen));
+        if !was_shown
+            && shown(&self.screen)
+            && let Some(left) = self.left.take()
+        {
+            self.focus_left(&left);
+        }
         cx.notify();
     }
 
