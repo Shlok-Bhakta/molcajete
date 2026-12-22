@@ -373,12 +373,13 @@ pub fn find_missing(place: Place) -> Result<Found, String> {
 /// asked, else through Sonarr or Radarr in a minute.
 fn search(place: &Place) -> Result<Vec<Version>, String> {
     let prowlarr = server(Service::Prowlarr);
-    let quick = (!prowlarr.key.is_empty()).then(|| ask_prowlarr(&prowlarr, place)).and_then(Result::ok);
+    let quick = (!prowlarr.key.is_empty()).then(|| ask_prowlarr(&prowlarr, place));
     match quick {
-        Some(versions) => Ok(versions),
+        Some(Ok(versions)) => Ok(versions),
         // Radarr's own search needs it to be there.
+        Some(Err(error)) if place.id == 0 => Err(format!("Prowlarr: {error}")),
         None if place.id == 0 => Err(unknown("Radarr", "movie")),
-        None => {
+        _ => {
             let service = server(place.service);
             let releases =
                 api::call_within(&service, "GET", &place.search_path(), None, SEARCH).map_err(|error| format!("{}: {error}", place.service.name()))?;

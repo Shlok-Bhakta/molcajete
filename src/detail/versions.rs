@@ -283,7 +283,8 @@ impl Detail {
             }
             Shown::Failed(error) => rows.push(line(format!("Could not look: {error}"))),
             Shown::Found(found) if found.versions.is_empty() => {
-                rows.extend(found.now.clone().map(line));
+                // What taking one would do is nothing to say with none to take.
+                rows.extend(found.now.clone().filter(|_| found.place.id != 0).map(line));
                 rows.push(line("The indexers have no other versions of it.".into()));
             }
             Shown::Found(found) => {
