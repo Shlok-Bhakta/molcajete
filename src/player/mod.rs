@@ -19,6 +19,7 @@ use gpui::{
     AnyElement, Context, Entity, ObjectFit, PathBuilder, Window, canvas, div, hsla, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb,
 };
+use serde_json::json;
 
 use crate::{
     choices::Pick,
@@ -51,6 +52,9 @@ const SHOW_FOR: Duration = Duration::from_secs(4);
 /// Paused, they stay longer, then go too so a paused frame is not burned in
 /// next to bright controls.
 const PAUSED_SHOW_FOR: Duration = Duration::from_secs(45);
+/// Where mpv puts the lowest line of its subtitles while the controls are
+/// up, in hundredths of the screen (100 is where they usually are).
+const SUBTITLES_UP: f64 = 75.;
 /// A scrub is applied when the stick has been still this long.
 pub const SCRUB_SETTLE: Duration = Duration::from_millis(900);
 /// Scrub steps grow while a direction is held: 10 s, then 30 s after 1.5 s,
@@ -234,6 +238,9 @@ pub struct PlayerView {
     /// The whole overlay: out while mpv is behind something else.
     front: Presence,
     controls: Presence,
+    /// Whether mpv was last told to keep its subtitles clear of the
+    /// controls; `None` until this video has said anything.
+    subtitles_up: Option<bool>,
     pause_sign: Presence,
     scrubbing: Presence,
     /// False while mpv is not in front (the home screen is, say): the
@@ -301,6 +308,7 @@ impl PlayerView {
             seeking: None,
             front: panel(),
             controls: panel(),
+            subtitles_up: None,
             pause_sign: quick(),
             scrubbing: quick(),
             // Shown once mpv takes the focus; until then the home screen is
@@ -509,6 +517,9 @@ impl PlayerView {
         }
         self.front.set_at(in_front, now);
         self.controls.set_at(self.visible() && self.panel.is_none(), now);
+        if let Some(up) = self.subtitles_to_move() {
+            crate::jellyfin::player_command(json!(["set_property", "sub-pos", if up { SUBTITLES_UP } else { 100. }]));
+        }
         self.pause_sign.set_at(self.paused, now);
         self.scrubbing.set_at(self.scrub.is_some(), now);
         self.timeline.update(self.position, self.scrub, now);
@@ -584,6 +595,19 @@ impl PlayerView {
         if self.panel.as_ref().is_some_and(|panel| panel.touched.elapsed() >= PANEL_FOR) {
             self.close_tracks();
         }
+    }
+
+    /// Where the subtitles go now, when that is not where they are: above
+    /// the controls while those are up (they were drawn over each other),
+    /// and back down after. Nothing until mpv is playing, which it has to
+    /// be to hear it.
+    fn subtitles_to_move(&mut self) -> Option<bool> {
+        let up = self.controls.up() && self.front.up();
+        if self.demo.is_some() || self.starting() || self.subtitles_up == Some(up) {
+            return None;
+        }
+        self.subtitles_up = Some(up);
+        Some(up)
     }
 
     /// True while anything on screen is still moving, so another frame is
