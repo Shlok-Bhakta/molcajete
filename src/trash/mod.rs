@@ -101,7 +101,10 @@ impl Entry {
 
     /// "Breaking Bad · Season 2", or the name alone for a whole thing.
     pub fn name(&self) -> String {
-        if self.part.is_empty() { self.title.clone() } else { format!("{}  ·  {}", self.title, self.part) }
+        // "S3:E10 · Episode 10" is an episode from before it had a name.
+        let unnamed = |piece: &str| piece.strip_prefix("Episode ").is_some_and(|number| self.part.starts_with('S') && self.part.contains(&format!(":E{number}  ·")));
+        let part = self.part.split("  ·  ").filter(|piece| !piece.is_empty() && !unnamed(piece));
+        std::iter::once(self.title.as_str()).chain(part).collect::<Vec<_>>().join("  ·  ")
     }
 }
 

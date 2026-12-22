@@ -171,11 +171,12 @@ impl Requests {
         let filter = self.filter.load(std::sync::atomic::Ordering::Relaxed);
         let mut rows = div().flex().flex_col().gap(u(6.));
         let counts = self.counts.map(|counts| {
-            format!("{} pending  ·  {} processing  ·  {} available  ·  {} in all", counts.pending, counts.processing, counts.available, counts.total)
+            let some = [(counts.pending, "pending"), (counts.processing, "processing"), (counts.available, "available"), (counts.total, "in all")];
+            some.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect::<Vec<_>>().join("  ·  ")
         });
         rows = rows.child(row(
-            "Show".into(),
-            counts,
+            "Showing".into(),
+            counts.filter(|counts| !counts.is_empty()),
             Right::Choose(api::FILTERS[filter].0.to_string()),
             focus == Some(0),
             hue,

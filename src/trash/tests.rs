@@ -374,7 +374,12 @@ fn names_say_which_part() {
         folder: PathBuf::new(),
     };
     assert_eq!(entry.name(), "Breaking Bad  ·  Season 2");
-    assert_eq!(Entry { part: String::new(), ..entry }.name(), "Breaking Bad");
+    let of = |part: &str| Entry { part: part.into(), ..entry.clone() }.name();
+    assert_eq!(of(""), "Breaking Bad");
+    assert_eq!(of("S2:E3  ·  Bit by a Dead Bee  ·  the version before"), "Breaking Bad  ·  S2:E3  ·  Bit by a Dead Bee  ·  the version before");
+    // Put there before it had a name.
+    assert_eq!(of("S2:E3  ·  Episode 3  ·  the version before"), "Breaking Bad  ·  S2:E3  ·  the version before");
+    assert_eq!(of("S2:E3  ·  Episode 4"), "Breaking Bad  ·  S2:E3  ·  Episode 4");
 }
 
 #[test]

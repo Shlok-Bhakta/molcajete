@@ -1,6 +1,6 @@
 //! Episodes not in the library, in their place in a show's row: what
 //! Sonarr has (schedule.rs) and Jellyfin does not. One still to come says
-//! when ("Friday", "Fri 18 Dec"); one out and not downloaded says so, and A
+//! when ("Friday", "Fri, Dec 18"); one out and not downloaded says so, and A
 //! on it watches it, streamed in about twenty seconds (watch.rs). X's Other
 //! versions lists every version to stream or download, as for any episode. Both are drawn dimmed, as a frame with words in
 //! it rather than a picture.
@@ -324,6 +324,6 @@ mod tests {
     fn days_read_mid_sentence() {
         assert_eq!("Today".to_string().mid_sentence(), "today");
         assert_eq!("Friday".to_string().mid_sentence(), "on Friday");
-        assert_eq!("Fri 18 Dec".to_string().mid_sentence(), "on Fri 18 Dec");
+        assert_eq!("Fri, Dec 18".to_string().mid_sentence(), "on Fri, Dec 18");
     }
 }

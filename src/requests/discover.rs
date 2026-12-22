@@ -488,22 +488,13 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// "18 December 2026" from "2026-12-18".
+/// "December 18, 2026" from "2026-12-18".
 pub fn date_words(date: &str) -> String {
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let mut parts = date.splitn(3, '-').map(|part| part.parse::<usize>().ok());
     match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
-        (Some(year), Some(month @ 1..=12), Some(day @ 1..=31)) => format!("{day} {} {year}", MONTHS[month - 1]),
+        (Some(year), Some(month @ 1..=12), Some(day @ 1..=31)) => format!("{} {day}, {year}", MONTHS[month - 1]),
         _ => date.to_string(),
-    }
-}
-
-/// "2 h 16 min", "48 min".
-pub fn runtime_words(minutes: u64) -> String {
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
     }
 }
 
@@ -733,10 +724,9 @@ mod tests {
 
     #[test]
     fn words_for_dates_and_lengths() {
-        assert_eq!(date_words("2026-12-18"), "18 December 2026");
+        assert_eq!(date_words("2026-12-18"), "December 18, 2026");
         assert_eq!(date_words("soon"), "soon");
         assert_eq!(date_words("2026-13-40"), "2026-13-40");
-        assert_eq!((runtime_words(136), runtime_words(48), runtime_words(120)), ("2 h 16 min".into(), "48 min".into(), "2 h".into()));
         assert_eq!(listed(&["A".into(), "B".into(), "C".into()]), "A, B and C");
         assert_eq!((civil(0), civil(20_791)), ((1970, 1, 1), (2026, 12, 4)));
         assert_eq!(today().len(), 10);
