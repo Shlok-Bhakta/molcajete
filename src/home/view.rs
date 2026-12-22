@@ -1,8 +1,10 @@
 //! Drawing the home screen: the backdrop, the shelves and their names, the
 //! clock corner, and the pages, panels and notices over them.
 
+use std::path::PathBuf;
+
 use super::*;
-use crate::text::Tails;
+use crate::{detail::View, text::Tails};
 
 impl Home {
     pub(super) fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
@@ -83,7 +85,8 @@ impl Render for Home {
         let notice = if self.notice_over() { None } else { self.notice_view(window, k, dx, dy) };
         // Over a game or an app it is on a layer of its own (over.rs).
         let quick = if self.quick_layered() { None } else { self.quick_view(window, k, dx, dy) };
-        let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
+        let behind = self.picture_behind();
+        let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy, behind));
         if detail.is_none() {
             self.detail = None;
         }
@@ -100,7 +103,7 @@ impl Render for Home {
         // The search page covers the whole screen once it is fully up; on
         // its way in or out it is drawn on black over the shelves.
         let search = match self.search_view(window, k, dx, dy) {
-            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(menu).children(quick).children(notice),
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail.map(|detail| detail.page)).children(menu).children(quick).children(notice),
             Some((page, shown)) => {
                 Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
             }
@@ -193,6 +196,17 @@ impl Render for Home {
             window.request_animation_frame();
         }
 
+        // Under a page, none of this is seen: what is behind is not drawn. While
+        // the page comes and goes the words here fade over its picture,
+        // where that is the one here.
+        let (still, left, detail) = match detail {
+            Some(View { art, behind, page }) if behind <= 0. => {
+                return self.root(cx).children(art).child(page).children(quick).children(notice);
+            }
+            Some(View { art, behind, page }) => (art, behind, Some(page)),
+            None => (None, 1., None),
+        };
+
         let focused = self.focused();
         let focused_running = self.running(focused);
         let focused_opening = !focused_running && self.opening_now(focused);
@@ -278,8 +292,12 @@ impl Render for Home {
         // The tails of a name's last line stay clear of the words under it.
         let title = div().when(logo::of(focused).is_none(), |title| title.pb(u(10.))).child(title);
 
-        self.root(cx)
-            .child(art)
+        let words = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .opacity(left)
             .child(readable)
             .children(connect)
             .child(
@@ -351,7 +369,11 @@ impl Render for Home {
                                     ),
                             ),
                     ),
-            )
+            );
+
+        self.root(cx)
+            .child(still.unwrap_or_else(|| art.into_any_element()))
+            .child(words)
             // Dimmed for being idle: black over everything but the notices.
             .children((dim > 0.).then(|| div().absolute().top_0().left_0().size_full().bg(black.opacity((1. - idle::DIM_TO) * dim))))
             .children(search)
@@ -364,6 +386,14 @@ impl Render for Home {
 }
 
 impl Home {
+    /// The picture behind the shelves, when they are what is seen and it is
+    /// at rest: a details page of the same picture keeps it up as it opens.
+    fn picture_behind(&self) -> Option<PathBuf> {
+        let pages = self.search.is_some() || self.settings.is_some() || self.requests.is_some() || self.connect_code.is_some();
+        let panned = self.was_idle || self.woke_at.elapsed() < FADE_TIME;
+        if pages || panned { None } else { self.backdrop.still().cloned() }
+    }
+
     /// The outermost element, which has the keyboard focus: arrow keys and
     /// the rest arrive here as actions, and typed text for the search page.
     pub(super) fn root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {

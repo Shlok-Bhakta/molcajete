@@ -9,7 +9,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -37,6 +37,7 @@ mod view;
 pub use missing::is_missing;
 use missing::is_sonarr_season;
 pub use versions::Swap;
+pub use view::View;
 pub(crate) use versions::{PANEL_W, ROW, panel_row, side_panel};
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
@@ -55,6 +56,11 @@ const GREEN: u32 = 0xa6e3a1;
 /// once would show the layers through each other (the home screen's words
 /// through the page, and the edge of the backdrop as a vertical seam).
 /// The black comes and goes quickly; the page itself takes a panel's time.
+///
+/// Where the picture behind the shelves is the page's own, as it is for most,
+/// going to black and back to the same picture is a blink. It stays up
+/// instead, and moves to its place on the page while the words on it change
+/// over in the same two steps.
 const BLACK_IN: Duration = Duration::from_millis(120);
 const BLACK_OUT: Duration = Duration::from_millis(120);
 /// The focused episode's name and overview fade in when it changes.
@@ -206,6 +212,12 @@ pub struct Detail {
     under: Presence,
     shown: Presence,
     closing: bool,
+    /// The picture stays up while the page opens or closes; and whether that
+    /// is still to be decided, on the first frame of either.
+    stays: bool,
+    deciding: bool,
+    /// Where that picture is: 0 as behind the shelves, 1 as on the page.
+    place: Tween,
     /// The focus ring, fading from spot to spot.
     ring: Highlight<(Row, usize)>,
     /// 0 with the buttons focused, 1 with the seasons or episodes focused:
@@ -231,6 +243,13 @@ pub struct Detail {
     schedule: Option<crate::schedule::Schedule>,
 }
 
+/// Whether two files hold the same. Jellyfin gives one picture other tags in
+/// other lists, so it is kept under two names.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).map(|file| file.len()).ok();
+    a == b || (size(a).is_some() && size(a) == size(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b))
+}
+
 impl Drop for Detail {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
@@ -241,6 +260,8 @@ impl Detail {
     pub fn open(session: Session, opened: Media, send: impl Fn(Update) + Send + Sync + 'static) -> Detail {
         let now = Instant::now();
         let cached = jellyfin::cached_details(&session, &opened);
+        let mut place = Tween::new(0., BLACK_IN + motion::ENTER);
+        place.glide_at(1., now, BLACK_IN + motion::ENTER, Curve::EASE_OUT);
         let mut page = Detail {
             page: PAGES.fetch_add(1, Ordering::Relaxed),
             opened_at: now,
@@ -269,6 +290,9 @@ impl Detail {
             // Up out of the black once the black is solid.
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, now + BLACK_IN),
             closing: false,
+            stays: false,
+            deciding: true,
+            place,
             ring: Highlight::at((Row::Buttons, 0), motion::QUICK),
             lift: Tween::new(0., motion::SLIDE),
             tiles_scroll: Tween::new(0., motion::SLIDE),
@@ -337,6 +361,9 @@ impl Detail {
     /// it around.
     fn close(&mut self, now: Instant) {
         self.closing = true;
+        // Turned around halfway, it goes back the way it came.
+        self.deciding |= !self.under.moving_at(now) && !self.shown.moving_at(now);
+        self.place.glide_at(0., now, motion::LEAVE + BLACK_OUT, Curve::EASE_OUT);
         let page_gone = self.shown.hide_at(now);
         // While the black is still coming, the page has not started: the
         // black turns around at once.
@@ -538,6 +565,10 @@ impl Detail {
                 self.tabs_scroll.set(self.tabs_offset());
             }
             Update::Art(page, logo, backdrop) if page == self.page => {
+                // The tile's copy, if it is the same picture: it is decoded
+                // already, and stays up while the page comes and goes.
+                let tiles = self.opened.hero.clone();
+                let backdrop = backdrop.map(|path| tiles.filter(|tiles| same_file(tiles, &path)).unwrap_or(path));
                 if let Some(details) = &mut self.details {
                     if details.logo != logo || details.backdrop != backdrop {
                         self.art_at = Some(Instant::now());
@@ -1018,6 +1049,21 @@ mod tests {
         // All watched, or nothing yet: the first.
         assert_eq!(start_at(&[episode("e1", true)], None), 0);
         assert_eq!(start_at(&[], None), 0);
+    }
+
+    #[test]
+    fn one_picture_under_two_names_is_the_same() {
+        let folder = std::env::temp_dir().join(format!("molcajete-same-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str, words: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, words).unwrap();
+            path
+        };
+        let (tile, page, other) = (file("m-tag1.jpg", "helmet"), file("m-tag2.jpg", "helmet"), file("m-tag3.jpg", "sponge"));
+        let found = (same_file(&tile, &tile), same_file(&tile, &page), same_file(&tile, &other), same_file(&tile, &folder.join("gone.jpg")));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(found, (true, true, false, false));
     }
 
     #[test]

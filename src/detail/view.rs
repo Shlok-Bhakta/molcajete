@@ -4,9 +4,21 @@
 use super::*;
 use crate::text::Tails;
 
+/// The page as it is drawn over the home screen.
+pub struct View {
+    /// The picture, when the one behind the shelves is the page's own and
+    /// stays up: under what is left of the home screen's words.
+    pub art: Option<AnyElement>,
+    /// How much is left to see of what was behind: none once the page has
+    /// covered it.
+    pub behind: f32,
+    pub page: AnyElement,
+}
+
 impl Detail {
-    /// The page, or `None` once it has faded away after B.
-    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+    /// The page, or `None` once it has faded away after B. `behind` is the
+    /// picture behind the shelves, if they are what the page is over.
+    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, behind: Option<PathBuf>) -> Option<View> {
         if self.is_gone() {
             return None;
         }
@@ -16,25 +28,27 @@ impl Detail {
         if !self.closing {
             self.ring.focus_at((self.row, self.index()), now);
         }
+        if std::mem::take(&mut self.deciding) {
+            self.stays = behind.is_some() && behind.as_ref() == self.picture();
+        }
         let (under, over) = self.blacks(now);
         let black = hsla(0., 0., 0., 1.);
-        let clear = hsla(0., 0., 0., 0.);
-        let transition = self.under.moving_at(now) || self.shown.moving_at(now);
+        let transition = self.under.moving_at(now) || self.shown.moving_at(now) || self.place.moving_at(now);
         let info_key = self.current_episodes().get(self.episode).map(|episode| episode.media.id.clone());
         if info_key != self.info_key {
             self.info_key = info_key;
             self.info_at = now;
         }
         // Until the black under it is solid, only the black is drawn.
-        if under < 1. {
+        if under < 1. && !self.stays {
             window.request_animation_frame();
-            return Some(div().absolute().top_0().left_0().size_full().bg(black.opacity(under)).into_any_element());
+            let page = div().absolute().top_0().left_0().size_full().bg(black.opacity(under)).into_any_element();
+            return Some(View { art: None, behind: 1., page });
         }
         let arrived = self.arrived_at.map_or(1., |at| ease(at, motion::ENTER));
-        let art_shown = self.art_shown();
         let animating = transition
             || arrived < 1.
-            || art_shown < 1.
+            || self.art_shown() < 1.
             || self.row_shown.moving()
             || self.info_at.elapsed() < MOVE_INFO
             || self.leaving_row.as_ref().is_some_and(|(_, _, _, shown)| shown.moving())
@@ -51,65 +65,84 @@ impl Detail {
         let lift = self.lift.now();
         let series = self.is_series();
 
-        let backdrop = self.details.as_ref().and_then(|details| details.backdrop.clone()).or_else(|| self.opened.hero.clone());
-        // The picture fills the right of the screen, like the home screen's,
-        // and is graded into black towards the words on the left and the
-        // episodes along the bottom. It dims further while the episodes are up.
-        let art = div()
-            .absolute()
-            .right(u(-24. - dx * 0.5))
-            .top(u(-16. + dy * 0.5))
-            .w(u(1560.))
-            .h(u(1112.))
-            // The page's own picture fades in over the tile's, and one layer
-            // of black over both dims them.
-            .children(self.opened.hero.clone().filter(|hero| art_shown < 1. && backdrop.as_ref() != Some(hero)).map(|path| {
-                img(path).absolute().size_full().object_fit(ObjectFit::Cover)
-            }))
-            .children(backdrop.map(|path| {
-                let fade = if self.opened.hero.as_ref() == Some(&path) { 1. } else { art_shown };
-                img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(fade)
-            }))
-            .child(div().absolute().size_full().bg(black.opacity(0.1 + 0.4 * lift)))
-            .child(div().absolute().top_0().left_0().w(u(1100.)).h_full().bg(linear_gradient(
-                90.,
-                linear_color_stop(black, 0.),
-                linear_color_stop(clear, 1.),
-            )))
-            .child(div().absolute().top_0().left_0().w(u(620.)).h_full().bg(linear_gradient(
-                90.,
-                linear_color_stop(black, 0.),
-                linear_color_stop(clear, 1.),
-            )))
-            .child(div().absolute().bottom_0().left_0().w_full().h(u(if series { 760. } else { 560. })).bg(linear_gradient(
-                0.,
-                linear_color_stop(black, 0.18),
-                linear_color_stop(clear, 1.),
-            )));
-
         // Soft shade behind a show's words, which reach over the middle of its
         // picture; a movie's are at the bottom, where it is black.
         let shade = gpui::BoxShadow::new(px(0.), px(0.), black.opacity(0.7 * (1. - 0.5 * lift))).blur_radius(u(120.));
         let shade = series.then(|| div().absolute().top(u(270. + dy)).left(u(60. + dx)).w(u(960.)).h(u(230.)).shadow(vec![shade]));
 
-        let page = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .overflow_hidden()
-            .bg(black)
-            .child(art)
-            .children(shade)
-            .child(self.header(k, dx, dy, lift, arrived));
-        let page = if series { page.child(self.lower(k, dx, dy, lift)) } else { page };
-        let page = page.children(self.corner_and_hints(k, dx, dy)).children(self.asking_view(k)).children(self.menu_view(k)).children(self.versions_view(k));
+        let layer = || div().absolute().top_0().left_0().size_full();
+        // The clock in the corner, as on every full page.
+        let clock = layer().children(crate::home::clock_over_art(k, dx, dy));
+        let words = layer().children(shade).child(self.header(k, dx, dy, lift, arrived));
+        let words = if series { words.child(self.lower(k, dx, dy, lift)) } else { words };
+        let words = words.children(self.hints(k, dx, dy));
+        let panels = [self.asking_view(k), self.menu_view(k), self.versions_view(k)].into_iter().flatten();
+
+        if self.stays {
+            let art = layer().overflow_hidden().bg(black).child(self.art(k, dx, dy, lift, self.place.value_at(now)));
+            // The home screen's clock goes as the page's comes: in all but
+            // name it stays.
+            let page = layer()
+                .overflow_hidden()
+                .child(clock.opacity(under))
+                .child(words.opacity(1. - over))
+                .child(layer().opacity(1. - over).children(panels));
+            return Some(View { art: Some(art.into_any_element()), behind: 1. - under, page: page.into_any_element() });
+        }
+        let page = layer().overflow_hidden().bg(black).child(self.art(k, dx, dy, lift, 1.)).child(words).child(clock).children(panels);
         // The page fades up out of black (and back into it) under one even
         // layer of black, so nothing on it shows through anything else.
-        let page = page.when(over > 0., |page| {
-            page.child(div().absolute().top_0().left_0().size_full().bg(black.opacity(over)))
-        });
-        Some(page.into_any_element())
+        let page = page.when(over > 0., |page| page.child(layer().bg(black.opacity(over))));
+        Some(View { art: None, behind: 0., page: page.into_any_element() })
+    }
+
+    /// The picture on the page: its own, or the tile's until that is read.
+    fn picture(&self) -> Option<&PathBuf> {
+        self.details.as_ref().and_then(|details| details.backdrop.as_ref()).or(self.opened.hero.as_ref())
+    }
+
+    /// The picture fills the right of the screen, and is graded into black
+    /// towards the words on the left and the episodes along the bottom. It
+    /// dims further while the episodes are up. `place` is where it is and how
+    /// it is graded: 0 just as behind the shelves (home/view.rs), 1 as here.
+    fn art(&self, k: f32, dx: f32, dy: f32, lift: f32, place: f32) -> AnyElement {
+        let u = |x: f32| px(x * k);
+        let at = |shelves: f32, page: f32| shelves + (page - shelves) * place;
+        let black = hsla(0., 0., 0., 1.);
+        let clear = hsla(0., 0., 0., 0.);
+        let picture = self.picture();
+        let art_shown = self.art_shown();
+        // As dim as behind the shelves, where a mostly white picture is
+        // shown darker, or nearly.
+        let dark = picture.map_or(0., |picture| 1. - crate::home::backdrop::brightness(picture));
+        let dark = at(dark, (dark - 0.05).max(0.1) + 0.4 * lift).min(1.);
+        let left = |w: f32, black: gpui::Hsla| {
+            div().absolute().top_0().left_0().w(u(w)).h_full().bg(linear_gradient(90., linear_color_stop(black, 0.), linear_color_stop(clear, 1.)))
+        };
+        div()
+            .absolute()
+            .right(u(at(0., -24.) - dx * 0.5))
+            .top(u(at(0., -16.) + dy * 0.5))
+            .w(u(at(1400., 1560.)))
+            .h(u(at(1080., 1112.)))
+            // The page's own picture fades in over the tile's, and one layer
+            // of black over both dims them.
+            .children(self.opened.hero.clone().filter(|hero| art_shown < 1. && picture != Some(hero)).map(|path| {
+                img(path).absolute().size_full().object_fit(ObjectFit::Cover)
+            }))
+            .children(picture.cloned().map(|path| {
+                let fade = if self.opened.hero.as_ref() == Some(&path) { 1. } else { art_shown };
+                img(path).absolute().size_full().object_fit(ObjectFit::Cover).opacity(fade)
+            }))
+            .child(div().absolute().size_full().bg(black.opacity(dark)))
+            .child(left(at(760., 1100.), black))
+            .child(left(620., black.opacity(place)))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(at(560., if self.is_series() { 760. } else { 560. }))).bg(linear_gradient(
+                0.,
+                linear_color_stop(black, at(0.12, 0.18)),
+                linear_color_stop(clear, 1.),
+            )))
+            .into_any_element()
     }
 
     /// How far the logo and backdrop have faded in since they arrived, which

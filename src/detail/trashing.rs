@@ -156,15 +156,12 @@ impl Detail {
         ))
     }
 
-    /// The clock in the corner, as on every full page, and what the
-    /// buttons do along the bottom: A for what is focused, X for more (its
-    /// menu), B back. Not while a panel is up (it has its
-    /// own).
-    pub(super) fn corner_and_hints(&self, k: f32, dx: f32, dy: f32) -> Vec<AnyElement> {
+    /// What the buttons do, along the bottom: A for what is focused, X for
+    /// more (its menu), B back. Not while a panel is up (it has its own).
+    pub(super) fn hints(&self, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
         let u = |x: f32| px(x * k);
-        let mut parts: Vec<AnyElement> = crate::home::clock_over_art(k, dx, dy).map(IntoElement::into_any_element).into();
         if self.asking.is_some() || self.menu.is_some() || self.versions.is_some() {
-            return parts;
+            return None;
         }
         use icons::Button as Pad;
         let mut hints: Vec<(&[Pad], &str)> = Vec::new();
@@ -187,8 +184,7 @@ impl Detail {
             .top(u(1000. + dy))
             .child(icons::hints(hints, u(26.), rgb(SUBTEXT)))
             .into_any_element();
-        parts.push(foot);
-        parts
+        Some(foot)
     }
 }
 
