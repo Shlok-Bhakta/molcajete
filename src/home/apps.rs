@@ -330,10 +330,32 @@ impl Home {
         }
     }
 
+    /// X on the tile of something open: whether it is to be closed now. A
+    /// game may not have saved, so there X is pressed twice.
+    pub(super) fn may_close(&mut self, item: &Item) -> bool {
+        if !self.running(item) || !loses(item) || self.asked_to_close(item) {
+            self.closing_asked = None;
+            return true;
+        }
+        self.closing_asked = Some((item.title.clone(), Instant::now()));
+        false
+    }
+
+    /// Whether X was just pressed on its tile, and closes it now.
+    pub(super) fn asked_to_close(&self, item: &Item) -> bool {
+        self.closing_asked.as_ref().is_some_and(|(title, at)| *title == item.title && at.elapsed() < quick::CONFIRM_TIME)
+    }
+
     /// Whether the item's app or game has a window open.
     pub(super) fn running(&self, item: &Item) -> bool {
         self.waits(item) || item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
     }
+}
+
+/// Whether closing it can lose something: a game, or whatever was opened from
+/// All apps. The home screen's own apps (YouTube, the browser) hold nothing.
+fn loses(item: &Item) -> bool {
+    item.game.is_some() || item.is_running_game
 }
 
 /// A game started or brought forward from here through Steam, followed until

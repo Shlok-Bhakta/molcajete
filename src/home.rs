@@ -262,6 +262,9 @@ pub struct Home {
     stay_home: Option<Instant>,
     /// Until when Big Picture coming forward is undone (see `LEAVE_STEAM`).
     leave_steam: Option<Instant>,
+    /// X was pressed on the tile of this open game, and when: pressed again
+    /// it closes it.
+    closing_asked: Option<(String, Instant)>,
     /// The game last started or returned to from here, and whether its
     /// window has been seen yet. When it closes, the home screen comes back.
     game_from_home: Option<apps::FromHome>,
@@ -656,6 +659,7 @@ impl Home {
             handed_over: None,
             stay_home,
             leave_steam: None,
+            closing_asked: None,
             game_from_home: None,
             left: None,
             open_tiles: Vec::new(),

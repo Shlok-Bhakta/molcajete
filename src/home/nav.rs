@@ -183,6 +183,10 @@ impl Home {
                 if self.give_up_opening(&focused) {
                     sound::play(Sound::Back);
                 }
+                if !self.may_close(&focused) {
+                    sound::play(Sound::Select);
+                    return cx.notify();
+                }
                 self.stop_item(&focused);
             }
             // B puts away the Quick Connect code, or gives up on one still
@@ -253,6 +257,7 @@ impl Home {
     pub(super) fn focus_moved(&mut self, before: (usize, usize), cx: &mut Context<Self>) {
         self.previous = Some(before);
         self.moved_at = Instant::now();
+        self.closing_asked = None;
         self.want_hero();
         self.want_logos();
         self.read_ahead_later(cx);

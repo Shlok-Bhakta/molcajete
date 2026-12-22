@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// A second A on "Sleep now" within this long puts the machine to sleep.
-const CONFIRM_TIME: Duration = Duration::from_secs(4);
+pub(super) const CONFIRM_TIME: Duration = Duration::from_secs(4);
 /// A volume read sooner than this after a change here may be from before it.
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 /// What logind says about sleeping, as the panel learns it.

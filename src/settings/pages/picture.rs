@@ -41,6 +41,7 @@ impl Settings {
         if let Some(hdr) = &output.hdr {
             rows.push(Row::new(Key::Hdr, "HDR", Kind::Info("Not available".into())).sub(hdr.words()).icon(Icon::Image).inner());
         }
+        rows.push(Row::new(Key::Heading("On it"), "On the screen", Kind::Heading));
         rows.push(
             Row::new(Key::RestScreen, "Rest the screen", Kind::Toggle(crate::home::rest::enabled()))
                 .sub("Dims after 10 minutes with nobody there and nothing playing, and later goes black")
