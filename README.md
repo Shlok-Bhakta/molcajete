@@ -705,11 +705,12 @@ a dry one, so none of them can act on the TV's own copy.
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
 | Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |
 | Select + B | The controller becomes a mouse over anything on screen, Big Picture included (see below) |
-| Left stick, in the browser or Discord | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
-| A, in the browser or Discord | Click (held, it drags) |
-| Right stick, in the browser or Discord | Scroll |
-| B, in the browser or Discord | Back a page |
-| LB / RB, in the browser or Discord | Previous / next tab |
+| Left stick, in the browser, Discord or a launcher | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
+| A, there | Click (held, it drags) |
+| X, there | Right click |
+| Right stick, there | Scroll |
+| B, there | Back a page; in a launcher, Escape (out of a dialog) |
+| LB / RB, there | Previous / next tab |
 | Y, in the browser | Show or hide the tabs and the address bar |
 | Ctrl+Q | Quit |
 
@@ -757,9 +758,13 @@ typed nothing into a Proton game here (Big Walk): put it away and use
 Select + Y instead, which types through a virtual keyboard, as a real one
 would. Big Picture keeps its own keyboard.
 
-Select + B makes the controller a mouse over whatever is on screen, for apps
-that only take one (Prism Launcher's first-run setup, say, started from
-Steam with Steam Input off). The pointer is the browser's, with its cursor
+Game launchers made for a mouse (Prism Launcher, Modrinth, MultiMC, Lutris,
+Heroic, Bottles: `MOUSE_APPS` in `src/windows.rs`) open full screen with the
+browser's pointer already on, and it goes as the game's own window comes
+forward, whose game reads the controller itself.
+
+Select + B makes the controller a mouse over whatever else is on screen, for
+the odd window that only takes one. The pointer is the browser's, with its cursor
 drawn on top, and the controller is grabbed as for the keyboard, so its
 presses reach only the mouse. The grab waits until every button is let go,
 so the Select + B that turns the mouse on still reaches the app underneath,
@@ -853,7 +858,7 @@ the pixels to draw.
 While Chrome is in front, the controller is a pointer (see the table above).
 It reaches the compositor through the wlr virtual-pointer protocol, so a test
 copy in a hidden session only moves its own pointer. The session's cursor
-theme is invisible, so the home screen draws the pointer itself: a thin ring
+theme is invisible, so the home screen draws the pointer itself: an arrow
 on a see-through layer that lets every click through, and that fades a few
 seconds after the pointer stops. To type into a page, click the text box and
 open the on-screen keyboard with Select + Y. Y leaves full screen to show
