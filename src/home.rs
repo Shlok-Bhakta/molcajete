@@ -31,6 +31,7 @@ mod small;
 pub(crate) mod talking;
 mod tile_menu;
 mod trashing;
+mod tv_off;
 mod video;
 mod view;
 mod watching;
@@ -340,6 +341,8 @@ pub struct Home {
     /// Set while a video stops before sleeping: which playback, and until
     /// when to wait for it.
     sleep_after_stop: Option<(Option<u64>, Instant)>,
+    /// Whether the TV was on when last looked at (tv_off.rs).
+    tv_on: bool,
     /// The last video closed, until its final reports (with the position
     /// "Continue watching" is made from) have gone, and until when to wait
     /// for them: an update's restart would cut them off.
@@ -668,6 +671,7 @@ impl Home {
             status: status::Status::default(),
             low_batteries: status::LowWatch::kept(),
             sleep_after_stop: None,
+            tv_on: false,
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,

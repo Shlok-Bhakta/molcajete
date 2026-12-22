@@ -63,7 +63,7 @@ enum Stage {
 }
 
 /// One minute here, a second with `MOLCAJETE_IDLE_FAST` (idle.rs).
-fn minute() -> Duration {
+pub(super) fn minute() -> Duration {
     Duration::from_secs(if idle::fast() { 1 } else { 60 })
 }
 
@@ -201,10 +201,16 @@ impl Home {
 
     /// How long nobody has touched anything.
     fn alone(&self) -> Duration {
-        let Some(seat) = self.rest.seat else { return Duration::ZERO };
+        self.rest.seat.map_or(Duration::ZERO, |seat| (seat_after() + seat.elapsed()).min(self.unpressed()))
+    }
+
+    /// How long nobody has pressed anything, the TV's own power button
+    /// among it. The mouse and what is typed into apps are not known of
+    /// while a video plays, which keeps the compositor from saying.
+    pub(super) fn unpressed(&self) -> Duration {
         let pads = input::last_used().map_or_else(|| self.started.elapsed(), |at| at.elapsed());
         let tv = self.rest.tv_off.map_or(Duration::MAX, |at| at.elapsed());
-        (seat_after() + seat.elapsed()).min(pads).min(self.last_input.elapsed()).min(tv)
+        pads.min(self.last_input.elapsed()).min(tv)
     }
 
     /// Dims the screen, or wakes it, as it is due, and starts the sleep

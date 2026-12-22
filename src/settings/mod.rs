@@ -31,6 +31,7 @@ pub mod nav;
 pub mod network;
 mod pages;
 pub mod phone;
+pub mod players;
 pub mod power;
 pub mod prefs;
 mod rows;

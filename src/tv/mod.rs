@@ -208,15 +208,32 @@ pub fn changes() -> u64 {
 /// (`MOLCAJETE_PREVIEW_TV`).
 pub fn paired() -> bool {
     let status = status();
-    (status.running && status.paired.is_some()) || (crate::dry_launch() && std::env::var_os("MOLCAJETE_PREVIEW_TV").is_some())
+    (status.running && status.paired.is_some()) || preview().is_some()
 }
 
 /// Whether the TV this machine runs is off, as far as it can tell: one that
 /// has gone from the network may still be on.
 pub fn off() -> bool {
+    matches!(power(), Power::Standby | Power::Away)
+}
+
+/// What the TV this machine runs is doing.
+pub fn power() -> Power {
+    if let Some(preview) = preview() {
+        return if preview == "off" { Power::Standby } else { Power::On };
+    }
     let status = status();
-    let off = status.running && status.paired.is_some() && matches!(status.power, Power::Standby | Power::Away);
-    off || (crate::dry_launch() && std::env::var_os("MOLCAJETE_PREVIEW_TV").is_some_and(|value| value == "off"))
+    if status.running && status.paired.is_some() { status.power } else { Power::Unknown }
+}
+
+/// A TV made up for a test copy (`MOLCAJETE_PREVIEW_TV`): `off`, or a file
+/// that says so or not, to turn it off and on.
+fn preview() -> Option<String> {
+    let preview = std::env::var("MOLCAJETE_PREVIEW_TV").ok().filter(|_| crate::test_copy())?;
+    if !preview.starts_with('/') {
+        return Some(preview);
+    }
+    Some(std::fs::read_to_string(preview).unwrap_or_default().trim().to_string())
 }
 
 /// Settings' TV section is up and shows the volume: it is read often.

@@ -207,6 +207,7 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         self.sync_rest(cx);
+        self.sync_tv(cx);
         self.sync_sharp();
         self.sync_over(cx);
         self.sync_talking(cx);
