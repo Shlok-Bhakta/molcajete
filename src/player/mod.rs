@@ -32,12 +32,14 @@ use crate::{
 
 pub mod comfort;
 mod labels;
+mod mouse;
 mod names;
 mod start;
 mod tracks;
 mod view;
 
 use labels::track_labels;
+pub use mouse::Pointed;
 pub use names::{is_ending, is_opening, language_codes, language_name};
 pub use start::{Start, StartPress, start_press};
 pub use tracks::Chosen;
@@ -284,6 +286,7 @@ pub struct PlayerView {
     pub shrinks: bool,
     /// Whether the window takes the pointer; None before it is first drawn.
     points: Option<bool>,
+    mouse: mouse::Mouse,
     /// Since when the controls have been behind something else, as last
     /// seen by `tick`.
     behind_since: Option<Instant>,
@@ -367,6 +370,7 @@ impl PlayerView {
             small: false,
             shrinks: false,
             points: None,
+            mouse: Default::default(),
             behind_since: None,
             tracks: Vec::new(),
             labels: Vec::new(),

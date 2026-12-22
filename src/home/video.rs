@@ -74,6 +74,9 @@ impl Home {
         };
         if let Ok(handle) = cx.open_window(options, |_, cx| view(cx)) {
             self.player = Some(handle);
+            if let Ok(view) = handle.entity(cx) {
+                cx.subscribe(&view, |home, _, pointed, cx| home.on_pointed(pointed, cx)).detach();
+            }
             if corner {
                 self.put_aside(cx);
             }
@@ -206,6 +209,53 @@ impl Home {
         }
     }
 
+    /// The mouse, over the video's controls (player/mouse.rs).
+    fn on_pointed(&mut self, pointed: &player::Pointed, cx: &mut Context<Self>) {
+        let Some(handle) = self.player else { return };
+        let (starting, tracks) = handle.read(cx).map_or((true, false), |view| (view.starting(), view.tracks_open()));
+        match pointed {
+            player::Pointed::Press(nav) => return self.player_nav(*nav, cx),
+            // Beside the panel: it closes.
+            player::Pointed::Pause if tracks => return self.player_nav(Nav::Back, cx),
+            _ => self.last_input = Instant::now(),
+        }
+        if self.snooze(cx) || starting {
+            return;
+        }
+        match *pointed {
+            player::Pointed::Pause => jellyfin::player_command(serde_json::json!(["cycle", "pause"])),
+            player::Pointed::To(at) => {
+                jellyfin::player_command(serde_json::json!(["seek", at, "absolute+exact"]));
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.seeked(at);
+                    cx.notify();
+                });
+            }
+            player::Pointed::Past(at) => {
+                if let Ok(media) = handle.read(cx).map(|view| view.media.clone()) {
+                    self.picture_at(&media, at);
+                }
+            }
+            player::Pointed::Leave => {
+                sound::play(Sound::Back);
+                self.leave_video(cx);
+            }
+            player::Pointed::Press(_) => {}
+        }
+    }
+
+    /// Asks for the picture there, for the timeline.
+    fn picture_at(&self, media: &jellyfin::Media, at: f64) {
+        if let (Some(session), Some(trickplay)) = (self.jellyfin.clone(), media.trickplay.clone()) {
+            let (id, events) = (media.id.clone(), self.events.clone());
+            std::thread::spawn(move || {
+                if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
+                    let _ = events.unbounded_send(Event::Preview(id, at, path));
+                }
+            });
+        }
+    }
+
     /// The controller while a video plays. Any press shows the controls,
     /// except A and B on "Skip opening" or the next episode card.
     pub(super) fn player_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
@@ -223,9 +273,8 @@ impl Home {
             }
             return;
         };
-        let session = self.jellyfin.clone();
-        let events = self.events.clone();
         let held = self.repeating;
+        let mut past = None;
         let mut play_next = None;
         let mut english = None;
         let mut close = false;
@@ -331,14 +380,7 @@ impl Home {
                 Nav::Left | Nav::Right => {
                     let at = view.scrub_by(if nav == Nav::Left { -1. } else { 1. });
                     sound::play(Sound::Move);
-                    if let (Some(session), Some(trickplay)) = (session, view.media.trickplay.clone()) {
-                        let id = view.media.id.clone();
-                        std::thread::spawn(move || {
-                            if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
-                                let _ = events.unbounded_send(Event::Preview(id, at, path));
-                            }
-                        });
-                    }
+                    past = Some((view.media.clone(), at));
                 }
                 Nav::Up => {
                     view.scrub = None;
@@ -379,6 +421,9 @@ impl Home {
                 _ => {}
             }
         });
+        if let Some((media, at)) = past {
+            self.picture_at(&media, at);
+        }
         if let Some(media) = english {
             self.english_from_player(&media);
         }

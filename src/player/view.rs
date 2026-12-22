@@ -78,7 +78,7 @@ fn shade(from: f32, height: f32, dark: f32, held: f32) -> gpui::Div {
 }
 
 impl PlayerView {
-    fn controls(&self, k: f32, now: Instant) -> AnyElement {
+    fn controls(&self, k: f32, now: Instant, cx: &Context<Self>) -> AnyElement {
         let u = |x: f32| px(x * k);
         let black = hsla(0., 0., 0., 1.);
         let shown = self.scrub.unwrap_or(self.position);
@@ -86,7 +86,7 @@ impl PlayerView {
         let fraction = |at: f64| if length > 0. { (at / length).clamp(0., 1.) as f32 } else { 0. };
         // The bar and knob glide; the numbers show where they are headed.
         let (played, knob) = self.timeline.at(now);
-        let bar_width = 1680.;
+        let bar_width = mouse::BAR.1;
         let chapter = self.chapter_at(shown).map(|index| self.media.chapters[index].1.clone()).filter(|name| !name.is_empty());
 
         // Timeline: track, played part, chapter marks, and the scrub point.
@@ -112,6 +112,7 @@ impl PlayerView {
                 .border_color(rgb(TEXT))
                 .bg(black),
         );
+        bar = bar.child(self.grip(k, cx));
 
         // While scrubbing: a preview frame (when Jellyfin has them) and the
         // time. It fades out at the last scrub point.
@@ -218,11 +219,12 @@ impl PlayerView {
                     .text_color(rgb(TEXT))
                     .child(note.text.clone())
             }))
+            .children(self.cross(k, cx))
             .child(
                 div()
                     .absolute()
                     .bottom(u(70.))
-                    .left(u(120.))
+                    .left(u(mouse::BAR.0))
                     .w(u(bar_width))
                     .flex()
                     .flex_col()
@@ -257,12 +259,13 @@ impl PlayerView {
 
     /// "Skip opening", bottom right, `lift` above its resting place, at
     /// `fade` of its own opacity.
-    fn skip_pill(&self, k: f32, lift: f32, fade: f32, now: Instant) -> Option<AnyElement> {
+    fn skip_pill(&self, k: f32, lift: f32, fade: f32, now: Instant, cx: &Context<Self>) -> Option<AnyElement> {
         let skip = self.skip.as_ref()?;
         let pop = skip.pop.value_at(now);
         let u = |x: f32| px(x * k);
+        let pill = if skip.done { div() } else { mouse::presses(div(), Nav::Select, cx) };
         Some(
-            div()
+            pill
                 .absolute()
                 .right(u(120.))
                 .bottom(u(90. + lift - POP_RISE * (1. - pop)))
@@ -284,7 +287,7 @@ impl PlayerView {
     }
 
     /// The next episode: its picture with the countdown ring, its name.
-    fn next_card(&self, k: f32, lift: f32, fade: f32, now: Instant) -> Option<AnyElement> {
+    fn next_card(&self, k: f32, lift: f32, fade: f32, now: Instant, cx: &Context<Self>) -> Option<AnyElement> {
         let card = self.next.as_ref()?;
         let pop = card.pop.value_at(now);
         let next = self.up_next.as_ref()?;
@@ -328,7 +331,7 @@ impl PlayerView {
             }));
         let asks = self.unattended.then(|| div().text_size(u(36.)).text_color(rgb(TEXT)).child("Still watching?"));
         Some(
-            div()
+            mouse::presses(div(), Nav::Select, cx)
                 .absolute()
                 .right(u(120.))
                 .bottom(u(90. + lift - POP_RISE * (1. - pop)))
@@ -465,7 +468,7 @@ impl PlayerView {
     }
 
     /// The audio and subtitle panel on the right.
-    fn tracks_panel(&self, k: f32, now: Instant) -> Option<AnyElement> {
+    fn tracks_panel(&self, k: f32, now: Instant, cx: &Context<Self>) -> Option<AnyElement> {
         let panel = self.panel.as_ref().or(self.closed_panel.as_ref())?;
         let alpha = self.panel_shown.value_at(now);
         if alpha <= 0. {
@@ -504,7 +507,7 @@ impl PlayerView {
                         None => !self.tracks.iter().any(|track| !track.audio && track.selected),
                     };
                     let focused = panel.ring.value_at((index, row), now);
-                    div()
+                    mouse::chooses(div(), index, row, cx)
                         .flex()
                         .items_center()
                         .gap(u(12.))
@@ -542,7 +545,7 @@ impl PlayerView {
                 .child(div().pt(u(12.)).mt(u(8.)).border_t_1().border_color(hsla(0., 0., 1., 0.16)).children(comfort::ROWS[index].iter().enumerate().map(|(n, row)| {
                         let focused = panel.ring.value_at((index, count + n), now);
                         let value = if *row == comfort::Row::Timing && panel.timing { format!("‹  {}  ›", row.value()) } else { row.value() };
-                        div()
+                        mouse::chooses(div(), index, count + n, cx)
                             .flex()
                             .justify_between()
                             .pl(u(52.))
@@ -573,6 +576,7 @@ impl PlayerView {
                     // The quick settings panel's look: true black with a
                     // thin line around it, over the dimmed video.
                     div()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .absolute()
                         .top(u(60.))
                         // Slides in a little from the right as it fades in.
@@ -601,7 +605,9 @@ impl Render for PlayerView {
         self.tick();
         let now = Instant::now();
         let k = f32::from(window.viewport_size().width) / 1920.;
-        let mut root = div().image_cache(self.pictures.clone()).size_full().relative().font_family("Patrick Hand");
+        let root = div().image_cache(self.pictures.clone()).size_full().relative().font_family("Patrick Hand");
+        let mut root = self.with_mouse(root, k, cx);
+        self.hide_pointer(window, cx);
         if let Some(frame) = self.demo.as_ref().and_then(|demo| demo.frame.clone()) {
             root = root.child(img(frame).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
         }
@@ -628,14 +634,14 @@ impl Render for PlayerView {
         let mut layer = div().absolute().top_0().left_0().size_full().opacity(front).children(self.waiting_sign(k, now));
         let alpha = self.controls.value_at(now);
         if alpha > 0. {
-            layer = layer.child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(self.controls(k, now)));
+            layer = layer.child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(self.controls(k, now, cx)));
         }
         // The pop-ups rise above the timeline while it shows, and make way
         // for the tracks panel.
         let lift = 170. * alpha;
         let fade = 1. - self.panel_shown.value_at(now);
-        layer = layer.children(self.skip_pill(k, lift, fade, now)).children(self.next_card(k, lift, fade, now));
-        root.child(layer.children(self.tracks_panel(k, now))).children(card)
+        layer = layer.children(self.skip_pill(k, lift, fade, now, cx)).children(self.next_card(k, lift, fade, now, cx));
+        root.child(layer.children(self.tracks_panel(k, now, cx))).children(card)
     }
 }
 
