@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// How long Jellyfin may take to start after a boot: about ten seconds more
+/// than the home screen here.
+const STARTING: Duration = Duration::from_secs(30);
+
 impl Home {
     /// Signs in with a saved session, or offers the Connect tile.
     pub(super) fn start_jellyfin(&mut self) {
@@ -13,8 +17,9 @@ impl Home {
         let events = self.events.clone();
         match Session::load() {
             // A server that is not answering yet (still starting after a
-            // boot, or paged out to disk) is asked again, more slowly each
-            // time, rather than taken for a sign-in that expired.
+            // boot, or paged out to disk) is asked again, rather than taken
+            // for a sign-in that expired: often while it may be starting,
+            // then more slowly each time.
             Some(session) => {
                 // The shelves as they were last time, in the very first
                 // frame: after an update the server may take seconds to
@@ -33,11 +38,18 @@ impl Home {
                 self.jellyfin_poke = Some(poke);
                 std::thread::spawn(move || {
                     let mut wait = Duration::from_secs(2);
-                    let mut told = false;
+                    let (began, mut told) = (Instant::now(), false);
                     while !events.is_closed() {
                         let event = match session.check() {
                             jellyfin::SignIn::Valid => Event::SignedIn(session),
                             jellyfin::SignIn::Expired => Event::Failed(jellyfin::SIGNED_OUT.into()),
+                            // Not worth a word while it may just be starting:
+                            // the shelves are up, and a press on one of their
+                            // tiles says so.
+                            jellyfin::SignIn::Unreachable if began.elapsed() < STARTING => {
+                                let _ = poked.recv_timeout(Duration::from_secs(1));
+                                continue;
+                            }
                             jellyfin::SignIn::Unreachable => {
                                 if !std::mem::replace(&mut told, true)
                                     && events.unbounded_send(Event::Waiting("Jellyfin is not answering yet".into())).is_err()

@@ -22,7 +22,8 @@ impl Home {
             match Typist::new() {
                 Ok(typist) => self.typist = Some(typist),
                 Err(error) => {
-                    self.notify("Keyboard unavailable", error.to_string(), RED);
+                    eprintln!("molcajete: no keyboard to type with: {error}");
+                    self.notify("No keyboard here", "This machine does not let it type into other apps", RED);
                     return;
                 }
             }
@@ -79,7 +80,10 @@ impl Home {
                     grab::grab(self.keyboard_session.clone(), self.keys.clone());
                 }
             }
-            Err(error) => self.notify("Keyboard unavailable", error.to_string(), RED),
+            Err(error) => {
+                eprintln!("molcajete: the keyboard did not open: {error}");
+                self.notify("The keyboard did not open", "Try once more", RED);
+            }
         }
     }
 
