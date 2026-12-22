@@ -163,7 +163,12 @@ impl Home {
             let video = self.video_takes_presses(cx);
             match press_for(nav, self.front(), video) {
                 PressFor::Home => self.nav(nav, cx),
-                PressFor::Video => self.player_nav(nav, cx),
+                PressFor::Video => {
+                    if let Some(handle) = self.player {
+                        let _ = handle.update(cx, |view, _, _| view.buttons_used());
+                    }
+                    self.player_nav(nav, cx);
+                }
                 PressFor::Remote if nav == Nav::Details => self.shrink_youtube(cx),
                 PressFor::Remote => self.remote(nav),
                 PressFor::Nobody => {}
