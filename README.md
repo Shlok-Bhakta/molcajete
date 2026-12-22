@@ -597,7 +597,9 @@ disc image, and a remux is 20-60 GB.
 **A on a download**, on the Downloads tab: *Stop and forget it* (out of the
 queue and the client; a movie with nothing on the drive leaves Radarr and
 Jellyseerr, so it can be asked for again; an episode is no longer watched
-for) or *Get a different version* (the one stopped is never taken again).
+for) or *Get a different version* (the one stopped is never taken again, and
+another is looked for whether or not Sonarr or Radarr are watching for it;
+the page says whether one is on its way).
 
 ### The trash
 

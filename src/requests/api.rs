@@ -404,6 +404,19 @@ pub fn call_within(server: &Server, method: &str, path: &str, body: Option<Value
     if (200..300).contains(&status) { Ok(body) } else { Err(failure(server, status, &body)) }
 }
 
+/// Has Sonarr or Radarr do something (a search, a look at the drive) and
+/// waits for it to be done, up to `limit`: what became of it.
+pub fn command(server: &Server, body: Value, limit: Duration) -> Result<Value> {
+    let start = std::time::Instant::now();
+    let mut state = call(server, "POST", "/api/v3/command", Some(body))?;
+    let Some(id) = state["id"].as_u64() else { return Ok(state) };
+    while !matches!(state["status"].as_str(), Some("completed" | "failed" | "aborted" | "cancelled" | "orphaned")) && start.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(500));
+        state = call(server, "GET", &format!("/api/v3/command/{id}"), None)?;
+    }
+    Ok(state)
+}
+
 pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
