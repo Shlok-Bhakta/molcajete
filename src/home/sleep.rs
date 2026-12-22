@@ -1,7 +1,9 @@
 //! The sleep timer: after a set time the video stops (so Jellyfin keeps its
 //! place) and the machine goes to sleep, which takes the TV's picture with
 //! it. A minute before, a notice says so; any button then gives it
-//! another quarter of an hour.
+//! another quarter of an hour. A machine whose settings don't allow sleep
+//! (one that is always on, serving Jellyfin) turns the TV off instead, if it
+//! runs one (tv.rs).
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,28 @@ pub const SNOOZE: Duration = Duration::from_secs(15 * 60);
 /// More time than this passing with the clock that counts sleep than with
 /// the one that does not means the machine was asleep in between.
 const SLEPT: Duration = Duration::from_secs(5);
+
+/// What the timer does at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ends {
+    Sleep,
+    /// The TV goes off, and the machine stays on.
+    TvOff,
+    /// Neither can be done here: there is no timer to set.
+    Nothing,
+}
+
+impl Ends {
+    /// `refused` is whether this machine's settings don't allow sleep, `tv`
+    /// whether it runs a TV.
+    pub fn when(refused: bool, tv: bool) -> Ends {
+        match (refused, tv) {
+            (false, _) => Ends::Sleep,
+            (true, true) => Ends::TvOff,
+            (true, false) => Ends::Nothing,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -168,6 +192,14 @@ pub fn choice_words(choice: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_that_may_not_sleep_turns_its_tv_off() {
+        assert_eq!(Ends::when(false, false), Ends::Sleep);
+        assert_eq!(Ends::when(false, true), Ends::Sleep);
+        assert_eq!(Ends::when(true, true), Ends::TvOff);
+        assert_eq!(Ends::when(true, false), Ends::Nothing);
+    }
 
     #[test]
     fn any_press_after_the_notice_counts_and_none_before() {
