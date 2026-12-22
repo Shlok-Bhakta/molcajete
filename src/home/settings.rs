@@ -122,7 +122,7 @@ impl Home {
         }
     }
 
-    pub(super) fn settings_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+    pub(super) fn settings_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
         let page = self.settings.as_mut()?;
         let view = page.view(window, k, dx, dy, clock());
         if view.is_none() {

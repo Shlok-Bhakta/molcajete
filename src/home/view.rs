@@ -93,21 +93,24 @@ impl Render for Home {
 
         let menu = if detail.is_none() { self.tile_menu_view(window, k) } else { None };
 
-        // Settings covers the whole screen, over everything else.
-        if let Some(page) = self.settings_view(window, k, dx, dy) {
-            return self.root(cx).child(page).children(quick).children(notice);
-        }
-        if let Some(page) = self.requests_view(window, k, dx, dy) {
-            return self.root(cx).child(page).children(quick).children(notice);
-        }
-        // The search page covers the whole screen once it is fully up; on
-        // its way in or out it is drawn on black over the shelves.
+        // Settings, over everything else, the Requests page under it and the
+        // search page under both each cover the whole screen once fully up;
+        // on its way in or out one is drawn on black over what is under it.
+        let coming = |page: gpui::AnyElement, shown: f32| div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page);
+        let settings = match self.settings_view(window, k, dx, dy) {
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(quick).children(notice),
+            other => other.map(|(page, shown)| coming(page, shown)),
+        };
+        let requests = match self.requests_view(window, k, dx, dy) {
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(settings).children(quick).children(notice),
+            other => other.map(|(page, shown)| coming(page, shown)),
+        };
         let search = match self.search_view(window, k, dx, dy) {
-            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail.map(|detail| detail.page)).children(menu).children(quick).children(notice),
-            Some((page, shown)) => {
-                Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
+            Some((page, shown)) if shown >= 1. => {
+                let detail = detail.map(|detail| detail.page);
+                return self.root(cx).child(page).children(detail).children(menu).children(requests).children(settings).children(quick).children(notice);
             }
-            None => None,
+            other => other.map(|(page, shown)| coming(page, shown)),
         };
         let connect = self.connect_view(window, k);
 
@@ -201,7 +204,7 @@ impl Render for Home {
         // where that is the one here.
         let (still, left, detail) = match detail {
             Some(View { art, behind, page }) if behind <= 0. => {
-                return self.root(cx).children(art).child(page).children(quick).children(notice);
+                return self.root(cx).children(art).child(page).children(requests).children(settings).children(quick).children(notice);
             }
             Some(View { art, behind, page }) => (art, behind, Some(page)),
             None => (None, 1., None),
@@ -377,9 +380,11 @@ impl Render for Home {
             // Dimmed for being idle: black over everything but the notices.
             .children((dim > 0.).then(|| div().absolute().top_0().left_0().size_full().bg(black.opacity((1. - idle::DIM_TO) * dim))))
             .children(search)
-            // The details page covers the shelves; notices stay on top of both.
+            // The details page covers the shelves; notices stay on top of all.
             .children(detail)
             .children(menu)
+            .children(requests)
+            .children(settings)
             .children(quick)
             .children(notice)
     }

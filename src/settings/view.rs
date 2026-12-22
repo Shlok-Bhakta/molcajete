@@ -42,7 +42,9 @@ const ICON: f32 = 40.;
 const ICON_GAP: f32 = 24.;
 
 impl Settings {
-    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<AnyElement> {
+    /// The page, and how much of it is there: under 1 while it comes and
+    /// goes, over what it was opened from.
+    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<(AnyElement, f32)> {
         if self.is_gone() {
             return None;
         }
@@ -81,7 +83,7 @@ impl Settings {
             )
             .child(self.foot_view(k, dx, dy))
             .children(self.popup_view(k, dx, dy, hue));
-        Some(page.into_any_element())
+        Some((page.into_any_element(), shown))
     }
 
     fn list_view(&mut self, k: f32, dx: f32, dy: f32) -> Div {

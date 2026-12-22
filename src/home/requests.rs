@@ -148,7 +148,7 @@ impl Home {
         self.requests_outcome(outcome, cx);
     }
 
-    pub(super) fn requests_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<AnyElement> {
+    pub(super) fn requests_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
         let page = self.requests.as_mut()?;
         let view = page.view(window, k, dx, dy, clock());
         if view.is_none() {
