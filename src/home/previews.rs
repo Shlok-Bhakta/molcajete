@@ -18,6 +18,11 @@ impl Home {
                 let _ = handle.update(cx, |home, cx| home.preview_quick(&what, cx));
             });
         }
+        // For screenshots: a made-up Discord call, showing whoever talks or
+        // ("everyone") everyone, over anything but the home screen.
+        if let Ok(show) = std::env::var("MOLCAJETE_PREVIEW_VOICE") {
+            self.preview_voice(&show, cx);
+        }
         // For screenshots: the sleep timer running with this many seconds left.
         // Only in a test copy, which never really sleeps.
         if let Some(left) = std::env::var("MOLCAJETE_PREVIEW_SLEEP").ok().and_then(|secs| secs.parse().ok())

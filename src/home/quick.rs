@@ -27,7 +27,7 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, Context, Div, Window, div, hsla, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
-use super::{Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
+use super::{talking::Show, Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
 use crate::{
     icons::{self, Button},
     input::Nav,
@@ -83,6 +83,8 @@ pub(super) enum Row {
     /// Records a few seconds and plays them back.
     MicTest,
     HeadsetMic,
+    /// How much of a Discord call is shown over games (talking.rs).
+    Talking,
     Timer,
     /// Over a game or an app: Select + Y, for those who don't know it...
     Keyboard,
@@ -109,6 +111,7 @@ impl Row {
             "micfrom" => Row::MicFrom,
             "mictest" => Row::MicTest,
             "headsetmic" => Row::HeadsetMic,
+            "talking" => Row::Talking,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
             "tv" => Row::TurnOffTv,
@@ -160,6 +163,8 @@ pub(super) struct Quick {
     tv: bool,
     /// Opened over the Settings page.
     over_settings: bool,
+    /// Discord is open.
+    discord: bool,
     /// Opened over something other than the home screen (over.rs).
     over: Option<Over>,
 }
@@ -197,6 +202,9 @@ impl Quick {
         }
         if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
             rows.push(Row::HeadsetMic);
+        }
+        if self.discord {
+            rows.push(Row::Talking);
         }
         // A machine whose settings don't allow sleep has no use for either
         // row, but its timer can turn the TV off instead.
@@ -390,6 +398,7 @@ impl Home {
             sleep,
             tv: crate::tv::paired(),
             over_settings: self.settings.is_some(),
+            discord: self.discord_open(),
             over: self.what_is_under(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
@@ -666,6 +675,17 @@ impl Home {
                             sound::play(Sound::Bump);
                         } else {
                             self.sleep.choose(next as usize, now);
+                            sound::play(Sound::Move);
+                        }
+                    }
+                    Row::Talking => {
+                        let all = Show::ALL;
+                        let at = all.iter().position(|show| *show == self.talking.show).unwrap_or(0);
+                        let next = crate::input::cycle(at, all.len(), nav != Nav::Left, self.repeating && nav != Nav::Select);
+                        if next == at {
+                            sound::play(Sound::Bump);
+                        } else {
+                            self.show_talking(all[next], cx);
                             sound::play(Sound::Move);
                         }
                     }
@@ -1071,6 +1091,10 @@ impl Home {
                 });
                 let sub = sub.or_else(|| tv.then(|| "Turns the TV off after a while".into()));
                 ("Sleep timer".into(), sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
+            }
+            Row::Talking => {
+                let (choice, sub) = self.talking.show.words();
+                ("Discord call".into(), Some(sub.into()), text(arrows(choice.into())))
             }
             Row::Keyboard => ("Keyboard".into(), Some("Or Select + Y".into()), more()),
             Row::Mouse => ("Controller as a mouse".into(), Some("Or Select + B, which also ends it".into()), more()),

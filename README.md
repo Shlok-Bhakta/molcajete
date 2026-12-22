@@ -136,6 +136,9 @@ drawn on a see-through layer that is only open meanwhile.
   keeps the headset on full-quality sound, and calls use the laptop's mic.
   The choice is WirePlumber's own (`bluetooth.autoswitch-to-headset-profile`)
   and is kept. More rows than fit scroll.
+- **Discord call**, while Discord is open: who is shown in the corner over
+  games and videos: nobody, people **as they talk**, or **everyone** in the
+  call (see Discord below).
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
@@ -154,7 +157,7 @@ drawn on a see-through layer that is only open meanwhile.
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
-`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `tv`, `sleepnow`) opens
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `talking`, `tv`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
 with that many seconds left (in a test copy only), for screenshots. A test
 copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
@@ -698,7 +701,7 @@ a dry one, so none of them can act on the TV's own copy.
 | **Screenshots and tests** (`PREVIEW_`) | |
 | `PREVIEW_PAD` | A named pipe; lines such as `press South` drive a made-up pad, also while mpv is in front |
 | `PREVIEW_PADS` | Made-up controllers and batteries: `Xbox Wireless Controller:12,DualSense:80+` |
-| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `sleep`, `tv`, `sleepnow` |
+| `PREVIEW_QUICK` | Quick settings open at a row: `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `talking`, `sleep`, `tv`, `sleepnow` |
 | `PREVIEW_PHONE` | Made-up sound with a phone, a headset and two mics, for quick settings: `playing`, `call`, `ringing`, `nomic` (headset mic off), `micmuted`, `micoff` (the mic at 0), or anything else for a quiet phone |
 | `PREVIEW_SETTINGS` | Settings at a section: `network`, `sound:2`, `tv`, `network:password` |
 | `PREVIEW_REQUESTS` | The Downloads page at a tab (`downloads`, `requests`, `trash`, `servers`) or at a title's page (`title:tv:1396`) |
@@ -706,6 +709,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_PLAYER` | The video controls over a made-up episode, no mpv: `opening`, `next`, `tracks`, `starting` |
 | `PREVIEW_KEYBOARD` | The on-screen keyboard open at start |
 | `PREVIEW_KEYS` | *dry*: presses for that keyboard: `right,down,press` |
+| `PREVIEW_VOICE` | A made-up Discord call shown over anything but the home screen: `talking` or `everyone` |
 | `PREVIEW_OPENING` | *dry*: the tile with this title shown as opening, nothing started |
 | `PREVIEW_CAST` | *dry*: a phone casting this query |
 | `PREVIEW_TV` | *dry*: as though a TV were connected; it is never spoken to |
@@ -915,6 +919,19 @@ writes the "Allow" Chrome itself would save into the profile's
 preferences, for discord.com alone. The mic and headset it uses are the
 ones chosen in quick settings. Chrome is also told not to slow the page
 down while something else covers it, as Discord's desktop app does.
+
+While Discord is in a call, whoever talks is shown in the top left corner
+over a game, a video or an app: their picture with a green ring, and their
+name, gone again a moment after they stop. Quick settings (**Discord call**)
+changes that to everyone in the call, dimmed until they talk and with a mark
+on whoever is muted, or to nothing; the choice is kept. Discord gives games
+this only through its desktop app, so it is read from the web app's own
+state in this Chrome: the helper that starts it (`molcajete --discord`)
+stays with it, puts `discord/voice.js` in its page over a private pipe, and
+passes on what that sees to the home screen. It only reads, and nothing
+leaves the machine; pictures come from Discord's own server and are kept
+in `~/.cache/molcajete/discord`. If Discord changes its app so the script no
+longer finds its way about, the list stays empty and nothing else changes.
 
 ## Updates
 

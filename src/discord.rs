@@ -28,9 +28,12 @@
 //! that off for itself, and so does this (`chrome_args`).
 //!
 //! Started as `molcajete --discord` (`helper`, from main.rs), which gives
-//! the profile the microphone (`grant_mic`) and then becomes Chrome. The
-//! helper is gone once Chrome runs, so nothing of the home screen's holds
-//! Discord up.
+//! the profile the microphone (`grant_mic`), starts Chrome and stays with it
+//! until it exits, telling the home screen who is talking (voice.rs). It is
+//! a process of its own, as YouTube's helper is, so a call goes on when the
+//! home screen restarts.
+
+pub mod voice;
 
 use std::{
     io,
@@ -38,6 +41,8 @@ use std::{
 };
 
 use serde_json::{Map, Value};
+
+use crate::devtools;
 
 /// The window's app id, from Chrome's `--class`.
 pub const APP_ID: &str = "molcajete-discord";
@@ -69,22 +74,51 @@ pub fn helper(args: &[String]) -> bool {
     matches!(args, [_, flag, ..] if flag == HELPER_FLAG)
 }
 
-/// Discord's helper: gives the profile the microphone, then becomes its
-/// Chrome. Returns only if Chrome could not start, with the code a shell
-/// would give (127 not installed, 126 cannot run), so the tile says why.
+/// Discord's helper: gives the profile the microphone, starts its Chrome,
+/// and returns its exit code once it has gone.
 pub fn run_helper() -> i32 {
-    use std::os::unix::process::CommandExt;
     let profile = profile();
     if let Err(error) = grant_mic(&profile) {
         eprintln!("molcajete: discord: could not grant the microphone: {error}");
     }
-    let error = std::process::Command::new("google-chrome-stable").args(chrome_args(&profile)).exec();
-    eprintln!("molcajete: discord: could not start Chrome: {error}");
-    match error.kind() {
-        io::ErrorKind::NotFound => 127,
-        io::ErrorKind::PermissionDenied => 126,
-        _ => 1,
+    let mut chrome = std::process::Command::new("google-chrome-stable");
+    chrome.args(chrome_args(&profile));
+    devtools::exit_code("discord", devtools::run(chrome, &mut voice::Reader::new()))
+}
+
+/// Where people's pictures are kept, for the list of who is talking.
+fn pictures() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/discord"))
+}
+
+/// The picture kept as `file` (`Person::picture`), if it is here.
+pub fn picture_here(file: &str) -> Option<PathBuf> {
+    pictures().map(|dir| dir.join(file)).filter(|path| path.is_file())
+}
+
+/// Downloads a picture and keeps it as `file`, in place of any other of the
+/// same person's. Waits for it: not for the interface thread.
+pub fn fetch_picture(file: &str, from: &str) -> Option<PathBuf> {
+    let dir = pictures()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut response = crate::requests::api::agent().get(from).call().ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
     }
+    let bytes = response.body_mut().with_config().limit(2 << 20).read_to_vec().ok()?;
+    if !crate::jellyfin::whole_picture(&bytes) {
+        return None;
+    }
+    let path = dir.join(file);
+    crate::library::write_cache(&path, |temp| std::fs::write(temp, &bytes)).ok()?;
+    // The one they had before.
+    let person = file.split_inclusive('-').next()?;
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if old.file_name().to_str().is_some_and(|name| name != file && name.starts_with(person)) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    Some(path)
 }
 
 /// Chrome's arguments, for the profile in `profile`. Maximized, then put in
@@ -105,6 +139,7 @@ fn chrome_args(profile: &Path) -> Vec<String> {
         "--disable-background-timer-throttling",
         "--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding",
+        "--remote-debugging-pipe",
         URL,
     ]
     .map(String::from)

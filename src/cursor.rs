@@ -141,6 +141,18 @@ pub fn layer_options(name: &'static str) -> WindowOptions {
     }
 }
 
+/// A see-through layer over everything, `size` large and `edge` in from the
+/// top left corner, by this name.
+pub fn corner_options(name: &'static str, size: gpui::Size<Pixels>, edge: Pixels) -> WindowOptions {
+    let mut options = layer_options(name);
+    options.window_bounds = Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size }));
+    if let WindowKind::LayerShell(layer) = &mut options.kind {
+        layer.anchor = Anchor::TOP | Anchor::LEFT;
+        layer.margin = Some((edge, px(0.), px(0.), edge));
+    }
+    options
+}
+
 /// Lets every click through: an empty input region.
 pub fn click_through(window: &mut Window) {
     let none: [Bounds<Pixels>; 0] = [];

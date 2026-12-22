@@ -24,7 +24,7 @@
 //!   which for most 4K videos means 720p. The shim answers as a 4K SDR TV.
 //!
 //! Chrome 158 ignores --load-extension, so the shim goes in over Chrome's
-//! DevTools protocol, on a pipe (devtools.rs). A script added that way lasts
+//! DevTools protocol, on a pipe (devtools.rs, youtube/driver.rs). A script added that way lasts
 //! as long as the connection, and Chrome quits when the pipe closes, so a
 //! small process holds the pipe for Chrome's whole life: this same program,
 //! run as `molcajete --youtube <url>` (`helper`, from main.rs), which starts
@@ -44,13 +44,13 @@
 //! Phones cast to it through dial.rs, or by pairing in YouTube's own
 //! Settings > Link with TV code.
 
-mod devtools;
+mod driver;
 
 use std::path::{Path, PathBuf};
 
 use evdev::KeyCode;
 
-use crate::input::Nav;
+use crate::{devtools, input::Nav};
 
 /// The window's app id, from Chrome's `--class`.
 pub const APP_ID: &str = "molcajete-youtube";
@@ -123,29 +123,10 @@ pub fn run_helper(url: &str) -> i32 {
     if intel.is_some() {
         chrome.env("LIBVA_DRIVER_NAME", "iHD");
     }
-    match devtools::run(chrome, url) {
-        Ok(status) => exit_code(status),
-        Err(error) => {
-            eprintln!("molcajete: youtube: could not start Chrome: {error}");
-            match error.kind() {
-                std::io::ErrorKind::NotFound => 127,
-                std::io::ErrorKind::PermissionDenied => 126,
-                _ => 1,
-            }
-        }
-    }
+    devtools::exit_code("youtube", devtools::run(chrome, &mut driver::Driver::new(url)))
 }
 
-/// The helper's exit code for how Chrome ended: its own code, or 128 plus
-/// the signal that ended it, as a shell says it. A Chrome that crashed (or
-/// was killed) as it started then reads as a failure to the tile
-/// (home/apps.rs `launch_app`), not as a clean exit.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1)
-}
-
-/// Chrome's arguments. It opens about:blank, and devtools.rs sends it on to
+/// Chrome's arguments. It opens about:blank, and driver.rs sends it on to
 /// YouTube once the page has the shim. `intel`: the Intel GPU's render
 /// node, which then decodes video.
 fn chrome_args(intel: Option<&Path>) -> Vec<String> {
@@ -332,18 +313,6 @@ mod tests {
         assert_eq!(helper(&args(&["molcajete", "--youtube", "https://www.youtube.com/tv", "--user-data-dir=x"])), Some("https://www.youtube.com/tv"));
         assert_eq!(helper(&args(&["molcajete"])), None);
         assert_eq!(helper(&args(&["molcajete", "--windowed"])), None);
-    }
-
-    #[test]
-    fn a_chrome_that_crashed_is_not_a_clean_exit() {
-        use std::os::unix::process::ExitStatusExt;
-        let status = std::process::ExitStatus::from_raw;
-        assert_eq!(exit_code(status(0)), 0);
-        assert_eq!(exit_code(status(21 << 8)), 21);
-        // Ended by SIGSEGV, SIGTRAP (a failed CHECK) or SIGKILL.
-        assert_eq!(exit_code(status(11)), 139);
-        assert_eq!(exit_code(status(5)), 133);
-        assert_eq!(exit_code(status(9)), 137);
     }
 
     #[test]
