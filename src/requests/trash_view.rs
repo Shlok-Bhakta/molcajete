@@ -28,11 +28,11 @@ fn things(count: usize) -> String {
     format!("{count} {}", if count == 1 { "thing" } else { "things" })
 }
 
-/// "Deleted in 27 days", "Deleted within a day".
+/// "27 days left", "Less than a day left".
 fn left_words(entry: &Entry, now: u64) -> String {
     match entry.days_left(now) {
-        0 | 1 if entry.deleted_at() <= now + 86400 => "Deleted within a day".into(),
-        days => format!("Deleted in {days} days"),
+        0 | 1 if entry.deleted_at() <= now + 86400 => "Less than a day left".into(),
+        days => format!("{days} days left"),
     }
 }
 
@@ -178,8 +178,8 @@ mod tests {
             refresh: None,
             folder: Default::default(),
         };
-        assert_eq!(left_words(&entry, entry.trashed), "Deleted in 30 days");
-        assert_eq!(left_words(&entry, entry.deleted_at() - 3600), "Deleted within a day");
-        assert_eq!(left_words(&entry, entry.deleted_at() - 86400 - 1), "Deleted in 2 days");
+        assert_eq!(left_words(&entry, entry.trashed), "30 days left");
+        assert_eq!(left_words(&entry, entry.deleted_at() - 3600), "Less than a day left");
+        assert_eq!(left_words(&entry, entry.deleted_at() - 86400 - 1), "2 days left");
     }
 }

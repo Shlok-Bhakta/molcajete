@@ -55,6 +55,9 @@ mod view;
 /// fit under its filters.
 const COLUMNS: usize = 5;
 const ADD_COLUMNS: usize = 6;
+/// As many of them would be under a small video in the corner (labwc's
+/// region "corner", from 65% of the way across).
+const UNDER_VIDEO: usize = 2;
 /// A row of the Add page's smaller tiles.
 const ADD_ROW_H: f32 = 224.;
 /// A row of results: a 190 tall tile and two lines of text under it.
@@ -192,6 +195,8 @@ pub struct Search {
     pages: u32,
     reading_more: bool,
     placed: bool,
+    /// A small video is in the corner: the rows are shorter, clear of it.
+    narrow: bool,
 }
 
 /// The last search of each scope, kept when the page is closed so it comes
@@ -257,12 +262,27 @@ impl Search {
             pages: 0,
             reading_more: false,
             placed: false,
+            narrow: false,
         }
+    }
+
+    /// Tiles in a row across the whole page, which is what they are sized by.
+    fn across(&self) -> usize {
+        if self.scope == Scope::Add { ADD_COLUMNS } else { COLUMNS }
     }
 
     /// Tiles in a row.
     fn columns(&self) -> usize {
-        if self.scope == Scope::Add { ADD_COLUMNS } else { COLUMNS }
+        self.across() - if self.narrow { UNDER_VIDEO } else { 0 }
+    }
+
+    /// Keeps clear of a small video in the corner, which is over everything
+    /// here, or takes its place again.
+    pub(super) fn beside_video(&mut self, narrow: bool) {
+        if self.narrow != narrow {
+            self.narrow = narrow;
+            self.keep_in_view();
+        }
     }
 
     /// Where the rows start: under the field, and under the Add page's filters.
@@ -324,15 +344,23 @@ impl Search {
         self.focus = focus;
         self.chip = None;
         self.chip_ring.focus_at(None::<usize>, Instant::now());
-        // Keep the focused row on screen, with the row after it when there
-        // is one. Focus is only in the results with the keyboard down.
+        self.keep_in_view();
+    }
+
+    /// Keeps the focused row on screen, with the row after it when there is
+    /// one. Focus is only in the results with the keyboard down.
+    fn keep_in_view(&mut self) {
         let lines = self.lines();
-        let row = focus.map_or(0, |index| self.place(&lines, index).0);
+        let row = self.focus.map_or(0, |index| self.place(&lines, index).0);
         let end = (row + 1).min(lines.len().saturating_sub(1));
         let mut top = self.top_row.min(row);
         let room = RESULTS_BOTTOM - self.results_top();
         while top < row && height(&lines[top..=end]) > room {
             top += 1;
+        }
+        // Rows that have grown longer can all fit further up.
+        while top > 0 && height(&lines[top - 1..]) <= room {
+            top -= 1;
         }
         self.top_row = top;
         let to = if top == 0 { 0. } else { height(&lines[..top]) + ROW_GAP };
@@ -351,10 +379,11 @@ impl Search {
         fn kind(item: &Item) -> &str {
             item.media.as_ref().map_or("", |media| media.kind.as_str())
         }
+        let columns = self.columns();
         // The Add page's results are one group, unnamed.
         if self.scope == Scope::Add {
             let all = 0..self.results.len();
-            return all.step_by(ADD_COLUMNS).map(|start| Line { items: start..(start + ADD_COLUMNS).min(self.results.len()), heading: None, tiles: ADD_ROW_H }).collect();
+            return all.step_by(columns).map(|start| Line { items: start..(start + columns).min(self.results.len()), heading: None, tiles: ADD_ROW_H }).collect();
         }
         let more = self.more_at();
         let here = &self.results[..more];
@@ -370,10 +399,10 @@ impl Search {
         };
         let mut lines = Vec::new();
         for (group, name, named) in [(0..split, name, both), (split..more, "Episodes", both), (more..self.results.len(), NOT_HERE, true)] {
-            for start in group.clone().step_by(COLUMNS) {
+            for start in group.clone().step_by(columns) {
                 lines.push(Line {
                     tiles: ROW_H,
-                    items: start..(start + COLUMNS).min(group.end),
+                    items: start..(start + columns).min(group.end),
                     heading: (named && start == group.start).then_some(name),
                 });
             }
@@ -646,7 +675,7 @@ fn add_line(found: &crate::requests::api::Found) -> String {
     line.extend(found.year.clone());
     line.extend(found.rating.map(|rating| format!("★ {rating:.1}")));
     let state = match found.state {
-        State::New | State::Declined | State::Failed => None,
+        State::New | State::Declined | State::Failed | State::Gone => None,
         State::Pending => Some("Asked for"),
         State::Processing => Some("On its way"),
         State::Partial => Some("Partly here"),
@@ -870,6 +899,7 @@ impl Home {
         if !typing && !search.results.is_empty() {
             search.focus = Some(0);
         }
+        search.beside_video(self.screen.small || self.screen.small_video);
         self.search = Some(search);
         if ask {
             self.ask();
@@ -1408,7 +1438,7 @@ impl Home {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLUMNS, Looking, Nav, Scope, Search, append, rank};
+    use super::{COLUMNS, Looking, Nav, Scope, Search, UNDER_VIDEO, append, rank};
     use crate::library::{self, Item};
     use serde_json::json;
 
@@ -1598,6 +1628,22 @@ mod tests {
         let mut empty = Search::new(Scope::Jellyfin, Vec::new());
         empty.show_everything();
         assert!(matches!(empty.looking, Looking::Idle), "nothing to show yet: it asks for a name");
+    }
+
+    #[test]
+    fn a_video_in_the_corner_is_given_room() {
+        // Shorter rows while it is there; focus stays on what it was on, in
+        // view.
+        let mut beside = Search::new(Scope::Jellyfin, found(&["Movie"; 20]));
+        beside.show_everything();
+        beside.move_to(Some(4));
+        let size = beside.across();
+        beside.beside_video(true);
+        assert_eq!((beside.columns(), beside.across(), beside.focus), (COLUMNS - UNDER_VIDEO, size, Some(4)));
+        assert_eq!(beside.place(&beside.lines(), 4), (1, 1));
+        beside.move_to(Some(19));
+        beside.beside_video(false);
+        assert_eq!((beside.columns(), beside.focus, beside.top_row), (COLUMNS, Some(19), 1));
     }
 
     #[test]

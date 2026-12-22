@@ -14,7 +14,7 @@ use discover::{Episode, Season};
 pub const OPEN: Duration = motion::ENTER;
 pub const CLOSE: Duration = motion::LEAVE;
 /// Seasons and similar posters that fit across the page.
-pub const SEASONS_ACROSS: usize = 7;
+pub const SEASONS_ACROSS: usize = 9;
 pub const LIKE_ACROSS: usize = 10;
 pub const EPISODES_ACROSS: usize = 5;
 /// How often Jellyseerr is asked to look at Jellyfin again while a title's
@@ -170,7 +170,7 @@ impl TitlePage {
         self.episodes.get(&self.season_number()?)
     }
 
-    fn episode_list(&self) -> &[Episode] {
+    pub fn episode_list(&self) -> &[Episode] {
         match self.season_episodes() {
             Some(Ok(list)) => list,
             _ => &[],
@@ -208,10 +208,10 @@ impl TitlePage {
         What::Episode { show, season: episode.season, number: episode.number, aired: episode.aired.clone() }
     }
 
-    /// What Watch says: "Watch now", "Watch S1 E1".
+    /// What Watch says: "Watch now", "Watch S1:E1".
     pub fn watch_words(&self) -> String {
         match self.to_watch() {
-            Some(What::Episode { season, number, .. }) => format!("Watch S{season} E{number}"),
+            Some(What::Episode { season, number, .. }) => format!("Watch S{season}:E{number}"),
             _ => "Watch now".into(),
         }
     }
@@ -252,7 +252,8 @@ impl TitlePage {
             return format!("{verb}{again}");
         }
         match self.chosen.as_slice() {
-            [] => "Tick a season below".into(),
+            // A goes down to them.
+            [] => format!("{verb}…"),
             [one] => format!("{verb} season {one}"),
             all if all.len() == info.seasons.len() => format!("{verb} all {} seasons", all.len()),
             some => format!("{verb} {} seasons", some.len()),
@@ -419,10 +420,11 @@ impl Requests {
         let first = page.info.is_none();
         let open = info.open_seasons();
         // Every season still open starts ticked, unless its episodes can be
-        // watched streamed (then none is downloaded unless ticked); later
-        // reads keep the ticks, less what can no longer be asked for.
+        // watched streamed and there are several (then none is downloaded
+        // unless ticked); later reads keep the ticks, less what can no
+        // longer be asked for.
         if first {
-            page.chosen = if page.stream.is_some() { Vec::new() } else { open };
+            page.chosen = if page.stream.is_some() && open.len() > 1 { Vec::new() } else { open };
         } else {
             page.chosen.retain(|season| open.contains(season));
         }
@@ -603,7 +605,14 @@ impl Requests {
                     Button::Request => match page.request() {
                         // Which size first (quality.rs).
                         Some(details) => self.open_popup(Popup::Quality { details: Box::new(details), stream: false, choice: 0 }),
-                        None => self.say("Tick the seasons to download first", false),
+                        // Nothing ticked: down to what can be.
+                        None => {
+                            if let Some(page) = self.title_mut() {
+                                page.season = page.seasons().iter().position(|season| season.state.requestable()).unwrap_or(0);
+                                page.row = Row::Seasons;
+                            }
+                            self.say("Tick the seasons you want", false);
+                        }
                     },
                     Button::Open => {
                         if let Some(id) = page.info.as_ref().and_then(|info| info.details.jellyfin_id.clone()) {
@@ -740,12 +749,15 @@ mod tests {
             page.nav(Nav::Right, false);
         }
         page.nav(Nav::Select, false);
-        assert_eq!(page.title().unwrap().request_words(), "Tick a season below");
-        // Nothing ticked: Request asks for nothing.
+        assert_eq!(page.title().unwrap().request_words(), "Request…");
+        // Nothing ticked: Request asks for nothing, and goes to the first
+        // that can be.
         page.nav(Nav::Up, false);
         page.nav(Nav::Right, false);
         page.nav(Nav::Select, false);
         assert!(!page.pages[0].busy);
+        assert_eq!((page.title().unwrap().row, page.title().unwrap().season), (Row::Seasons, 3));
+        page.nav(Nav::Up, false);
         // A later read keeps the ticks, less what is no longer open.
         page.pages[0].chosen = vec![3, 4];
         page.update(Update::Info(id, Ok(info("tv"))));
@@ -784,8 +796,8 @@ mod tests {
         page.update(Update::Streaming(StreamTags { movie: Some(7), tv: Some(3) }));
         let title = page.title().unwrap();
         assert_eq!(title.buttons()[..3], [Button::Open, Button::Watch, Button::Request]);
-        // Nothing is downloaded unless it is ticked.
-        assert_eq!((title.watch_words(), title.request_words()), ("Watch S1 E1".to_string(), "Tick a season below".to_string()));
+        // The one season still open starts ticked.
+        assert_eq!((title.watch_words(), title.request_words()), ("Watch S1:E1".to_string(), "Download season 4".to_string()));
     }
 
     #[test]

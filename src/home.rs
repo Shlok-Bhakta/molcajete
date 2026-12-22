@@ -40,7 +40,7 @@ mod view;
 mod watching;
 
 pub(crate) use connect::qr_view;
-pub(crate) use corner::clock_over_art;
+pub(crate) use corner::{CLOCK_TOP, clock_over_art};
 
 use std::{
     sync::{
@@ -103,7 +103,10 @@ pub(crate) const FADE_TIME: Duration = motion::ENTER;
 /// How many shelf names the list on the left shows at once, and the
 /// height of each one's row. More than that scroll.
 const NAMES_SHOWN: usize = 7;
-const NAME_ROW: f32 = 64.;
+const NAME_ROW: f32 = 58.;
+/// Where the list of shelf names ends, clear of the tallest logo under it:
+/// it stays there whatever the title is, or it would jump from tile to tile.
+const NAMES_BOTTOM: f32 = 526.;
 
 /// Names for the shelves remembered between starts (`jellyfin::kept_shelves`).
 const KEPT_LISTS: &str = "lists";

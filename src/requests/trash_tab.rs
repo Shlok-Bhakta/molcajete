@@ -20,6 +20,15 @@ impl TrashWhat {
             TrashWhat::All => &["Delete everything in it", "Cancel"],
         }
     }
+
+    /// The choice it opens on: what is deleted here is gone for good, so one
+    /// press too many deletes nothing.
+    fn start(&self) -> usize {
+        match self {
+            TrashWhat::One(_) => 0,
+            TrashWhat::All => 1,
+        }
+    }
 }
 
 enum Job {
@@ -56,7 +65,8 @@ impl Requests {
                     Some(entry) => TrashWhat::One(entry.folder.clone()),
                     None => TrashWhat::All,
                 };
-                self.open_popup(Popup::Trash { what, choice: 0 });
+                let choice = what.start();
+                self.open_popup(Popup::Trash { what, choice });
             }
             Nav::Back | Nav::Left => self.in_tab = false,
             _ => {}
@@ -188,7 +198,7 @@ mod tests {
         assert!(page.popup.is_none());
         page.trash = Some(vec![entry("Brave", 1), entry("Bolt", 1)]);
         let _ = page.nav(Nav::Select, false);
-        assert_eq!(page.popup, Some(Popup::Trash { what: TrashWhat::All, choice: 0 }));
+        assert_eq!(page.popup, Some(Popup::Trash { what: TrashWhat::All, choice: 1 }));
         let _ = page.nav(Nav::Back, false);
         let _ = page.nav(Nav::Down, false);
         let _ = page.nav(Nav::Down, false);

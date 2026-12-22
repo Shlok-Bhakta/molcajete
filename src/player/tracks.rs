@@ -28,9 +28,25 @@ impl PlayerView {
         column_of(&self.tracks, column).into_iter().map(|track| (track, track.map_or("Off", |track| label(track).map_or("", String::as_str)))).collect()
     }
 
+    /// At most this many tracks show, so the panel ends above the subtitles
+    /// and what is chosen shows on them; each list scrolls.
+    pub(super) fn tracks_that_fit(&self) -> usize {
+        if self.lacks_english() { 4 } else { 5 }
+    }
+
+    /// Scrolls each list to what is focused in it.
+    fn scroll_tracks(&mut self) {
+        let (counts, fits) = ([self.column(0).len(), self.column(1).len()], self.tracks_that_fit());
+        let Some(panel) = &mut self.panel else { return };
+        for column in 0..2 {
+            panel.first[column] = scrolled(panel.first[column], panel.row[column], counts[column], fits);
+        }
+    }
+
     /// Opens the audio and subtitle panel at the current subtitle track.
     pub fn open_tracks(&mut self) {
         self.panel = Some(opened(&self.tracks, Instant::now()));
+        self.scroll_tracks();
         self.closed_panel = None;
         self.panel_shown.show_at(Instant::now());
         self.scrub = None;
@@ -46,8 +62,9 @@ impl PlayerView {
 
     /// A press while the panel is open: what was chosen, when something was.
     pub fn tracks_nav(&mut self, nav: Nav, held: bool) -> Option<Chosen> {
-        let panel = self.panel.as_mut()?;
-        match panel_press(panel, &mut self.tracks, nav, held, Instant::now()) {
+        let pressed = panel_press(self.panel.as_mut()?, &mut self.tracks, nav, held, Instant::now());
+        self.scroll_tracks();
+        match pressed {
             PanelPress::Moved => None,
             PanelPress::Close => {
                 self.close_tracks();
@@ -107,7 +124,16 @@ fn chosen_row(tracks: &[Track], column: usize) -> usize {
 fn opened(tracks: &[Track], now: Instant) -> Panel {
     let column = if tracks.iter().any(|track| !track.audio) || !tracks.iter().any(|track| track.audio) { 1 } else { 0 };
     let row = [chosen_row(tracks, 0), chosen_row(tracks, 1)];
-    Panel { column, row, touched: now, timing: false, ring: Highlight::at((column, row[column]), motion::QUICK) }
+    Panel { column, row, first: [0; 2], touched: now, timing: false, ring: Highlight::at((column, row[column]), motion::QUICK) }
+}
+
+/// The first of `count` tracks to show with room for `fits`, from `first`
+/// before: no further than brings `row` into view. The rows under the list
+/// (`row` past its end) leave it where it is, so that the ticked track is
+/// still there.
+pub(super) fn scrolled(first: usize, row: usize, count: usize, fits: usize) -> usize {
+    let first = if row < count { first.clamp((row + 1).saturating_sub(fits), row) } else { first };
+    first.min(count.saturating_sub(fits))
 }
 
 /// What a press on the open panel did.
@@ -210,6 +236,22 @@ mod tests {
         // Nothing at all: on the subtitles, with only Off.
         assert_eq!(column_of(&[], 1), [None]);
         assert_eq!(opened(&[], Instant::now()).column, 1);
+    }
+
+    #[test]
+    fn a_list_scrolls_only_as_far_as_it_must() {
+        // It opens with the ticked track in view, and moving within what
+        // shows moves nothing.
+        assert_eq!(scrolled(0, 12, 28, 5), 8);
+        assert_eq!(scrolled(8, 9, 28, 5), 8);
+        assert_eq!(scrolled(8, 7, 28, 5), 7);
+        // Round from the top to the rows under it: the list stays.
+        assert_eq!(scrolled(0, 29, 28, 5), 0);
+        assert_eq!(scrolled(8, 28, 28, 5), 8);
+        assert_eq!(scrolled(0, 27, 28, 5), 23);
+        // Fewer than fit, and none.
+        assert_eq!(scrolled(3, 1, 3, 5), 0);
+        assert_eq!(scrolled(0, 0, 0, 5), 0);
     }
 
     #[test]

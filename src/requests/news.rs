@@ -23,9 +23,9 @@ impl Requests {
                 for page in &mut self.pages {
                     let could = page.stream.is_some();
                     page.stream = tags.of(page.key().0);
-                    // Where episodes can be watched streamed, no season is
-                    // downloaded unless it is ticked.
-                    if !could && page.stream.is_some() {
+                    // Where episodes can be watched streamed, no season of
+                    // several is downloaded unless it is ticked.
+                    if !could && page.stream.is_some() && page.chosen.len() > 1 {
                         page.chosen.clear();
                     }
                     page.settle();

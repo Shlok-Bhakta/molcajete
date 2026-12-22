@@ -370,6 +370,7 @@ impl Home {
             match nav {
                 Nav::Select => match view.scrub.take() {
                     Some(at) => seek(view, at),
+                    None if view.late_for_scrub() => {}
                     None => {
                         jellyfin::player_command(json!(["cycle", "pause"]));
                         if demo {
@@ -583,6 +584,7 @@ impl Home {
                     jellyfin::player_command(serde_json::json!(["seek", at, "absolute+exact"]));
                     view.seeked(at);
                     view.scrub = None;
+                    view.settled_at = Some(Instant::now());
                     cx.notify();
                 }
             });

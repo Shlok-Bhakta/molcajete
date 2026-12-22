@@ -320,7 +320,8 @@ any signed-in Jellyfin app, open your profile, then Quick Connect, and enter
 it. The home screen then shows Continue watching, Next up and Recently added
 from your server (`http://localhost:8096`, or set `MOLCAJETE_JELLYFIN`),
 followed by one shelf per library (Shows, Movies...) with every series and
-movie in it, sorted by name. After a restart (every update) these shelves
+movie in it, sorted by name. An episode already started is under Continue
+watching alone, not Next up too. After a restart (every update) these shelves
 show at once as they were last time, kept per user in
 `~/.cache/molcajete/shelves-*.json`, and the server's answer replaces them.
 Until the server answers (Jellyfin still starting after a boot, say),
@@ -351,7 +352,8 @@ puts the keyboard away, then goes from the results back to the text field,
 then leaves the page. Each search keeps its own last text, which is still
 there when it is opened again. `MOLCAJETE_PREVIEW_SEARCH=games` (or
 `apps`, `jellyfin`, `add`, or a library's name such as `Shows`) opens one at
-start, for screenshots.
+start, for screenshots. While a small video is in the corner the rows are
+shorter, clear of it.
 Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
@@ -499,16 +501,17 @@ it is about and who made it. Under that:
   there is one ("Downloading  62%  ·  12.5 MB/s  ·  4 min left"), read again
   every few seconds. A movie still to come out says when it does.
 - **Watch**, where the server can stream (below): a movie, or a show's
-  first episode out in the season focused (*Watch S1 E1*). It plays in
+  first episode out in the season focused (*Watch S1:E1*). It plays in
   about twenty seconds, and nothing is kept on disk.
 - **Episodes:** under a show's row of seasons, the focused season's
   episodes, each with its picture and name. A on one watches it, streamed,
   the same way; one not out yet says when it is.
 - **Request**, for a movie; for a show, **Request all 5 seasons**, or as many
   as are ticked in the row of seasons. Where the server can stream it reads
-  **Download**, and no season starts ticked (seasons are only ever
-  downloaded, never streamed); otherwise every season that can still be
-  asked for starts ticked. A on a season ticks or unticks it. Seasons in
+  **Download**, and with several seasons none starts ticked (seasons are only
+  ever downloaded, never streamed): **Download…** goes down to them.
+  Otherwise every season that can still be asked for starts ticked. A on a
+  season ticks or unticks it. Seasons in
   Jellyfin, on their way or asked for say so and cannot be ticked. Specials
   are left out.
 - **Open in Jellyfin** once some of it is there, **Approve** and **Decline**

@@ -104,8 +104,12 @@ impl PlayerView {
         let scrubbing = self.scrubbing.value_at(now);
         let preview = (scrubbing > 0.).then(|| self.scrub.unwrap_or(self.last_scrub)).map(|at| {
             let frame = self.preview.as_ref().filter(|(when, _)| (when - at).abs() < 15.).map(|(_, path)| path.clone());
-            let card_w = 360.;
-            let left = (knob_x - card_w / 2.).clamp(0., bar_width - card_w);
+            // The picture stays over the bar; the time alone stays over the
+            // knob, which can be at either end.
+            let (card_w, left) = match frame {
+                Some(_) => (360., (knob_x - 180.).clamp(0., bar_width - 360.)),
+                None => (180., knob_x - 90.),
+            };
             div()
                 .absolute()
                 .bottom(u(40. - 12. * (1. - scrubbing)))
@@ -139,7 +143,7 @@ impl PlayerView {
         } else {
             vec![(&[Button::A][..], if self.paused { "play" } else { "pause" })]
         };
-        items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], "chapters"), (&[Button::X], "audio and subtitles")]);
+        items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], if self.media.chapters.is_empty() { "a minute" } else { "chapters" }), (&[Button::X], "audio and subtitles")]);
         if self.shrinks {
             items.push((&[Button::Y][..], "in the corner"));
         }
@@ -162,7 +166,9 @@ impl PlayerView {
             .size_full()
             // Shade top and bottom so the controls read over any picture.
             .child(div().absolute().top_0().left_0().w_full().h(u(420.)).child(shade(180., 1., 0.5, 0.35)).child(shade(180., 0.8, 0.6, 0.)))
-            .child(div().absolute().bottom_0().left_0().w_full().h(u(440.)).child(shade(0., 1., 0.6, 0.45)).child(shade(0., 0.88, 0.7, 0.)))
+            // The one at the bottom ends below the subtitles, which are up
+            // out of its way: it is drawn over them.
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(290.)).child(shade(0., 1., 0.6, 0.6)).child(shade(0., 0.9, 0.7, 0.)))
             .child(
                 div()
                     .absolute()
@@ -471,21 +477,26 @@ impl PlayerView {
         if lacks && !on {
             hints.push((&[crate::icons::Button::Y][..], "English when it's out"));
         }
-        // At most this many rows show, so the panel ends above the subtitles
-        // and what is chosen shows on them; the list scrolls to keep the
-        // focus in view.
-        let fits = if lacks { 4 } else { 5 };
+        let fits = self.tracks_that_fit();
         let column = |index: usize, heading: &str| {
             let rows = self.column(index);
             let count = rows.len();
-            let focus = panel.row[index].min(rows.len().saturating_sub(1));
-            let first = focus.saturating_sub(fits - 1).min(rows.len().saturating_sub(fits));
+            let first = super::tracks::scrolled(panel.first[index], panel.row[index], count, fits);
             div()
                 .flex()
                 .flex_col()
                 .gap(u(8.))
                 .w(u(if index == 0 { 460. } else { 540. }))
-                .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).pb(u(10.)).child(heading.to_string()))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_end()
+                        .pb(u(10.))
+                        .text_color(rgb(SUBTEXT))
+                        .child(div().text_size(u(28.)).child(heading.to_string()))
+                        .children((first > 0).then(|| div().pr(u(20.)).text_size(u(24.)).child(format!("{first} above")))),
+                )
                 .children(rows.into_iter().enumerate().skip(first).take(fits).map(|(row, (track, label))| {
                     let selected = match track {
                         Some(track) => track.selected,
@@ -555,7 +566,7 @@ impl PlayerView {
                     90.,
                     linear_color_stop(hsla(0., 0., 0., 0.), 0.),
                     // The subtitles still read under it.
-                    linear_color_stop(hsla(0., 0., 0., 0.5), 0.45),
+                    linear_color_stop(hsla(0., 0., 0., 0.35), 0.45),
                 ))
                 .child(
                     // The quick settings panel's look: true black with a

@@ -91,7 +91,7 @@ impl Hdr {
     pub fn words(&self) -> String {
         match self {
             Hdr::NoScreen => "This screen doesn't support HDR".into(),
-            Hdr::NoCompositor(name) => format!("{name} isn't set up to send it"),
+            Hdr::NoCompositor(name) => format!("This machine isn't set up to send it ({name})"),
             Hdr::CompositorOnly(name) => format!("{name} has colour management, but HDR can't be turned on from here"),
             Hdr::Unknown => "Couldn't ask the compositor whether it can".into(),
         }
@@ -445,7 +445,7 @@ mod tests {
         assert!(!edid_hdr(&sdr));
         assert!(!edid_hdr(&S85F[..128]));
         assert!(!edid_hdr(&[]));
-        assert_eq!(Hdr::NoCompositor("labwc".into()).words(), "labwc isn't set up to send it");
+        assert_eq!(Hdr::NoCompositor("labwc".into()).words(), "This machine isn't set up to send it (labwc)");
     }
 
     #[test]

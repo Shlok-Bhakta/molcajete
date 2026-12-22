@@ -119,11 +119,12 @@ impl Home {
             .gap(u(40.))
             .child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title()))
             .child(field)
-            .child(div().flex_none().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(crate::clock::now()));
+            // Not in line with the field, but where every page has it.
+            .child(div().flex_none().self_start().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(crate::clock::now()));
 
         // Each tile is 16:9 inside its 6 padding and 4 ring, like on the home screen.
         let gap = 28.;
-        let columns = search.columns() as f32;
+        let columns = search.across() as f32;
         let w = (1728. - gap * (columns - 1.)) / columns;
         let h = (w - 20.) * 9. / 16. + 20.;
         let tile = |index: usize, item: &Item| {
@@ -169,9 +170,9 @@ impl Home {
                 .flex()
                 .flex_col()
                 .gap(u(6.))
-                .opacity(0.55 + 0.45 * focus)
                 .child(
                     div()
+                        .opacity(0.55 + 0.45 * focus)
                         .w(u(w))
                         .h(u(h))
                         .p(u(6.))
@@ -186,6 +187,9 @@ impl Home {
                         .flex()
                         .flex_col()
                         .line_height(gpui::relative(1.25))
+                        // Read from the sofa: the words dim less than the
+                        // picture does.
+                        .opacity(0.8 + 0.2 * focus)
                         .child(
                             div()
                                 .text_size(u(26.))
@@ -194,10 +198,12 @@ impl Home {
                                 .tails(u(26.))
                                 .child(item.title.clone()),
                         )
-                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().tails(u(20.)).child(item.line.clone())),
+                        .child(div().text_size(u(22.)).text_color(mix(OVERLAY, SUBTEXT, focus)).truncate().tails(u(22.)).child(item.line.clone())),
                 )
         };
 
+        // Where the row after the last whole one starts, and where it is black.
+        let mut peek = None;
         let body = if search.results.is_empty() {
             search.drawn.set(0);
             let what = match &search.scope {
@@ -242,14 +248,16 @@ impl Home {
                 .child(icons::line(hint, u(30.), rgb(if matches!(search.looking, Looking::Failed(_)) { RED } else { SUBTEXT })).max_w(u(1400.)))
                 .into_any_element()
         } else {
-
-            // Only the rows that fit in full: above the keyboard while it is up.
+            // The rows that fit in full: above the keyboard while it is up.
             let room = if self.keyboard.is_some() { ABOVE_KEYBOARD } else { RESULTS_BOTTOM } - search.results_top();
             let lines = search.lines();
             let start = search.top_row.min(lines.len().saturating_sub(1));
             let shown = (start + 1..=lines.len()).take_while(|&end| height(&lines[start..end]) <= room).last().unwrap_or(start + 1);
-            // The rows above scroll away out of sight; the ones below are
-            // drawn once they fit, and stay while they scroll out below.
+            // The next one peeks out from under them, fading into black: it
+            // says there is more.
+            peek = (shown < lines.len()).then(|| (height(&lines[start..shown]) + ROW_GAP, room));
+            // The rows above scroll away out of sight, and so do the ones
+            // below.
             let scroll = search.scroll.value_at(now);
             let mut top = 0.;
             let still_in_view = lines
@@ -260,10 +268,7 @@ impl Home {
                     inside
                 })
                 .count();
-            // Partly shown rows only while scrolling, fading out as it lands:
-            // at rest only whole ones.
-            let count = if search.scroll.moving_at(now) { shown.max(still_in_view) } else { shown };
-            let partial = search.scroll.left_at(now);
+            let count = shown.max(still_in_view);
             if count > search.drawn.get() {
                 search.grew.set((search.drawn.get(), now));
             }
@@ -282,7 +287,7 @@ impl Home {
                 let index = index + first;
                 div()
                     .flex_none()
-                    .opacity(if index >= shown { partial } else if index >= grew_from { grown } else { 1. })
+                    .opacity(if index >= grew_from { grown } else { 1. })
                     .h(u(line.height()))
                     .flex()
                     .flex_col()
@@ -315,7 +320,11 @@ impl Home {
                 .gap(u(32.))
                 .child(header)
                 .children(chips)
-                .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                .child(div().relative().flex_1().min_h_0().overflow_hidden().child(body).children(peek.map(|(from, room)| {
+                    let black = |opacity: f32| gpui::black().opacity(opacity);
+                    let shade = div().h(u((room - from).max(0.))).bg(linear_gradient(180., linear_color_stop(black(0.35), 0.), linear_color_stop(black(1.), 1.)));
+                    div().absolute().top(u(from.min(room))).left_0().w_full().bottom_0().flex().flex_col().child(shade).child(div().flex_1().bg(black(1.)))
+                })))
                 .into_any_element(),
             arrived,
         ))

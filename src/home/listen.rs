@@ -30,6 +30,10 @@ impl Home {
         if !self.screen.home_in_front() && !self.quick_over() {
             self.put_quick_away();
         }
+        let small = self.screen.small || self.screen.small_video;
+        if let Some(search) = &mut self.search {
+            search.beside_video(small);
+        }
         self.settle_quick_app();
         self.settle_opening();
         self.sync_sharp();
