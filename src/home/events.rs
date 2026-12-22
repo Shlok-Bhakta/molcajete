@@ -204,6 +204,7 @@ impl Home {
             Event::Status(status) => self.on_status(status, cx),
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::Level(asked, audio) => self.on_level(&asked, audio),
+            Event::Voice(call) => self.on_voice(call, cx),
             Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),
             Event::Leftovers(number, item, found) => self.on_leftovers(number, *item, found),
             Event::LeftoversEnded(number, item, at) => self.on_leftovers_ended(number, *item, at),

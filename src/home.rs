@@ -24,6 +24,7 @@ mod ribbon;
 mod search;
 mod settings;
 mod sleep;
+pub(crate) mod talking;
 mod trashing;
 mod video;
 mod view;
@@ -231,6 +232,8 @@ pub struct Home {
     over: Option<WindowHandle<over::OverView>>,
     over_opening: bool,
     level: Option<over::Level>,
+    /// The Discord call and the window that shows it (talking.rs).
+    talking: talking::Talking,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
     /// Until when anything coming forward is undone (see `STAY_HOME`).
@@ -410,6 +413,8 @@ enum Event {
     /// The volume, for the level shown over anything, by its `alive` flag
     /// (over.rs).
     Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
+    /// The call Discord is in, as it changes (discord/voice.rs).
+    Voice(Option<crate::discord::voice::Call>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
     Cast(crate::dial::Cast),
     /// Cast number `u64`'s YouTube (its helper, so its Chrome) has ended,
@@ -594,6 +599,7 @@ impl Home {
             over: None,
             over_opening: false,
             level: None,
+            talking: talking::Talking::saved(),
             handed_over: None,
             stay_home,
             leave_steam: None,
@@ -655,6 +661,8 @@ impl Home {
         games::watch(home.events.clone());
         let events = home.events.clone();
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
+        let events = home.events.clone();
+        crate::discord::voice::listen(move |call| events.unbounded_send(Event::Voice(call)).is_ok());
         home.open_previews(cx);
         home
     }

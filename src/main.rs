@@ -7,6 +7,7 @@ mod choices;
 mod cursor;
 mod detail;
 mod dial;
+mod devtools;
 mod discord;
 mod english;
 #[cfg(test)]

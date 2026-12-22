@@ -61,6 +61,7 @@ impl Home {
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
+        self.sync_talking(cx);
         // Not seen while away, nor on the update that brings the
         // home screen back: those changes go straight in place.
         self.place_running_games(!was_shown || !shown(&self.screen));
@@ -196,6 +197,7 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         self.sync_over(cx);
+        self.sync_talking(cx);
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::home::talking::Show;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -15,11 +17,13 @@ pub struct Prefs {
     pub tv_wake: bool,
     /// The TV goes off when this machine sleeps or turns off.
     pub tv_with_sleep: bool,
+    /// How much of a Discord call is shown over games.
+    pub talking: Show,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true }
+        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default() }
     }
 }
 
@@ -78,6 +82,10 @@ pub fn save_tv(wake: bool, with_sleep: bool) {
     });
 }
 
+pub fn save_talking(show: Show) {
+    change(|prefs| prefs.talking = show);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +99,7 @@ mod tests {
         // Kept from before the TV's choices: they start on.
         let old = parse(r#"{"sounds": false}"#);
         assert!(old.tv_wake && old.tv_with_sleep);
+        assert_eq!(parse(r#"{"talking": "everyone"}"#), Prefs { talking: Show::Everyone, ..Prefs::default() });
         assert_eq!(parse(r#"{"tv_wake": false}"#), Prefs { tv_wake: false, ..Prefs::default() });
     }
 
