@@ -73,7 +73,7 @@ impl Home {
     /// window (`late`) lands on it now: it stays behind, with its tile on
     /// the Home row, and the video plays on. Whether it was one.
     pub(super) fn leave_behind(&mut self, late: &windows::Window, cx: &mut Context<Self>) -> bool {
-        let Some(handle) = self.player.filter(|_| self.video_asked == self.launches && !self.on_desktop() && self.corner.is_none()) else { return false };
+        let Some(handle) = self.player.filter(|_| self.video_asked == Some(self.launches) && !self.on_desktop() && self.corner.is_none()) else { return false };
         windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
         let name = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window.as_ref().is_some_and(|find| find.finds(late))).map(|item| item.title.clone());
         let name = name.or_else(|| Some(late.title.clone()).filter(|title| !title.is_empty())).unwrap_or_else(|| "An app".into());
@@ -165,7 +165,7 @@ impl Home {
             aside.paused = true;
         }
         self.stay_home = None;
-        self.video_asked = self.launches;
+        self.video_asked = Some(self.launches);
         if self.corner.is_some() {
             return self.grow_video(true, cx);
         }

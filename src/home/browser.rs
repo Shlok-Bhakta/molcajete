@@ -114,6 +114,7 @@ impl Home {
             // over the cast.
             self.stay_home = None;
             self.leave_steam = None;
+            self.video_asked = None;
         }
         if crate::dry_launch() {
             return eprintln!("molcajete: would restart YouTube for a cast: {command:?}");

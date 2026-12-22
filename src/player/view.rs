@@ -254,7 +254,7 @@ impl PlayerView {
         let skip = self.skip.as_ref()?;
         let pop = skip.pop.value_at(now);
         let u = |x: f32| px(x * k);
-        let pill = if skip.done { div() } else { mouse::presses(div(), Nav::Select, cx) };
+        let pill = if skip.done || self.panel.is_some() { div() } else { mouse::presses(div(), Nav::Select, cx) };
         Some(
             pill
                 .absolute()
@@ -321,9 +321,9 @@ impl PlayerView {
                 )
             }));
         let asks = self.unattended.then(|| div().text_size(u(36.)).text_color(rgb(TEXT)).child("Still watching?"));
+        let card = if self.panel.is_some() { div() } else { mouse::presses(div(), Nav::Select, cx) };
         Some(
-            mouse::presses(div(), Nav::Select, cx)
-                .absolute()
+            card.absolute()
                 .right(u(120.))
                 .bottom(u(90. + lift - POP_RISE * (1. - pop)))
                 .opacity(pop * fade)

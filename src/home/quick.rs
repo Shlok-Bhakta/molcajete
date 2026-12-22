@@ -325,6 +325,11 @@ impl Home {
         self.quick_nav(if up { Nav::Right } else { Nav::Left }, cx);
     }
 
+    /// Whether A is asked for a second time.
+    pub(super) fn quick_asks(&self) -> bool {
+        self.quick.as_ref().is_some_and(|quick| quick.confirm.is_some())
+    }
+
     /// Mute with the panel up: on its own row too.
     pub(super) fn quick_mute(&mut self, cx: &mut Context<Self>) {
         if let Some(quick) = &mut self.quick {
@@ -571,17 +576,34 @@ impl Home {
         let Some(quick) = self.quick.as_mut() else { return };
         let Some(row) = quick.rows().get(index).copied() else { return };
         let Some(audio) = quick.audio.as_ref() else { return };
-        let at = match row {
-            Row::Volume => audio.volume,
-            Row::Mic => audio.mics.volume,
+        let (at, muted) = match row {
+            Row::Volume => (audio.volume, audio.muted),
+            Row::Mic => (audio.mics.volume, audio.mics.muted),
             Row::Phone => match quick.phone() {
-                Some(phone) => phone.volume,
+                Some(phone) => (phone.volume, false),
                 None => return,
             },
             _ => return,
         };
+        let now = Instant::now();
         if quick.row != row {
-            (quick.row, quick.moved_at, quick.confirm) = (row, Instant::now(), None);
+            (quick.row, quick.moved_at, quick.confirm) = (row, now, None);
+        }
+        // Muted, its bar is empty: a click on it is to have it heard, there.
+        if muted && (level == 0 || quick.mic_switching.is_some() && row == Row::Mic) {
+            return;
+        }
+        if muted && let Some(audio) = quick.audio.as_mut() {
+            if row == Row::Mic {
+                audio.mics.muted = false;
+                let nodes = audio.mics.nodes();
+                std::thread::spawn(move || mic::set_mute(&nodes, false));
+                quick.mic_changed = Some(now);
+            } else {
+                audio.muted = false;
+                mute_later(self.events.clone(), quick.alive.clone(), audio.volume_of, false);
+                quick.volume_changed = Some(now);
+            }
         }
         let step = level as i32 - (at * crate::spot::LEVELS as f32).round() as i32;
         if step != 0 {
@@ -1099,7 +1121,8 @@ impl Home {
                 None => ("Phone".into(), None, waiting()),
                 Some(phone) => match &phone.call {
                     Some(call) if call.state == phone::CallState::Ringing => {
-                        hint = Some(["Press".into(), Button::A.into(), "to answer".into()]);
+                        // A is for the row with the focus.
+                        hint = focused.then(|| ["Press".into(), Button::A.into(), "to answer".into()]);
                         let label = if call.who.is_empty() { "Phone call".to_string() } else { format!("Call from {}", call.who) };
                         (label, None, more())
                     }

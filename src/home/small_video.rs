@@ -136,7 +136,7 @@ impl Home {
         }
         // It plays on once it is seen in front (`sync_aside`).
         self.stay_home = None;
-        self.video_asked = self.launches;
+        self.video_asked = Some(self.launches);
         self.grow_video(true, cx);
     }
 
