@@ -155,7 +155,8 @@ impl PlayerView {
         };
         items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], "chapters"), (&[Button::X], "audio and subtitles")]);
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
-        let remaining = (length - shown).max(0.);
+        // Nothing, not "−0:00", until the video has said how long it is.
+        let remaining = (length > 0.).then(|| format!("−{}", clock((length - shown).max(0.))));
         // When it ends if played from here without stopping.
         let ends = (length > 0.).then(|| {
             let then = self.then.map(|then| format!(", {then}")).unwrap_or_default();
@@ -232,7 +233,7 @@ impl PlayerView {
                             .text_color(rgb(TEXT))
                             .child(div().w(u(300.)).child(clock(shown)))
                             .child(div().text_color(rgb(SUBTEXT)).child(chapter.unwrap_or_default()))
-                            .child(div().w(u(300.)).flex().justify_end().child(format!("−{}", clock(remaining)))),
+                            .child(div().w(u(300.)).flex().justify_end().children(remaining)),
                     )
                     .child(bar)
                     .child(
@@ -386,6 +387,7 @@ impl PlayerView {
         if shown <= 0. {
             return None;
         }
+        let words = start.words_at(now);
         let u = |x: f32| px(x * k);
         let spun = now.saturating_duration_since(start.since).as_secs_f32() / SPIN.as_secs_f32();
         // The bright part runs round and breathes a little as it goes.
@@ -399,6 +401,7 @@ impl PlayerView {
                 .w_full()
                 .flex()
                 .justify_center()
+                .opacity(words)
                 .child(crate::icons::hints([(&[crate::icons::Button::B][..], "cancel")], u(24.), rgb(SUBTEXT)))
         });
         Some(
@@ -421,7 +424,8 @@ impl PlayerView {
                         .justify_center()
                         .gap(u(18.))
                         // The words settle into place as the card comes in.
-                        .pt(u(POP_RISE * (1. - shown)))
+                        .pt(u(POP_RISE * (1. - words)))
+                        .opacity(words)
                         .child(arc_ring(84., 6., spun.fract(), share, LAVENDER, k))
                         .child(div().h(u(22.)))
                         .child(

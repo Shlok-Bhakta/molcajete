@@ -10,6 +10,9 @@ pub(super) const START_CARD_FOR: Duration = Duration::from_secs(20);
 /// A video still starting after this long is probably a slow stream, and the
 /// card says so.
 const SLOW_AFTER: Duration = Duration::from_secs(8);
+/// Most videos play within a fifth of a second. The card is only black until
+/// then: words that came and went that fast would be a flicker.
+const WORDS_AFTER: Duration = Duration::from_millis(350);
 /// One turn of the spinner on the "Starting" card.
 pub(super) const SPIN: Duration = Duration::from_millis(1100);
 
@@ -22,26 +25,33 @@ pub struct Start {
     /// mpv has said it is opening the video, so it will also say when it
     /// plays, or that it could not.
     opening: bool,
-    /// mpv has said it is playing.
-    playing: bool,
+    /// When mpv said it was playing.
+    playing: Option<Instant>,
     /// B was pressed: the card says it is stopping until mpv has gone.
     pub(super) cancelled: bool,
 }
 
 impl Start {
     pub fn new(now: Instant) -> Start {
-        Start { since: now, card: Presence::entering_at(motion::ENTER, motion::LEAVE, now), opening: false, playing: false, cancelled: false }
+        Start { since: now, card: Presence::entering_at(motion::ENTER, motion::LEAVE, now), opening: false, playing: None, cancelled: false }
     }
 
     /// Still waiting for mpv to play.
     pub fn waiting(&self) -> bool {
-        !self.playing
+        self.playing.is_none()
     }
 
     /// mpv is at work on it: the card stays until it plays. (It went after
     /// `START_CARD_FOR`, and a slow stream left a black screen.)
     pub fn opening(&mut self) {
         self.opening = true;
+    }
+
+    /// How much of the card's words and spinner is there, 0 to 1.
+    pub(super) fn words_at(&self, now: Instant) -> f32 {
+        // None that weren't there already come in while the card goes.
+        let late = self.playing.unwrap_or(now).saturating_duration_since(self.since).saturating_sub(WORDS_AFTER);
+        (late.as_secs_f32() / motion::ENTER.as_secs_f32()).min(1.)
     }
 
     /// Taking long enough for a word about it.
@@ -51,7 +61,7 @@ impl Start {
 
     /// mpv has reported its first position: the card goes.
     pub fn played(&mut self, now: Instant) {
-        self.playing = true;
+        self.playing.get_or_insert(now);
         self.card.hide_at(now);
     }
 
@@ -65,7 +75,7 @@ impl Start {
 
     /// Nothing left to show: the card has faded away after mpv started.
     pub fn done_at(&self, now: Instant) -> bool {
-        self.playing && self.card.gone_at(now)
+        self.playing.is_some() && self.card.gone_at(now)
     }
 }
 
