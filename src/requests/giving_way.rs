@@ -48,9 +48,12 @@ pub fn games_running(running: bool) {
     GAMES.store(running, Ordering::Relaxed);
 }
 
-/// The player saying that `playback` reads its video from `source`.
-pub fn playing(playback: u64, source: &str) {
-    STREAM.store(if on_network_mount(source) { playback } else { 0 }, Ordering::Relaxed);
+/// The player saying that `playback` reads its video from `source`; says
+/// whether that is a network mount.
+pub fn playing(playback: u64, source: &str) -> bool {
+    let streamed = on_network_mount(source);
+    STREAM.store(if streamed { playback } else { 0 }, Ordering::Relaxed);
+    streamed
 }
 
 /// Whether downloads are being held back now, for the Downloads tab.

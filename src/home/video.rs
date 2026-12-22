@@ -336,7 +336,14 @@ impl Home {
         self.settle_scrub(cx);
         let Some(handle) = self.player else { return };
         let due = handle.update(cx, |view, _, cx| {
+            // This can be the tick that hides the controls. With nothing
+            // else to paint for (a paused video, a stream that stands
+            // still) they stayed on the screen for good.
+            let shown = view.wants_ticks();
             view.tick();
+            if shown {
+                cx.notify();
+            }
             let due = view.next_due()?;
             if view.demo.is_some() {
                 view.say("The next episode would start now");
