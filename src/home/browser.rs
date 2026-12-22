@@ -23,7 +23,8 @@ impl Home {
         if front && self.typist.is_none() {
             self.typist();
         }
-        let shown = front || self.mouse.load(Ordering::Relaxed);
+        // The desktop has the compositor's own pointer.
+        let shown = (front || self.mouse.load(Ordering::Relaxed)) && !self.on_desktop();
         if shown && self.cursor.is_none() {
             // The card of controls is the browser's (Y shows its bars), so
             // it waits for the browser rather than come up over Discord.

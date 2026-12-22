@@ -93,6 +93,10 @@ pub fn shelves() -> Vec<Shelf> {
         .filter(|(app, _)| app.categories.iter().any(|category| FRONT_ROW.contains(&category.as_str())));
     apps.extend(front.take(ROW_APPS).map(|(_, item)| item));
     apps.push(all_apps_tile());
+    // Only in a session that can switch to one.
+    if crate::home::desktop::offered() {
+        apps.push(desktop_tile());
+    }
     apps.push(add_tile());
     // Behind the Steam tile goes a picture from an installed game, a
     // different one each start.
@@ -572,6 +576,18 @@ pub fn search_tile(shelf: &str) -> Item {
     }
 }
 
+/// The tile that switches to the desktop (home/desktop.rs).
+fn desktop_tile() -> Item {
+    Item {
+        title: "Desktop".into(),
+        line: "Windows, a mouse pointer and every app; Select + Start comes back".into(),
+        command: crate::home::desktop::COMMAND.into(),
+        brand: Some(Brand { icon: screen(), from: 0x14202e, to: 0x1c1a30 }),
+        opens_apps: false,
+        ..all_apps_tile()
+    }
+}
+
 /// The tile near the end of the Home row that opens every app.
 pub fn all_apps_tile() -> Item {
     Item {
@@ -705,6 +721,12 @@ fn drawn_icon(name: &str, svg: &str) -> Option<PathBuf> {
     })
 }
 
+/// A screen on its stand, for the Desktop tile.
+fn screen() -> Option<PathBuf> {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#b4befe" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="10" width="50" height="34" rx="5"/><path d="M32 44v10M21 55h22"/></g></svg>"##;
+    drawn_icon("desktop.svg", svg)
+}
+
 /// Nine small rounded squares for the All apps tile, drawn like the gear.
 fn grid() -> Option<PathBuf> {
     let squares: String = (0..9)
@@ -719,14 +741,14 @@ fn grid() -> Option<PathBuf> {
 /// A play button for the YouTube tile, in the thin lines of the Search and
 /// Settings tiles' icons (rose, for YouTube), written to the cache as an SVG
 /// so it is drawn like the app icons. Written again whenever it changes.
-fn play_icon() -> Option<PathBuf> {
+pub fn play_icon() -> Option<PathBuf> {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#f38ba8" stroke-width="3.5" stroke-linejoin="round"><rect x="5" y="13" width="54" height="38" rx="11"/><path d="M27 23 L41 32 L27 41 Z"/></g></svg>"##;
     drawn_icon("youtube-play.svg", svg)
 }
 
 /// A headset for the Discord tile, which is there for voice chat, drawn
 /// like YouTube's play button (blue, for Discord).
-fn headset_icon() -> Option<PathBuf> {
+pub fn headset_icon() -> Option<PathBuf> {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="none" stroke="#89b4fa" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 38 V30 A20 20 0 0 1 52 30 V38"/><rect x="8" y="34" width="11" height="17" rx="4"/><rect x="45" y="34" width="11" height="17" rx="4"/><path d="M13 51 Q13 57 22 57 H29"/><circle cx="32" cy="57" r="2.5"/></g></svg>"##;
     drawn_icon("discord-headset.svg", svg)
 }

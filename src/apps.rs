@@ -62,6 +62,12 @@ pub fn data_dirs() -> Vec<PathBuf> {
 /// user's folder with `NoDisplay=true` hides an app; two apps with the same
 /// name are shown once.
 pub fn installed(dirs: &[PathBuf]) -> Vec<App> {
+    installed_with(dirs, false)
+}
+
+/// `installed`, or (`desktop`) with what is only any use on a desktop too:
+/// terminals, system tools and settings (desktop.rs).
+pub fn installed_with(dirs: &[PathBuf], desktop: bool) -> Vec<App> {
     let desktops = current_desktops();
     let mut seen_ids = HashSet::new();
     let mut seen_names = HashSet::new();
@@ -78,7 +84,7 @@ pub fn installed(dirs: &[PathBuf]) -> Vec<App> {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&path) else { continue };
-            if let Some(app) = parse(&id, &text, &desktops, on_path)
+            if let Some(app) = parse_with(&id, &text, &desktops, on_path, desktop)
                 && seen_names.insert(app.name.to_lowercase())
             {
                 apps.push(app);
@@ -116,7 +122,7 @@ fn current_desktops() -> Vec<String> {
 
 /// Whether a program can be found: an absolute path that exists, or a name
 /// on `PATH`.
-fn on_path(program: &str) -> bool {
+pub fn on_path(program: &str) -> bool {
     if program.contains('/') {
         return Path::new(program).exists();
     }
@@ -127,7 +133,13 @@ fn on_path(program: &str) -> bool {
 /// module's comment for what is left out. `desktops` are the session's
 /// desktop names in lower case; `exists` says whether a `TryExec` program
 /// is installed.
+#[cfg(test)]
 pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) -> bool) -> Option<App> {
+    parse_with(id, text, desktops, exists, false)
+}
+
+/// `parse`, or (`desktop`) also for one `LEFT_OUT` on the TV.
+fn parse_with(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) -> bool, desktop: bool) -> Option<App> {
     let mut in_entry = false;
     let mut keys: Vec<(&str, String)> = Vec::new();
     for line in text.lines() {
@@ -160,7 +172,7 @@ pub fn parse(id: &str, text: &str, desktops: &[String], exists: impl Fn(&str) ->
         return None;
     }
     let categories = list("Categories");
-    if categories.iter().any(|category| LEFT_OUT.contains(&category.as_str())) {
+    if !desktop && categories.iter().any(|category| LEFT_OUT.contains(&category.as_str())) {
         return None;
     }
     let only = list("OnlyShowIn");

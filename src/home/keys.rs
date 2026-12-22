@@ -54,9 +54,10 @@ impl Home {
             self.search_to_field();
         }
         let board = board.unwrap_or_else(|| Board::new(searching));
+        let clicks = self.keys.clone();
         let view = |cx: &mut gpui::App| {
             cx.new(|cx| {
-                let mut view = KeyboardView::new(board, cx);
+                let mut view = KeyboardView::new(board, clicks, cx);
                 view.at_top = at_top;
                 view
             })

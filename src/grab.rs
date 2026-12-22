@@ -66,6 +66,8 @@ pub enum Key {
     Flip,
     /// Select + B: the controller as a mouse in the keyboard's place.
     Mouse,
+    /// A key clicked with a mouse, by its place on the board.
+    Click(usize),
 }
 
 /// How far a stick has to tilt before it counts, as a share of its range.

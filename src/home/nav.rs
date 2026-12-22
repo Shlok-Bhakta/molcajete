@@ -139,6 +139,7 @@ impl Home {
                         Some(scope) => self.open_search(scope, true, cx),
                         None => self.search_not_yet(),
                     },
+                    _ if item.command == desktop::COMMAND => self.enter_desktop(cx),
                     _ if item.opens_apps => self.open_search(search::Scope::Apps, false, cx),
                     _ if item.opens_add => self.open_search(search::Scope::Add, false, cx),
                     _ if item.opens_settings => self.open_settings(cx),
