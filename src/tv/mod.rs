@@ -211,6 +211,14 @@ pub fn paired() -> bool {
     (status.running && status.paired.is_some()) || (crate::dry_launch() && std::env::var_os("MOLCAJETE_PREVIEW_TV").is_some())
 }
 
+/// Whether the TV this machine runs is off, as far as it can tell: one that
+/// has gone from the network may still be on.
+pub fn off() -> bool {
+    let status = status();
+    let off = status.running && status.paired.is_some() && matches!(status.power, Power::Standby | Power::Away);
+    off || (crate::dry_launch() && std::env::var_os("MOLCAJETE_PREVIEW_TV").is_some_and(|value| value == "off"))
+}
+
 /// Settings' TV section is up and shows the volume: it is read often.
 pub fn want_volume(want: bool) {
     WANT_VOLUME.store(want, Ordering::Relaxed);

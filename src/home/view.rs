@@ -144,7 +144,13 @@ impl Render for Home {
         // The picture changes once focus has rested on a tile (backdrop.rs).
         let wanted = self.idle_picture.clone().or_else(|| self.focused().hero.clone());
         self.backdrop.want(wanted.as_ref());
-        let fade = if self.idle_picture.is_some() { idle::TURN_FADE } else { backdrop::FADE };
+        let fade = match self.idle_picture {
+            // With the TV off it is just swapped: a long fade is hundreds of
+            // frames nobody sees.
+            Some(_) if self.unwatched() => Duration::from_millis(1),
+            Some(_) => idle::TURN_FADE,
+            None => backdrop::FADE,
+        };
         let waiting = self.backdrop.settle(backdrop::SETTLE, fade);
 
         let now = Instant::now();

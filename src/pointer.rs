@@ -16,6 +16,7 @@ use std::{
 };
 
 use wayland_client::{
+    backend::WaylandError,
     Connection, Dispatch, EventQueue, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_pointer, wl_registry},
@@ -305,10 +306,13 @@ impl Device {
         self.send();
     }
 
-    /// Sends what is queued, and reads (without waiting) whatever the
+    /// Sends what is queued (what does not fit now, while the compositor is
+    /// busy, goes with the next), and reads (without waiting) whatever the
     /// compositor said, so its messages never pile up unread.
     fn send(&mut self) {
-        if let Err(error) = self.connection.flush() {
+        if let Err(error) = self.connection.flush()
+            && !matches!(&error, WaylandError::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        {
             eprintln!("molcajete: virtual pointer: {error}");
         }
         let mut poll = libc::pollfd {

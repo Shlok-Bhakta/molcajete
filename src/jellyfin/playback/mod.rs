@@ -566,6 +566,19 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // the TV session's log: it was over half of it. Warnings and errors
         // still go there.
         "--quiet",
+        // Its own extras that nothing here opens: web pages (which it also
+        // tries, with the video's address in the log, when a file will not
+        // play), its statistics, console and menus. Each is a script with a
+        // thread of its own; without them it starts a little sooner. Its
+        // bar under the mouse stays (Select + B).
+        "--ytdl=no",
+        "--load-stats-overlay=no",
+        "--load-console=no",
+        "--load-commands=no",
+        "--load-select=no",
+        "--load-positioning=no",
+        "--load-context-menu=no",
+        "--load-auto-profiles=no",
     ]
     .into_iter()
     .map(String::from)

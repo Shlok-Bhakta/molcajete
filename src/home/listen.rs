@@ -189,7 +189,9 @@ impl Home {
     /// along, keeps the clock right, and says how long to the next tick and
     /// whether a pending update can restart the home screen now.
     pub(super) fn on_tick(&mut self, cx: &mut Context<Self>) -> (Duration, bool) {
-        cx.notify();
+        if self.tick_draws() {
+            cx.notify();
+        }
         self.player_tick(cx);
         self.sleep_tick(cx);
         self.expire_leftover_question();

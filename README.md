@@ -70,6 +70,8 @@ machine. Everything under "Planned" is not written yet.
   after two minutes; after five the screen dims and the picture turns over
   to other shows' and games' pictures every minute and a half. Any input
   brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
+  With the TV off it is drawn only every ten seconds, so the machine rests
+  too.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
   `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound.
 - Shows, beside the clock in the top right, how the machine is on the
@@ -712,7 +714,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_VOICE` | A made-up Discord call shown over anything but the home screen: `talking` or `everyone` |
 | `PREVIEW_OPENING` | *dry*: the tile with this title shown as opening, nothing started |
 | `PREVIEW_CAST` | *dry*: a phone casting this query |
-| `PREVIEW_TV` | *dry*: as though a TV were connected; it is never spoken to |
+| `PREVIEW_TV` | *dry*: as though a TV were connected (`off`: and turned off); it is never spoken to |
 | `PREVIEW_SLEEP` | *dry*: the sleep timer running with this many seconds left |
 | `PREVIEW_PANIC` | *dry*: a crash this many seconds in, `0` at once |
 

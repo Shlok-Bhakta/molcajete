@@ -189,6 +189,8 @@ pub struct Home {
     /// The watch whose item is being read, to play.
     watch_ready: Option<u64>,
     last_input: Instant,
+    /// When a tick last drew the screen (idle.rs).
+    drawn_at: Instant,
     /// Apps just started and not yet seen, by the window they will open and
     /// the command that starts them, and when: their tiles say "Opening"
     /// until that window appears (or `OPENING_WAIT` passes).
@@ -583,6 +585,7 @@ impl Home {
             watch_ready: None,
             notices_shown: 0,
             last_input: Instant::now(),
+            drawn_at: Instant::now(),
             opening: Vec::new(),
             repeating: false,
             full_screen: None,
