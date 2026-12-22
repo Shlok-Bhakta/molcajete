@@ -934,6 +934,13 @@ mod tests {
         assert_eq!(track_label(&track(true, Some("ja-JP"), None, Some(2), false)), "Japanese  ·  Stereo");
         assert_eq!(track_label(&track(false, Some("en-US"), Some("English (CC)"), None, false)), "English (CC)");
         assert_eq!(track_label(&track(false, Some("pt-BR"), None, None, false)), "Portuguese  ·  Brazil");
+        // A language's own name for itself says nothing more.
+        assert_eq!(track_label(&track(false, Some("dan"), Some("Dansk"), None, false)), "Danish");
+        assert_eq!(track_label(&track(false, Some("spa"), Some("Español (Latinoamérica)"), None, false)), "Spanish  ·  Latinoamérica");
+        assert_eq!(track_label(&track(false, Some("es-419"), Some("Español (Latinoamérica)"), None, false)), "Spanish  ·  Latin America");
+        assert_eq!(track_label(&track(false, Some("nob"), Some("Norsk Bokmål"), None, false)), "Norwegian Bokmål");
+        assert_eq!(track_label(&track(false, Some("fre"), Some("Français - Forcé"), None, true)), "French  ·  Forcé  ·  Forced");
+        assert_eq!(track_label(&track(false, Some("ger"), Some("Deutschland"), None, false)), "German  ·  Deutschland");
         // Whoever made the file is not a kind of English.
         assert_eq!(track_label(&track(true, Some("eng"), Some("GalaxyTV - small excellence!"), Some(6), false)), "English  ·  5.1");
     }

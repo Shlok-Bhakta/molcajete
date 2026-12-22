@@ -123,9 +123,41 @@ fn a_title_opened_alone_takes_the_page_with_it_when_it_goes() {
 }
 
 #[test]
+fn an_empty_list_leaves_the_focus_on_the_tabs() {
+    let mut page = page();
+    // As opened: in the downloads, not read yet.
+    page.in_tab = true;
+    page.update(Update::Downloads(Vec::new(), Vec::new()));
+    assert_eq!((page.tab(), page.in_tab), (Tab::Downloads, false));
+    page.nav(Nav::Select, false);
+    assert!(!page.in_tab, "there is nothing in there to be on");
+    page.nav(Nav::Down, false);
+    assert_eq!(page.tab(), Tab::Requests);
+    // Down before the queues are read goes to the next tab as well.
+    let mut page = self::page();
+    page.in_tab = true;
+    page.nav(Nav::Down, false);
+    assert_eq!((page.tab(), page.in_tab), (Tab::Requests, false));
+}
+
+#[test]
 fn the_shoulder_buttons_change_tab_from_inside_one_too() {
     let mut page = page();
     page.tab = 0;
+    page.downloads = Some(vec![Download {
+        id: "a".into(),
+        tmdb: None,
+        title: "A".into(),
+        detail: String::new(),
+        sources: vec!["Sonarr"],
+        size: 1000,
+        left: 10,
+        speed: None,
+        time_left: None,
+        status: "Downloading".into(),
+        queued: Vec::new(),
+        nzo: None,
+    }]);
     page.nav(Nav::Right, false);
     assert!(page.in_tab);
     page.nav(Nav::Jump { on: true }, false);

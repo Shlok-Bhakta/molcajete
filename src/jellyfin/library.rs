@@ -185,14 +185,16 @@ pub(super) fn list(value: &Value) -> Vec<Value> {
 }
 
 /// Which episode an item is: "S1:E7  ·  Its Name". Without the name where
-/// Jellyfin has only the file's, before the episode's own details arrive.
+/// Jellyfin has only the file's, before the episode's own details arrive,
+/// or one that only counts ("Episode 7").
 fn episode_line(item: &Value, name: &str) -> String {
     let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
         (Some(season), Some(number)) => format!("S{season}:E{number}"),
         (None, Some(number)) => format!("E{number}"),
         _ => return name.to_string(),
     };
-    if name.is_empty() || looks_like_a_file(name) { code } else { format!("{code}  ·  {name}") }
+    let counts = item["IndexNumber"].as_u64().is_some_and(|number| name.eq_ignore_ascii_case(&format!("Episode {number}")));
+    if name.is_empty() || counts || looks_like_a_file(name) { code } else { format!("{code}  ·  {name}") }
 }
 
 /// Reads one item. With `download` false, pictures not yet in the cache are

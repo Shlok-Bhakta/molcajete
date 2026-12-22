@@ -357,7 +357,8 @@ impl Speeds {
 /// `1.2 GB`, `340 MB`.
 pub fn size_words(bytes: u64) -> String {
     let gb = bytes as f64 / (1024. * 1024. * 1024.);
-    if gb >= 1. { format!("{gb:.1} GB") } else { format!("{:.0} MB", bytes as f64 / (1024. * 1024.)) }
+    // "1.0 GB" rather than "1020 MB".
+    if gb >= 0.95 { format!("{gb:.1} GB") } else { format!("{:.0} MB", bytes as f64 / (1024. * 1024.)) }
 }
 
 /// `12.5 MB/s`, `800 KB/s`.
@@ -521,6 +522,7 @@ mod tests {
     fn words() {
         assert_eq!(size_words(1536 * MB), "1.5 GB");
         assert_eq!(size_words(340 * MB), "340 MB");
+        assert_eq!(size_words(1020 * MB), "1.0 GB");
         assert_eq!(speed_words(12.5 * MB as f64), "12.5 MB/s");
         assert_eq!(speed_words(800. * 1024.), "800 KB/s");
         assert_eq!(eta_words(45), "45 s");

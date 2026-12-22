@@ -328,10 +328,45 @@ fn failure(server: &Server, status: u16, body: &Value) -> String {
         401 | 403 => "The API key was not accepted".to_string(),
         404 => "Not found on the server".to_string(),
         409 => "Already requested".to_string(),
-        _ if !message.is_empty() => message.to_string(),
+        _ if !message.is_empty() => unreachable(message).unwrap_or_else(|| message.to_string()),
         _ => format!("The server answered {status}"),
     };
     redact(&words, &server.key)
+}
+
+/// Sonarr and Radarr pass on what the system said when they could not get
+/// through to a site of theirs, the site after it in brackets ("Resource
+/// temporarily unavailable (api.radarr.video:443)" for a name that was not
+/// found): said in words that mean something on a TV.
+fn unreachable(message: &str) -> Option<String> {
+    const SAID: [&str; 7] = [
+        "Resource temporarily unavailable",
+        "Name or service not known",
+        "Name does not resolve",
+        "Connection refused",
+        "Connection timed out",
+        "No route to host",
+        "Network is unreachable",
+    ];
+    let (said, rest) = message.split_once(" (")?;
+    let site = rest.split_once(')')?.0;
+    let site = site.rsplit_once(':').map_or(site, |(site, _)| site);
+    (SAID.contains(&said) && !site.is_empty()).then(|| format!("It cannot reach {site} right now"))
+}
+
+#[cfg(test)]
+mod unreachable_tests {
+    use super::unreachable;
+
+    #[test]
+    fn a_site_out_of_reach_is_said_in_words() {
+        assert_eq!(unreachable("Resource temporarily unavailable (api.radarr.video:443)").as_deref(), Some("It cannot reach api.radarr.video right now"));
+        assert_eq!(unreachable("Connection refused (localhost:8080)").as_deref(), Some("It cannot reach localhost right now"));
+        // Anything else is passed on as it is.
+        assert_eq!(unreachable("This movie has already been added"), None);
+        assert_eq!(unreachable("Not enough room (12 GB)"), None);
+        assert_eq!(unreachable("Connection refused ("), None);
+    }
 }
 
 /// Calls the service with its key in the `X-Api-Key` header.

@@ -41,8 +41,7 @@ impl Detail {
             }
             Row::Episodes => {
                 let episode = self.current_episodes().get(self.episode)?;
-                let code = episode.code();
-                let part = if code.is_empty() { episode.name.clone() } else { format!("{code}  ·  {}", episode.name) };
+                let part = episode.media.line.clone();
                 Some(Ask { id: episode.media.id.clone(), kind: Kind::Episode, title: details.title.clone(), part, picture: episode.still.clone().or(backdrop) })
             }
         }

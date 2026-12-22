@@ -31,6 +31,11 @@ impl Requests {
                 self.in_tab = false;
                 if on { Nav::Down } else { Nav::Up }
             }
+            // A list with nothing in it: the press is for the tabs.
+            Nav::Up | Nav::Down if self.nothing_listed() => {
+                self.in_tab = false;
+                nav
+            }
             nav => nav,
         };
         let outcome = if !self.in_tab {
@@ -46,6 +51,10 @@ impl Requests {
                     } else {
                         sound::play(Sound::Bump);
                     }
+                    Outcome::Stay
+                }
+                Nav::Right | Nav::Select if self.nothing_listed() => {
+                    sound::play(Sound::Bump);
                     Outcome::Stay
                 }
                 Nav::Right | Nav::Select => {
@@ -82,6 +91,25 @@ impl Requests {
             sound::play(Sound::Bump);
         }
         outcome
+    }
+
+    /// Whether this tab is a list with nothing in it, so no row can be
+    /// focused.
+    pub(super) fn nothing_listed(&self) -> bool {
+        match self.tab() {
+            Tab::Downloads => self.downloads.as_ref().is_none_or(Vec::is_empty),
+            Tab::Trash => self.trash_rows() == 0,
+            Tab::Requests | Tab::Servers => false,
+        }
+    }
+
+    /// Back to the tabs when the list the focus was in turned out empty, or
+    /// its last thing went: something on the page is always focused.
+    pub(super) fn leave_empty(&mut self) {
+        if self.in_tab && self.nothing_listed() {
+            self.in_tab = false;
+            self.moved_at = Instant::now();
+        }
     }
 
     pub(super) fn requests_nav(&mut self, nav: Nav) -> Outcome {

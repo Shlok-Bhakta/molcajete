@@ -280,12 +280,7 @@ impl PlayerView {
         let u = |x: f32| px(x * k);
         let width = 420.;
         let seconds = card.left.max(0.).ceil() as u64;
-        let code = next.code();
-        let name = match (code.is_empty(), next.name.is_empty()) {
-            (false, false) => format!("Next: {code}  ·  {}", next.name),
-            (false, true) => format!("Next: {code}"),
-            _ => format!("Next: {}", next.name),
-        };
+        let name = format!("Next: {}", next.media.line);
         let picture = div()
             .relative()
             .w(u(width))

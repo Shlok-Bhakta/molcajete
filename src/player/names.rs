@@ -107,6 +107,56 @@ fn language(tag: &str) -> Option<(&'static str, Option<&'static str>)> {
     Some((name, region))
 }
 
+/// What languages call themselves, as files often title their tracks: said
+/// in English already, so left out ("Danish", not "Danish · Dansk").
+const OWN_NAMES: &[(&str, &[&str])] = &[
+    ("Arabic", &["العربية"]),
+    ("Basque", &["Euskara"]),
+    ("Chinese", &["中文"]),
+    ("Czech", &["Čeština"]),
+    ("Danish", &["Dansk"]),
+    ("Dutch", &["Nederlands"]),
+    ("Finnish", &["Suomi"]),
+    ("French", &["Français"]),
+    ("German", &["Deutsch"]),
+    ("Greek", &["Ελληνικά"]),
+    ("Hebrew", &["עברית"]),
+    ("Hindi", &["हिन्दी"]),
+    ("Hungarian", &["Magyar"]),
+    ("Indonesian", &["Bahasa Indonesia"]),
+    ("Italian", &["Italiano"]),
+    ("Japanese", &["日本語"]),
+    ("Korean", &["한국어"]),
+    ("Malay", &["Bahasa Melayu"]),
+    ("Norwegian", &["Norsk Bokmål", "Norsk"]),
+    ("Norwegian Bokmål", &["Norsk Bokmål", "Norsk"]),
+    ("Polish", &["Polski"]),
+    ("Portuguese", &["Português"]),
+    ("Romanian", &["Română"]),
+    ("Russian", &["Русский"]),
+    ("Slovak", &["Slovenčina"]),
+    ("Spanish", &["Español"]),
+    ("Swedish", &["Svenska"]),
+    ("Thai", &["ไทย"]),
+    ("Turkish", &["Türkçe"]),
+    ("Ukrainian", &["Українська"]),
+    ("Vietnamese", &["Tiếng Việt"]),
+];
+
+/// A track's title without what `language` calls itself at its start:
+/// "Español (Latinoamérica)" is "Latinoamérica", "Dansk" nothing.
+fn without_own_name<'a>(language: &str, title: &'a str) -> Option<&'a str> {
+    let names = OWN_NAMES.iter().find(|(name, _)| *name == language).map(|(_, names)| *names)?;
+    let rest = names.iter().find_map(|name| {
+        let end = title.char_indices().nth(name.chars().count()).map_or(title.len(), |(at, _)| at);
+        let (start, rest) = title.split_at(end);
+        // The whole word, not the start of a longer one.
+        (start.to_lowercase() == name.to_lowercase() && !rest.starts_with(char::is_alphabetic)).then_some(rest)
+    })?;
+    let rest = rest.trim().trim_start_matches(['-', '·', ':', '/']).trim();
+    Some(rest.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).filter(|rest| !rest.contains(['(', ')'])).unwrap_or(rest))
+}
+
 /// A track title that is only whoever made the file saying so.
 fn signature(title: &str) -> bool {
     let title = title.to_lowercase();
@@ -119,12 +169,18 @@ pub fn track_label(track: &Track) -> String {
     let known = lang.and_then(language);
     let region = known.and_then(|(_, region)| region);
     let language = lang.map(|code| known.map(|(name, _)| name.to_string()).unwrap_or_else(|| code.to_uppercase()));
-    let title = track.title.as_ref().filter(|title| !signature(title));
+    let title = track.title.as_deref().filter(|title| !signature(title));
+    let title = match language.as_deref().zip(title).and_then(|(language, title)| without_own_name(language, title)) {
+        // The region as the tag has it is in English too.
+        Some(rest) => Some(rest).filter(|rest| !rest.is_empty() && region.is_none()),
+        None => title,
+    }
+    .map(str::to_string);
     let mut parts = match (language, title) {
-        (Some(language), Some(title)) if title.to_lowercase().contains(&language.to_lowercase()) => vec![title.clone()],
-        (Some(language), Some(title)) => vec![language, title.clone()],
+        (Some(language), Some(title)) if title.to_lowercase().contains(&language.to_lowercase()) => vec![title],
+        (Some(language), Some(title)) => vec![language, title],
         (Some(language), None) => std::iter::once(language).chain(region.map(String::from)).collect(),
-        (None, Some(title)) => vec![title.clone()],
+        (None, Some(title)) => vec![title],
         (None, None) => vec![format!("Track {}", track.id)],
     };
     let said = parts.join(" ").to_lowercase();
