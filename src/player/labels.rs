@@ -7,6 +7,9 @@
 use super::names::{language, own_names};
 use super::*;
 
+/// How much of a title is read, in letters.
+const MOST: usize = 300;
+
 /// What a track is for, by the words titles say it in. The first of each
 /// list found is enough.
 const KINDS: &[(&str, &[&str])] = &[
@@ -17,6 +20,12 @@ const KINDS: &[(&str, &[&str])] = &[
     ("Audio description", &["audio description", "descriptive", "described"]),
     ("Karaoke", &["karaoke"]),
 ];
+
+/// The words of the subtitles for what is on screen, and for the parts in
+/// another language, in the ways titles spell them.
+const SIGNS: &[&str] = &["signs", "sign", "sings"];
+const SONGS: &[&str] = &["songs", "song"];
+const FORCED: &[&str] = &["forced", "forcé", "forcés", "forzados", "forzado"];
 
 /// Regions and scripts a language comes in more than once, as titles name
 /// them. Only for that language: "European" is Spain's Spanish, and
@@ -72,7 +81,7 @@ fn words(title: &str) -> String {
 }
 
 fn says(words: &str, phrase: &str) -> bool {
-    words.contains(&format!(" {phrase} "))
+    words.match_indices(phrase).any(|(at, _)| words[..at].ends_with(' ') && words[at + phrase.len()..].starts_with(' '))
 }
 
 /// What a title says a commentary is: "Commentary with the director", "Cast
@@ -127,6 +136,8 @@ fn layout(channels: u64) -> String {
 
 fn read(track: &Track) -> Read {
     let title = track.title.as_deref().filter(|title| !signature(title)).unwrap_or("");
+    // Far longer than any fits, and a title can be anything.
+    let title = title.char_indices().nth(MOST).map_or(title, |(at, _)| &title[..at]);
     let said = words(title);
     let code = track.lang.as_deref().filter(|code| !matches!(*code, "und" | "mul" | "zxx" | ""));
     let tagged = code.and_then(language);
@@ -161,21 +172,19 @@ fn read(track: &Track) -> Read {
                 kinds.push(kind);
             }
         }
-        let songs = ["songs", "song"].iter().any(|word| says(&said, word));
-        let signs = ["signs", "sign", "sings"].iter().any(|word| says(&said, word));
-        if signs {
-            kinds.push(if songs { "Signs & songs" } else { "Signs" });
-        } else if track.forced && !track.audio || ["forced", "forcé", "forcés", "forzados", "forzado"].iter().any(|word| says(&said, word)) {
+        let any = |words: &[&str]| words.iter().any(|word| says(&said, word));
+        if any(SIGNS) {
+            kinds.push(if any(SONGS) { "Signs & songs" } else { "Signs" });
+        } else if track.forced && !track.audio || any(FORCED) {
             kinds.push("Forced");
         }
         parts.extend(kinds.iter().map(|kind| kind.to_string()));
     }
-    known.extend(KINDS.iter().flat_map(|(_, phrases)| *phrases).copied());
-    known.extend(["songs", "song", "signs", "sign", "sings", "forced", "forcé", "forcés", "forzados", "forzado"]);
-    if let Some(name) = named {
-        known.extend(own_names(name));
-    }
-    let known: Vec<String> = known.iter().flat_map(|phrase| phrase.split(' ')).map(str::to_lowercase).collect();
+    let names: Vec<String> = named.map(own_names).unwrap_or_default().iter().flat_map(|name| name.split(' ')).map(str::to_lowercase).collect();
+    let known = |word: &str| {
+        let kinds = KINDS.iter().flat_map(|(_, phrases)| *phrases).chain(SONGS).chain(SIGNS).chain(FORCED);
+        kinds.chain(&known).any(|phrase| phrase.split(' ').any(|known| known == word)) || names.iter().any(|name| name == word)
+    };
     let mut stored = Vec::new();
     let mut rest = Vec::new();
     for piece in pieces(title).into_iter().filter(|_| commentary.is_none()) {
@@ -187,7 +196,7 @@ fn read(track: &Track) -> Read {
                 stored.push(word.trim_matches([',', ';']).to_string());
             } else if FILLER.contains(&bare)
                 || Some(bare) == named.map(str::to_lowercase).as_deref()
-                || bare.split('/').all(|part| known.iter().any(|word| word == part))
+                || bare.split('/').all(known)
             {
             } else {
                 left.push(SOURCES.iter().find(|(short, _)| *short == bare).map_or(word, |(_, name)| name));
@@ -334,6 +343,16 @@ mod tests {
         assert_eq!(label(sound("eng", "[EN] Opus 70kbit/s Stereo || Commentary by Directors John Stevenson and Mark Osborne", 2)), "English  ·  Commentary by Directors John Stevenson and Mark Osborne");
         assert_eq!(label(sound("jpn", "Japanese — Cast Audio Commentary Stereo", 2)), "Japanese  ·  Cast Audio Commentary");
         assert_eq!(label(subtitles("eng", "English Commentary SRT")), "English  ·  Commentary");
+    }
+
+    #[test]
+    fn any_title_at_all_is_read() {
+        for sample in ["[EN] Opus 70kbit/s Stereo - Commentary with İpek & Émile", "中文（繁體，中國香港特別行政區）", "Signs/Songs / English @ 48 kHz"] {
+            for text in crate::fuzz::texts(sample) {
+                let tracks = [sound("eng", &text, 2), sound("eng", sample, 2), track(true, None, Some(&text), None, false)];
+                assert!(labels(&tracks).iter().all(|label| !label.trim().is_empty()), "{text:?}");
+            }
+        }
     }
 
     #[test]
