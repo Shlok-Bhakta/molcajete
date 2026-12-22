@@ -280,7 +280,7 @@ impl Home {
 /// A QR code drawn from squares: dark modules on a light card, since some
 /// phone cameras will not read light-on-dark codes. It is only up while
 /// signing in, so the light square is no burn-in risk.
-fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
+pub(crate) fn qr_view(text: &str, size: f32, k: f32) -> Option<gpui::AnyElement> {
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let width = code.width();
     let colors = code.to_colors();

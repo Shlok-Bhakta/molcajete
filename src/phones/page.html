@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{name}}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+/* The TV's own look (Catppuccin Mocha on black, lines, never filled blocks). */
+@font-face { font-family: Hand; src: url(hand.ttf); }
+:root { --text: #cdd6f4; --soft: #a6adc8; --line: #45475a; --accent: #b4befe; }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: none; }
+html, body { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; background: #000; color: var(--text); font: 22px Hand, sans-serif; }
+button, .round, .stick i { border: 2px solid var(--line); background: #000; color: var(--text); font: inherit; border-radius: 24px; transition: border-color .12s, color .12s; }
+button.on, .round.on, .stick.on i { border-color: var(--accent); color: #fff; transition: none; }
+main { position: absolute; inset: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+[hidden] { display: none !important; }
+
+/* The d-pad, on both: a ring with four marks, the one pushed lit. */
+.dpad { position: relative; border: 2px solid var(--line); border-radius: 50%; }
+.dpad s { position: absolute; width: 14%; height: 14%; border: solid var(--soft); border-width: 3px 0 0 3px; border-radius: 3px 0 0 0; opacity: .8; }
+.dpad s:nth-of-type(1) { left: 43%; top: 10%; transform: rotate(45deg); }
+.dpad s:nth-of-type(2) { left: 43%; bottom: 10%; transform: rotate(225deg); }
+.dpad s:nth-of-type(3) { left: 10%; top: 43%; transform: rotate(-45deg); }
+.dpad s:nth-of-type(4) { right: 10%; top: 43%; transform: rotate(135deg); }
+.dpad.up s:nth-of-type(1), .dpad.down s:nth-of-type(2), .dpad.left s:nth-of-type(3), .dpad.right s:nth-of-type(4) { border-color: var(--accent); opacity: 1; }
+.dpad.up, .dpad.down, .dpad.left, .dpad.right { border-color: #6c7086; }
+
+/* Upright: a remote. */
+#remote { display: flex; flex-direction: column; align-items: center; gap: 2.6vh; }
+#remote > * { flex: none; }
+#remote header { width: 100%; padding: 18px 24px 0; display: flex; justify-content: space-between; align-items: center; font-size: 30px; }
+#remote header button { padding: 6px 18px; font-size: 20px; color: var(--soft); }
+#remote form { width: 100%; padding: 0 24px; display: flex; gap: 12px; }
+#remote input { flex: 1; min-width: 0; height: 54px; padding: 0 20px; border: 2px solid var(--line); border-radius: 24px; background: #000; color: var(--text); font: inherit; outline: none; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
+#remote input:focus { border-color: var(--accent); }
+#remote input::placeholder { color: #7f849c; }
+#remote form button { width: 84px; }
+#remote .dpad { width: min(76vw, 66vh - 176px); height: min(76vw, 66vh - 176px); margin: auto 0; }
+#remote .round { position: absolute; inset: 29%; border-radius: 50%; display: grid; place-items: center; font-size: 34px; pointer-events: none; }
+.keys { width: 100%; padding: 0 24px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.keys:last-of-type { margin-bottom: 24px; }
+.keys button { height: min(62px, 8.4vh); }
+
+/* On its side: a gamepad. One --u is a hundredth of its height. */
+#pad { --u: min(1vh, .48vw); font-size: calc(var(--u) * 7); }
+#pad > div { position: absolute; }
+#pad button { position: absolute; border-radius: calc(var(--u) * 6); }
+#pad .left { left: env(safe-area-inset-left); top: 0; bottom: 0; width: 50%; }
+#pad .right { right: env(safe-area-inset-right); top: 0; bottom: 0; width: 50%; }
+#pad .wide { width: calc(var(--u) * 26); height: calc(var(--u) * 15); top: calc(var(--u) * 3); }
+#pad .left .far { left: calc(var(--u) * 4); } #pad .left .near { left: calc(var(--u) * 33); }
+#pad .right .far { right: calc(var(--u) * 4); } #pad .right .near { right: calc(var(--u) * 33); }
+.stick { position: absolute; width: calc(var(--u) * 52); height: calc(var(--u) * 48); display: grid; place-items: center; }
+.stick b { position: absolute; width: calc(var(--u) * 36); height: calc(var(--u) * 36); border: 2px solid #313244; border-radius: 50%; }
+.stick i { position: absolute; width: calc(var(--u) * 19); height: calc(var(--u) * 19); border-radius: 50%; }
+#pad .left .stick { left: calc(var(--u) * 1); top: calc(var(--u) * 22); }
+#pad .right .stick { right: calc(var(--u) * 40); bottom: calc(var(--u) * -2); }
+#pad .dpad { position: absolute; left: calc(var(--u) * 48); bottom: calc(var(--u) * 5); width: calc(var(--u) * 36); height: calc(var(--u) * 36); }
+#pad .face { position: absolute; right: calc(var(--u) * 3); top: calc(var(--u) * 21); width: calc(var(--u) * 48); height: calc(var(--u) * 48); }
+#pad .face button { width: calc(var(--u) * 17); height: calc(var(--u) * 17); border-radius: 50%; font-size: calc(var(--u) * 9); color: var(--c); }
+#pad .face button.on { border-color: var(--c); }
+#pad .middle { left: 50%; top: calc(var(--u) * 3); transform: translateX(-50%); display: flex; gap: calc(var(--u) * 3); }
+#pad .middle button { position: static; padding: 0 calc(var(--u) * 5); height: calc(var(--u) * 13); font-size: calc(var(--u) * 6); color: var(--soft); }
+#pad .middle #back { position: absolute; left: 50%; top: calc(var(--u) * 18); transform: translateX(-50%); }
+/* Turned by hand: the phone stays upright (its turning is locked), the pad lies on its side. */
+.turned #pad { inset: auto; top: 0; left: 100vw; width: 100vh; height: 100vw; height: 100dvw; transform-origin: 0 0; transform: rotate(90deg); padding: 0; --u: min(1vw, .48vh); }
+
+#away { position: absolute; inset: 0; display: grid; place-items: center; padding: 10vw; background: rgba(0, 0, 0, .88); text-align: center; font-size: 28px; line-height: 1.4; }
+</style>
+</head>
+<body>
+<main id="remote">
+  <header><span>{{name}}</span><button id="turn">Gamepad</button></header>
+  <form><input id="typed" placeholder="Type on the TV" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button>Enter</button></form>
+  <div class="dpad" data-dpad="4"><s></s><s></s><s></s><s></s><div class="round">OK</div></div>
+  <div class="keys">
+    <button data-b="b">Back</button><button data-b="select start">Home</button><button data-b="x">Menu</button>
+    <button data-b="select down">Quieter</button><button data-b="select home">Settings</button><button data-b="select up">Louder</button>
+    <button data-b="y">Details</button><button data-b="start">Start</button><button data-b="select b">Mouse</button>
+  </div>
+</main>
+<main id="pad" hidden>
+  <div class="left">
+    <button class="wide far" data-b="lt">LT</button><button class="wide near" data-b="lb">LB</button>
+    <div class="stick" data-stick="0" data-click="ls"><b></b><i></i></div>
+    <div class="dpad" data-dpad="8"><s></s><s></s><s></s><s></s></div>
+  </div>
+  <div class="right">
+    <button class="wide far" data-b="rt">RT</button><button class="wide near" data-b="rb">RB</button>
+    <div class="face" data-face>
+      <button data-b="y" style="--c:#f9e2af;left:32.3%;top:0">Y</button>
+      <button data-b="x" style="--c:#89b4fa;left:0;top:32.3%">X</button>
+      <button data-b="b" style="--c:#f38ba8;right:0;top:32.3%">B</button>
+      <button data-b="a" style="--c:#a6e3a1;left:32.3%;bottom:0">A</button>
+    </div>
+    <div class="stick" data-stick="2" data-click="rs"><b></b><i></i></div>
+  </div>
+  <div class="middle"><button data-b="select">Select</button><button data-b="home">Home</button><button data-b="start">Start</button><button id="back" hidden>Remote</button></div>
+</main>
+<div id="away" hidden></div>
+<script>
+'use strict';
+const B = {{buttons}}, NAME = document.title;
+const $ = id => document.getElementById(id), root = document.documentElement;
+const buzz = () => navigator.vibrate && navigator.vibrate(8);
+
+// ---- the line to the TV: one connection, made again whenever it goes
+let line = null, last = '', heard = 0, failed = 0;
+let id = '';
+try { id = localStorage.getItem('id') || ''; } catch {}
+if (!/^[a-z0-9]{1,32}$/.test(id)) id = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('');
+try { localStorage.setItem('id', id); } catch {}
+
+const up = () => line && line.readyState === 1;
+const say = text => { if (up()) line.send(text); };
+function away(words) {
+  $('away').textContent = words || '';
+  $('away').hidden = !words;
+}
+function connect() {
+  const mine = line = new WebSocket(`ws://${location.host}${location.pathname}line?${id}`);
+  let why = '';
+  mine.onopen = () => { heard = Date.now(); last = ''; };
+  mine.onmessage = ({ data }) => {
+    heard = Date.now();
+    if (data.startsWith('page ')) {
+      // The TV has a newer page than this one.
+      if (data !== 'page {{page}}') return location.reload();
+      failed = 0;
+      away();
+      push();
+    } else if (data) why = data;
+  };
+  mine.onclose = async () => {
+    if (line !== mine) return;
+    line = null;
+    let wait = 1000;
+    if (why === 'full') away('Four phones are connected already.'), wait = 5000;
+    else if (why === 'broken') away(`${NAME} couldn't make a controller for this phone.`), wait = 5000;
+    else if (++failed > 1) {
+      away(`Looking for ${NAME}…`);
+      const old = await fetch(location.pathname, { cache: 'no-store' }).then(answer => answer.status === 404, () => false);
+      if (old) return away('This code is an old one. Scan the one on the TV: Settings, Controllers.');
+    }
+    setTimeout(connect, document.hidden ? 5000 : wait);
+  };
+}
+setInterval(() => {
+  say('');
+  if (up() && Date.now() - heard > 5000) line.close(), heard = Date.now();
+}, 1000);
+connect();
+
+// ---- what is held: every finger on its own
+const fingers = new Map();
+const TURNED = () => document.body.classList.contains('turned');
+const bits = names => names.split(' ').reduce((sum, name) => sum | B[name], 0);
+
+function state() {
+  let held = 0;
+  const sticks = [0, 0, 0, 0];
+  for (const finger of fingers.values()) {
+    held |= finger.held;
+    if (finger.stick !== undefined) sticks[finger.stick] = finger.x, sticks[finger.stick + 1] = finger.y;
+  }
+  return ['p', held.toString(16), ...sticks].join(' ');
+}
+function push() {
+  const now = state();
+  if (up() && now !== last) line.send(last = now);
+}
+let due = false;
+function soon() {
+  if (due) return;
+  due = true;
+  requestAnimationFrame(() => { due = false; push(); });
+}
+
+// How far `event` is from (x, y), as the pad lies.
+function from(event, x, y) {
+  const [dx, dy] = [event.clientX - x, event.clientY - y];
+  return TURNED() ? [dy, -dx] : [dx, dy];
+}
+const middle = el => { const box = el.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2, Math.min(box.width, box.height) / 2]; };
+
+const DIRS = ['up', 'down', 'left', 'right'];
+function dpad(finger, event, first) {
+  const [x, y, radius] = middle(finger.el), [dx, dy] = from(event, x, y), far = Math.hypot(dx, dy) / radius;
+  const four = finger.el.dataset.dpad === '4', ok = finger.el.querySelector('.round');
+  if (first) finger.ok = !!ok && far < .45;
+  let now = [];
+  if (!finger.ok && far > .2) {
+    const [ax, ay] = [Math.abs(dx), Math.abs(dy)], along = four ? 1 : .42;
+    if (ay >= ax * along) now.push(dy < 0 ? 'up' : 'down');
+    if (four ? ax > ay : ax >= ay * along) now.push(dx < 0 ? 'left' : 'right');
+  }
+  const held = finger.ok ? B.a : now.reduce((sum, name) => sum | B[name], 0);
+  if (held !== finger.held && held) buzz();
+  finger.held = held;
+  for (const dir of DIRS) finger.el.classList.toggle(dir, now.includes(dir));
+  if (ok) ok.classList.toggle('on', finger.ok);
+}
+// A stick's middle is where the thumb comes down: there is no edge to feel for.
+function stick(finger, event) {
+  const reach = middle(finger.el.querySelector('b'))[2] * .8;
+  let [dx, dy] = from(event, finger.x0, finger.y0);
+  const far = Math.hypot(dx, dy);
+  if (far > reach) dx *= reach / far, dy *= reach / far;
+  const still = far / reach < .08;
+  finger.x = still ? 0 : Math.round(dx / reach * 32767);
+  finger.y = still ? 0 : Math.round(dy / reach * 32767);
+  finger.el.querySelector('i').style.transform = `translate(${finger.ox + dx}px, ${finger.oy + dy}px)`;
+}
+const face = event => { const at = document.elementFromPoint(event.clientX, event.clientY); return at && at.closest('[data-face] button'); };
+function light(finger, el) {
+  if (finger.lit === el) return;
+  if (finger.lit) finger.lit.classList.remove('on');
+  finger.lit = el;
+  finger.held = el ? bits(el.dataset.b) : 0;
+  if (el) el.classList.add('on'), buzz();
+}
+
+let tapped = {};
+document.addEventListener('pointerdown', event => {
+  const el = event.target.closest('[data-b], [data-dpad], [data-stick]');
+  if (!el) return;
+  event.preventDefault();
+  if (document.activeElement === $('typed')) $('typed').blur();
+  const finger = { el, held: 0 };
+  if (el.dataset.stick !== undefined) {
+    finger.stick = +el.dataset.stick;
+    [finger.x0, finger.y0, finger.since] = [event.clientX, event.clientY, event.timeStamp];
+    const [x, y] = middle(el);
+    [finger.ox, finger.oy] = from(event, x, y);
+    el.querySelector('b').style.transform = `translate(${finger.ox}px, ${finger.oy}px)`;
+    el.classList.add('on');
+    // Tapped twice: the stick pressed in.
+    if (event.timeStamp - (tapped[finger.stick] || -1e9) < 300) finger.held = bits(el.dataset.click), buzz();
+    stick(finger, event);
+  } else if (el.dataset.dpad) dpad(finger, event, true);
+  else light(finger, el);
+  finger.face = !!el.closest('[data-face]');
+  fingers.set(event.pointerId, finger);
+  push();
+});
+document.addEventListener('pointermove', event => {
+  const finger = fingers.get(event.pointerId);
+  if (!finger) return;
+  if (finger.stick !== undefined) stick(finger, event), soon();
+  else if (finger.el.dataset.dpad) dpad(finger, event), push();
+  // A thumb rolls from one face button to the next.
+  else if (finger.face) light(finger, face(event) || finger.lit), push();
+});
+function lift(event) {
+  const finger = fingers.get(event.pointerId);
+  if (!finger) return;
+  fingers.delete(event.pointerId);
+  if (finger.stick !== undefined) {
+    if (event.timeStamp - finger.since < 200 && !finger.x && !finger.y) tapped[finger.stick] = event.timeStamp;
+    finger.el.classList.remove('on');
+    for (const part of finger.el.children) part.style.transform = '';
+  } else if (finger.el.dataset.dpad) {
+    finger.el.classList.remove(...DIRS);
+    const ok = finger.el.querySelector('.round');
+    if (ok) ok.classList.remove('on');
+  } else light(finger, null);
+  push();
+}
+document.addEventListener('pointerup', lift);
+document.addEventListener('pointercancel', lift);
+function drop() {
+  for (const pointerId of [...fingers.keys()]) lift({ pointerId, timeStamp: 0 });
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) drop(); });
+document.addEventListener('contextmenu', event => event.preventDefault());
+
+// ---- typing: the TV gets each change to the field as it is made
+const typed = $('typed');
+let was = '';
+// Only what a keyboard's keys can say: é is typed as e.
+const plain = text => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').normalize('NFD').replace(/[^ -~]/g, '');
+typed.addEventListener('focus', () => { typed.value = was = ''; });
+typed.addEventListener('input', () => {
+  const now = plain(typed.value);
+  let same = 0;
+  while (same < was.length && was[same] === now[same]) same++;
+  if (was !== now) say(`t ${was.length - same} ${now.slice(same)}`);
+  was = now;
+});
+document.querySelector('form').addEventListener('submit', event => {
+  event.preventDefault();
+  say('e');
+  typed.blur();
+  typed.value = was = '';
+});
+
+// ---- upright a remote, on its side a gamepad
+const sideways = matchMedia('(orientation: landscape)');
+let asked = false;
+function lay() {
+  // The phone's keyboard can leave an upright page wider than tall.
+  const wide = sideways.matches && document.activeElement !== typed, pad = wide || asked;
+  drop();
+  document.body.classList.toggle('turned', asked && !wide);
+  $('remote').hidden = pad;
+  $('pad').hidden = !pad;
+  $('back').hidden = !asked;
+}
+sideways.addEventListener('change', lay);
+$('turn').addEventListener('click', async () => {
+  asked = true;
+  lay();
+  // Where the browser can: the whole screen, and on its side for good.
+  try { await root.requestFullscreen({ navigationUI: 'hide' }); await screen.orientation.lock('landscape'); } catch {}
+  lay();
+});
+$('back').addEventListener('click', () => {
+  asked = false;
+  if (document.fullscreenElement) document.exitFullscreen();
+  lay();
+});
+lay();
+</script>
+</body>
+</html>

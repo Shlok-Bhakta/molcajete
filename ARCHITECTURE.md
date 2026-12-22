@@ -27,6 +27,7 @@ One Rust binary (`src/main.rs`) on GPUI, run full screen by labwc.
 | `windows.rs`, `toplevel.rs`, `seat.rs` | What is on screen: the compositor's window list and the front file (below); and whether anyone is at the keyboard or mouse. |
 | `library.rs`, `apps.rs`, `steam/`, `prism.rs` | The tiles: Home row, installed apps from `.desktop` files, Steam games and downloads read from Steam's own files (`steam/vdf.rs` parses them), games added to Steam (`steam/shortcuts.rs`), and what Prism Launcher knows of the Minecrafts among those, and of the one being played. |
 | `dial.rs`, `youtube.rs`, `youtube/` | Casting from a phone (DIAL and SSDP), and YouTube's TV interface in its own Chrome, started by a helper (`molcajete --youtube <url>`) that holds Chrome's DevTools pipe (`devtools.rs`) and puts `shim.js` in every page (`youtube/driver.rs`). |
+| `phones.rs`, `phones/` | Phones as controllers: what `dial.rs` passes on under `/p/`, the key in the link, and each phone's websocket (its frames read as the TV's are, `tv/samsung.rs`). `page.html` is the whole page a phone gets, script and all; `pad.rs` is the Xbox pad each one makes through uinput. |
 | `discord.rs`, `discord/` | Discord's web app in its own Chrome, started the same way (`molcajete --discord`). `voice.js` in its page says who is in the call and who is talking; `voice.rs` passes that to the home screen as datagrams on a socket beside the display's, and `home/talking.rs` shows it over games. |
 | `tv/` | The TV over the network: `samsung.rs` speaks to a Samsung TV (its answer on port 8001, its remote's websocket over TLS on 8002, UPnP volume on 9197, SSDP to find it, Wake-on-LAN), `mod.rs` the `tv` thread that looks at it every few seconds and takes what is asked (on from a controller, off from quick settings or with sleep, the volume from Settings' TV section, pairing), publishing a `Status` the pages read. |
 | `status.rs`, `sound.rs`, `update.rs`, `choices.rs` | The corner's network and battery status, interface sounds, update status, remembered audio and subtitle tracks per show and movie. |
@@ -43,7 +44,7 @@ keyboard's keys, the browser pointer, update status, events), each of which
 hands what arrives to a `Home` method on the interface thread. Long-running
 threads: `windows` (window list), `controllers` and `gilrs` (pads), `updates`
 (status file, once a second), `status` (nmcli and batteries, every 20 s),
-`dial` and `ssdp` (casting), `windows-ask` and `casts` (window requests and
+`dial` and `ssdp` (casting), one `phone` per phone used as a controller, `windows-ask` and `casts` (window requests and
 casts, one at a time, `tools::serial`), `sound`, the shelf reader (every 2
 minutes), `english` (every half hour, english.rs), the Requests page's readers (every few seconds while it is open),
 `trash-sweep` (hourly), `tv` (the TV, every few seconds), and one per mpv (the spare's, or a video's). Anything that can fail retries

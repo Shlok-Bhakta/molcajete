@@ -34,6 +34,7 @@
 //! A test copy leaves the TV alone unless `MOLCAJETE_TEST_TV=1`.
 
 pub mod samsung;
+pub(crate) use samsung::{base64, read_frame};
 
 use std::{
     net::IpAddr,

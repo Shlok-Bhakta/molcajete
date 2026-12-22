@@ -16,6 +16,9 @@
 //! (in YouTube's Settings on the TV) pairs a phone without any of this.
 //!
 //! The machine's firewall has to let both in: UDP 1900 and TCP `PORT`.
+//!
+//! Phones used as controllers come in by the same port, under `/p/`
+//! (phones.rs).
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -66,6 +69,7 @@ pub fn serve(send: UnboundedSender<Cast>) {
         Ok(listener) => listener,
         Err(error) => return eprintln!("molcajete: casting off, no port {port}: {error}"),
     };
+    crate::phones::listening(port);
     let device = Device { uuid: uuid(), name: friendly_name(), port };
     let ssdp = device.clone();
     // Joining the group fails while the network is not up yet (just after
@@ -204,7 +208,8 @@ fn search_reply(device: &Device, local: Ipv4Addr) -> String {
     )
 }
 
-fn local_address(to: SocketAddr) -> Option<Ipv4Addr> {
+/// The address this machine would reach `to` from.
+pub fn local_address(to: SocketAddr) -> Option<Ipv4Addr> {
     let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     probe.connect(to).ok()?;
     match probe.local_addr().ok()?.ip() {
@@ -246,6 +251,10 @@ struct Request {
     method: String,
     path: String,
     origin: Option<String>,
+    /// What the browser calls itself, and its key for the websocket it
+    /// wants opened: only a phone used as a controller needs these.
+    agent: String,
+    socket: Option<String>,
     body: String,
 }
 
@@ -291,7 +300,7 @@ fn read_request(stream: impl Read) -> std::io::Result<Request> {
     let (Some(method), Some(path)) = (words.next(), words.next()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not HTTP"));
     };
-    let (mut length, mut origin) = (0usize, None);
+    let (mut length, mut origin, mut agent, mut socket) = (0usize, None, String::new(), None);
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -306,6 +315,8 @@ fn read_request(stream: impl Read) -> std::io::Result<Request> {
             match name.trim().to_ascii_lowercase().as_str() {
                 "content-length" => length = value.trim().parse().unwrap_or(0),
                 "origin" => origin = Some(value.trim().to_string()),
+                "user-agent" => agent = value.trim().to_string(),
+                "sec-websocket-key" => socket = Some(value.trim().to_string()),
                 _ => {}
             }
         }
@@ -317,7 +328,7 @@ fn read_request(stream: impl Read) -> std::io::Result<Request> {
     reader.get_mut().set_limit(MAX_BODY as u64);
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    Ok(Request { method: method.to_string(), path: path.to_string(), origin, body: String::from_utf8_lossy(&body).into_owned() })
+    Ok(Request { method: method.to_string(), path: path.to_string(), origin, agent, socket, body: String::from_utf8_lossy(&body).into_owned() })
 }
 
 /// What to answer: the status line, extra headers, and the body.
@@ -344,6 +355,9 @@ fn handle(mut stream: TcpStream, until: std::time::Instant, device: &Device, sen
         std::net::IpAddr::V6(ip) => ip.to_ipv4_mapped().unwrap_or(Ipv4Addr::LOCALHOST),
     };
     let response = match read_request(Deadline { stream: &stream, until }) {
+        Ok(request) if request.path.starts_with("/p/") => {
+            return crate::phones::answer(stream, &request.path, request.socket.as_deref(), &request.agent, &device.name);
+        }
         Ok(request) => {
             let (response, cast) = respond(&request, device, local, RUNNING.load(Ordering::Relaxed));
             if let Some(cast) = cast {
@@ -432,7 +446,7 @@ fn app_state(running: bool) -> String {
     )
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -501,7 +515,7 @@ mod tests {
     }
 
     fn request(method: &str, path: &str, origin: Option<&str>, body: &str) -> Request {
-        Request { method: method.into(), path: path.into(), origin: origin.map(Into::into), body: body.into() }
+        Request { method: method.into(), path: path.into(), origin: origin.map(Into::into), agent: String::new(), socket: None, body: body.into() }
     }
 
     const HERE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
@@ -600,7 +614,7 @@ mod tests {
     fn reads_a_launch_off_the_wire() {
         let wire = "POST /apps/YouTube HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\npairingCode=1";
         let request = read_request(wire.as_bytes()).unwrap();
-        assert_eq!(request, Request { method: "POST".into(), path: "/apps/YouTube".into(), origin: None, body: "pairingCode=1".into() });
+        assert_eq!(request, Request { method: "POST".into(), path: "/apps/YouTube".into(), origin: None, agent: String::new(), socket: None, body: "pairingCode=1".into() });
         let long = format!("POST /apps/YouTube HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1);
         assert!(read_request(long.as_bytes()).is_err());
     }

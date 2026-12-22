@@ -277,8 +277,9 @@ pub(super) fn frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
     out
 }
 
-/// One frame from the TV: whether it ends its message, its opcode and payload.
-pub(super) fn read_frame(stream: &mut impl Read) -> Result<(bool, u8, Vec<u8>), String> {
+/// One frame from the TV (or a phone, phones.rs): whether it ends its
+/// message, its opcode and payload.
+pub(crate) fn read_frame(stream: &mut impl Read) -> Result<(bool, u8, Vec<u8>), String> {
     fn exact(stream: &mut impl Read, count: usize) -> Result<Vec<u8>, String> {
         let mut buffer = vec![0u8; count];
         stream.read_exact(&mut buffer).map_err(|error| error.to_string())?;
@@ -333,7 +334,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-pub(super) fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {

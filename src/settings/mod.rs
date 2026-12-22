@@ -515,6 +515,7 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
     let mut ssids = std::collections::HashMap::new();
     let mut counts = storage::rounds();
     let mut tv_seen = None;
+    let mut phones_seen = crate::phones::changes();
     while alive.load(Ordering::Relaxed) {
         let mut wanted = refresh.swap(0, Ordering::Relaxed);
         // A count of what uses the drives finished: show it.
@@ -550,6 +551,11 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
         if (wanted & part::TV != 0 || tv_shown) && live() && (wanted & part::TV != 0 || tv_seen != Some(crate::tv::changes())) {
             tv_seen = Some(crate::tv::changes());
             send(Update::Tv(crate::tv::status()));
+        }
+        // A phone that came or went shows at once.
+        if section == Section::Controllers && phones_seen != crate::phones::changes() {
+            phones_seen = crate::phones::changes();
+            wanted |= part::PADS;
         }
         if wanted & part::PADS != 0 && live() {
             send(Update::Pads(controllers::read()));

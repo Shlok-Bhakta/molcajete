@@ -25,6 +25,8 @@ ureq = { version = "3", features = ["json"] }
 # The TV's remote is a websocket over TLS (tv/samsung.rs): rustls as ureq
 # already has it, with ring.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The websocket phones talk over (phones.rs), and the key that lets them in.
+ring = "0.17"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 qrcode = { version = "0.15", default-features = false }
