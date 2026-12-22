@@ -82,6 +82,9 @@ impl Home {
         if nav == Nav::MouseOff {
             return self.set_mouse(false, cx);
         }
+        if nav == Nav::PadGone {
+            return self.pad_gone(cx);
+        }
         self.repeating = repeat;
         self.from_keys = false;
         // In the sleep timer's last minute, a press where it

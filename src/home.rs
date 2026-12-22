@@ -26,7 +26,7 @@ mod ribbon;
 mod search;
 mod settings;
 mod sharp;
-mod sleep;
+pub mod sleep;
 mod small;
 pub(crate) mod talking;
 mod tile_menu;
@@ -781,6 +781,20 @@ impl Home {
             self.notify(title, detail, if critical { RED } else { YELLOW });
         }
         self.status = status;
+    }
+
+    /// A controller went away in the middle of being used (away.rs).
+    fn pad_gone(&mut self, cx: &mut Context<Self>) {
+        const TITLE: &str = "Controller disconnected";
+        if let Some(handle) = self.player.filter(|_| self.screen.player_in_front()) {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.say(TITLE);
+                view.show();
+                cx.notify();
+            });
+        }
+        self.notify(TITLE, format!("{} may need charging", crate::away::last()), YELLOW);
+        cx.notify();
     }
 
     /// What the sleep timer does at its end here.

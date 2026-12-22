@@ -113,7 +113,10 @@ machine. Everything under "Planned" is not written yet.
   controller that reports one, and the sleep timer while it runs. The
   network and batteries are read every 20 seconds. A controller at 15% or
   less gets a notice once, and again at 5%; charging it resets that, and an
-  update's restart does not say it again.
+  update's restart does not say it again. Many never say their charge, so one
+  that goes away within a minute and a half of a press, and is not back in
+  three seconds, gets "Controller disconnected"; one put down that went to
+  sleep does not.
 - Notices (that, a game that finished downloading, sleep in a minute) come
   up wherever you are: on the home screen, over a game or an app, or in a
   video's controls. An update is not news in the middle of a game, and is
