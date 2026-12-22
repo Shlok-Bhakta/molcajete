@@ -927,8 +927,9 @@ nothing to install:
   the pad instead, for a phone whose own turning is locked.
 
 Each phone, up to four, is an Xbox controller of its own, so a game sees one
-more player. One that locks or loses the Wi-Fi lets go of what it held, and
-has two minutes to come back to the same controller.
+more player. The TV says so the first time a phone joins. One that locks or
+loses the Wi-Fi lets go of what it held, and has two minutes to come back to
+the same controller.
 
 The code has a long random key in it, kept in
 `~/.local/state/molcajete/phones`. A phone that scanned it can come back any

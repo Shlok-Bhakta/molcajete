@@ -256,6 +256,9 @@ impl Home {
         self.sync_talking(cx);
         self.sync_desktop(cx);
         self.sync_small(cx);
+        if let Some(phone) = crate::phones::newcomer() {
+            self.notify(format!("{phone} is now a controller"), "Phones are under Settings, Controllers", LAVENDER);
+        }
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is

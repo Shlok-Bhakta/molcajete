@@ -47,7 +47,7 @@ const TYPED: usize = 500;
 static PORT: AtomicU16 = AtomicU16::new(0);
 /// Goes up as phones come and go.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
-static PHONES: Mutex<Phones> = Mutex::new(Phones { key: None, here: Vec::new(), lines: 0, typist: None });
+static PHONES: Mutex<Phones> = Mutex::new(Phones { key: None, here: Vec::new(), lines: 0, typist: None, known: Vec::new(), new: None });
 
 struct Phones {
     /// Read from its file, or made, when first wanted.
@@ -56,6 +56,10 @@ struct Phones {
     /// Counts connections: each has a number of its own.
     lines: u64,
     typist: Option<Typist>,
+    /// The ids of the phones there have been since the start, and one the
+    /// home screen has yet to say has joined.
+    known: Vec<String>,
+    new: Option<&'static str>,
 }
 
 struct Phone {
@@ -88,6 +92,14 @@ fn changed() {
 /// The phones connected now, by what they are.
 pub fn connected() -> Vec<&'static str> {
     phones().here.iter().filter(|phone| phone.on).map(|phone| phone.name).collect()
+}
+
+/// A phone that joined for the first time since the start, told once: whoever
+/// is watching should know that somebody else can press things.
+pub fn newcomer() -> Option<&'static str> {
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let now = changes();
+    (SEEN.swap(now, Ordering::Relaxed) != now).then(|| phones().new.take()).flatten()
 }
 
 /// The link the code on the TV holds, or why there is none.
@@ -321,6 +333,14 @@ fn came(id: &str, name: &'static str) -> Result<u64, &'static str> {
                 "broken"
             })?;
             phones.here.push(Phone { id: id.to_string(), name, pad, line: number, on: true });
+            if !phones.known.iter().any(|known| known == id) {
+                // Ids are the phone's own word: no more of them than this.
+                if phones.known.len() >= 64 {
+                    phones.known.remove(0);
+                }
+                phones.known.push(id.to_string());
+                phones.new = Some(name);
+            }
         }
     }
     // Made now, not with the first letter: the apps take a moment to see it.
