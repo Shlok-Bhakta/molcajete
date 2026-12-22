@@ -328,7 +328,7 @@ pub struct Home {
     /// keep their focus underneath for when it closes.
     detail: Option<Detail>,
     /// X's menu on a show, movie or episode (tile_menu.rs).
-    tile_menu: Option<tile_menu::TileMenu>,
+    tile_menu: motion::Fading<tile_menu::TileMenu>,
     /// How far the list of shelf names is scrolled, in 1080p units.
     names_scroll: Tween,
     /// The Settings page, while it is open (src/settings, home/settings.rs).
@@ -691,7 +691,7 @@ impl Home {
             sleep_asks: Arc::new(AtomicU64::new(0)),
             english: None,
             english_ready: None,
-            tile_menu: None,
+            tile_menu: Default::default(),
         };
         home.start_jellyfin();
         home.start_english();

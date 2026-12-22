@@ -23,7 +23,6 @@ const SHOWN: usize = 5;
 pub(super) struct Menu {
     pub(super) ask: Ask,
     pub(super) choice: usize,
-    pub(super) at: Instant,
     /// On a show's page: the show (its id and name) and whether it switches
     /// to English when it's out (english.rs).
     pub(super) english: Option<(String, String, bool)>,
@@ -107,8 +106,10 @@ impl Detail {
                     _ => None,
                 };
                 let seen = self.seen(&ask);
-                let menu = Menu { ask, choice: 0, at: Instant::now(), english, missing, seen };
-                self.menu = Some(menu).filter(|menu| !menu.choices().is_empty());
+                let menu = Menu { ask, choice: 0, english, missing, seen };
+                if !menu.choices().is_empty() {
+                    self.menu.open(menu);
+                }
             }
             None => sound::play(Sound::Bump),
         }
@@ -131,7 +132,7 @@ impl Detail {
                 let ask = menu.ask.clone();
                 let choice = choices[menu.choice];
                 let english = menu.english.clone();
-                self.menu = None;
+                self.menu.close();
                 return match choice {
                     Choice::Versions => self.open_versions(ask),
                     Choice::Mark(watched) => {
@@ -151,7 +152,7 @@ impl Detail {
                 };
             }
             Nav::Back | Nav::Secondary => {
-                self.menu = None;
+                self.menu.close();
                 sound::play(Sound::Back);
             }
             _ => {}
@@ -172,7 +173,7 @@ impl Detail {
             };
             send(Update::Versions(page, asked.id.clone(), found.map(Box::new)));
         });
-        self.versions = Some(Panel { ask, shown: Shown::Looking, focus: 0, choosing: None, at: Instant::now() });
+        self.versions.open(Panel { ask, shown: Shown::Looking, focus: 0, choosing: None, at: Instant::now() });
         Action::None
     }
 
@@ -204,7 +205,7 @@ impl Detail {
                 let Shown::Found(found) = &panel.shown else { return Action::None };
                 let Some(version) = found.versions.get(panel.focus).cloned() else { return Action::None };
                 let swap = Swap { ask: panel.ask.clone(), found: (**found).clone(), version, stream: choice == 0 };
-                self.versions = None;
+                self.versions.close();
                 sound::play(Sound::Select);
                 if swap.ask.kind == Kind::Episode {
                     self.expect(&swap.ask, swap.found.place.clone(), swap.version.sound.words());
@@ -219,7 +220,7 @@ impl Detail {
                 return Action::None;
             }
             (None, Nav::Back | Nav::Secondary) => {
-                self.versions = None;
+                self.versions.close();
                 sound::play(Sound::Back);
                 return Action::None;
             }
@@ -233,13 +234,12 @@ impl Detail {
     }
 
     pub(super) fn overlays_moving(&self) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.at.elapsed() < motion::QUICK)
-            || self.versions.as_ref().is_some_and(|panel| panel.at.elapsed() < motion::QUICK || matches!(panel.shown, Shown::Looking))
+        self.menu.moving() || self.versions.moving() || self.versions.as_ref().is_some_and(|panel| matches!(panel.shown, Shown::Looking))
     }
 
     /// The menu, as a panel like quick settings'.
     pub(super) fn menu_view(&self, k: f32) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
+        let (menu, shown) = self.menu.drawn()?;
         let choices = menu.choices();
         // All there can be fits the panel only a little closer together.
         let height = if choices.len() > 4 { 104. } else { ROW };
@@ -266,12 +266,12 @@ impl Detail {
                 panel_row(label.into(), Some(sub.to_string()), index == menu.choice, tone, right, height, k)
             })
             .collect();
-        Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.ask)), rows, &[(Button::A, "choose"), (Button::B, "back")], ease(menu.at, motion::QUICK), k))
+        Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.ask)), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))
     }
 
     /// The list of versions, as a wide panel like quick settings'.
     pub(super) fn versions_view(&self, k: f32) -> Option<AnyElement> {
-        let panel = self.versions.as_ref()?;
+        let (panel, shown) = self.versions.drawn()?;
         let u = |x: f32| px(x * k);
         let line = |text: String| div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(text);
         let mut rows: Vec<gpui::Div> = Vec::new();
@@ -303,7 +303,7 @@ impl Detail {
                 };
             }
         }
-        Some(side_panel(VERSIONS_W, "Other versions", Some(name_of(&panel.ask)), rows, hints, ease(panel.at, motion::QUICK), k))
+        Some(side_panel(VERSIONS_W, "Other versions", Some(name_of(&panel.ask)), rows, hints, shown, k))
     }
 }
 

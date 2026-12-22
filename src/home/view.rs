@@ -91,7 +91,7 @@ impl Render for Home {
             self.detail = None;
         }
 
-        let menu = if detail.is_none() { self.tile_menu_view(window, k) } else { None };
+        let menu = self.tile_menu_view(window, k);
 
         // Settings, over everything else, the Requests page under it and the
         // search page under both each cover the whole screen once fully up;
@@ -204,7 +204,7 @@ impl Render for Home {
         // where that is the one here.
         let (still, left, detail) = match detail {
             Some(View { art, behind, page }) if behind <= 0. => {
-                return self.root(cx).children(art).child(page).children(requests).children(settings).children(quick).children(notice);
+                return self.root(cx).children(art).child(page).children(menu).children(requests).children(settings).children(quick).children(notice);
             }
             Some(View { art, behind, page }) => (art, behind, Some(page)),
             None => (None, 1., None),

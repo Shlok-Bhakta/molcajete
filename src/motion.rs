@@ -259,6 +259,59 @@ impl Presence {
     }
 }
 
+/// Something that opens over a page and closes again, a panel say. It reads
+/// as the `Option` of what is open; what was closed is kept until it has
+/// faded out.
+pub struct Fading<T> {
+    open: Option<T>,
+    closed: Option<T>,
+    shown: Presence,
+}
+
+impl<T> Default for Fading<T> {
+    fn default() -> Fading<T> {
+        Fading { open: None, closed: None, shown: Presence::hidden(QUICK, QUICK) }
+    }
+}
+
+impl<T> Fading<T> {
+    pub fn open(&mut self, what: T) {
+        *self = Fading { open: Some(what), closed: None, shown: Presence::entering_at(QUICK, QUICK, Instant::now()) };
+    }
+
+    pub fn close(&mut self) {
+        if let Some(what) = self.open.take() {
+            self.closed = Some(what);
+            self.shown.hide_at(Instant::now());
+        }
+    }
+
+    /// What there is to draw, open or on its way out, and how much of it
+    /// shows, 0 to 1.
+    pub fn drawn(&self) -> Option<(&T, f32)> {
+        let now = Instant::now();
+        let what = self.open.as_ref().or(self.closed.as_ref().filter(|_| !self.shown.gone_at(now)))?;
+        Some((what, self.shown.value_at(now)))
+    }
+
+    pub fn moving(&self) -> bool {
+        self.shown.moving_at(Instant::now())
+    }
+}
+
+impl<T> std::ops::Deref for Fading<T> {
+    type Target = Option<T>;
+    fn deref(&self) -> &Option<T> {
+        &self.open
+    }
+}
+
+impl<T> std::ops::DerefMut for Fading<T> {
+    fn deref_mut(&mut self) -> &mut Option<T> {
+        &mut self.open
+    }
+}
+
 /// Colour `a` turning into `b` as `t` goes from 0 to 1.
 pub fn mix(a: u32, b: u32, t: f32) -> gpui::Hsla {
     let (a, b): (gpui::Rgba, gpui::Rgba) = (gpui::rgb(a), gpui::rgb(b));
@@ -328,6 +381,23 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_panel_closed_is_drawn_until_it_has_faded() {
+        let mut panel = Fading::default();
+        assert!(panel.is_none() && panel.drawn().is_none());
+        panel.open("menu");
+        assert!(panel.moving() && panel.drawn().is_some_and(|(what, _)| *what == "menu"));
+        panel.shown = Presence::entering_at(Duration::ZERO, QUICK, Instant::now());
+        panel.close();
+        assert!(panel.is_none(), "takes no more presses");
+        assert!(panel.drawn().is_some_and(|(what, shown)| *what == "menu" && shown > 0.));
+        panel.shown = Presence::hidden(QUICK, QUICK);
+        assert!(panel.drawn().is_none() && !panel.moving());
+        // Closed twice, or with nothing open, is nothing.
+        panel.close();
+        assert!(panel.drawn().is_none());
     }
 
     #[test]
