@@ -153,6 +153,15 @@ struct Skip {
     pop: Presence,
 }
 
+/// Where the subtitles are: where they always are, over the controls, or
+/// not shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Subtitles {
+    Down,
+    Up,
+    Away,
+}
+
 /// The audio and subtitle panel while it is open.
 struct Panel {
     /// 0 is audio, 1 is subtitles.
@@ -248,9 +257,9 @@ pub struct PlayerView {
     /// The whole overlay: out while mpv is behind something else.
     front: Presence,
     controls: Presence,
-    /// Whether mpv was last told to keep its subtitles clear of the
-    /// controls; `None` until this video has said anything.
-    subtitles_up: Option<bool>,
+    /// Where mpv was last told to have its subtitles; `None` until this
+    /// video has said anything.
+    subtitles: Option<Subtitles>,
     pause_sign: Presence,
     /// Since when the stream has had nothing more to play, and the spinner
     /// for it.
@@ -324,7 +333,7 @@ impl PlayerView {
             seeking: None,
             front: panel(),
             controls: panel(),
-            subtitles_up: None,
+            subtitles: None,
             pause_sign: quick(),
             dry: None,
             waiting: quick(),
@@ -550,8 +559,11 @@ impl PlayerView {
         }
         self.front.set_at(in_front, now);
         self.controls.set_at(self.visible() && self.panel.is_none(), now);
-        if let Some(up) = self.subtitles_to_move() {
-            crate::jellyfin::player_command(json!(["set_property", "sub-pos", if up { SUBTITLES_UP } else { 100. }]));
+        if let Some(subtitles) = self.subtitles_to_move() {
+            crate::jellyfin::player_command(json!(["set_property", "sub-visibility", subtitles != Subtitles::Away]));
+            if subtitles != Subtitles::Away {
+                crate::jellyfin::player_command(json!(["set_property", "sub-pos", if subtitles == Subtitles::Up { SUBTITLES_UP } else { 100. }]));
+            }
         }
         self.pause_sign.set_at(self.paused, now);
         let dry = !self.paused && self.dry.is_some_and(|since| now.saturating_duration_since(since) >= DRY_AFTER);
@@ -634,15 +646,20 @@ impl PlayerView {
 
     /// Where the subtitles go now, when that is not where they are: above
     /// the controls while those are up (they were drawn over each other),
-    /// and back down after. Nothing until mpv is playing, which it has to
-    /// be to hear it.
-    fn subtitles_to_move(&mut self) -> Option<bool> {
-        let up = self.controls.up() && self.front.up();
-        if self.demo.is_some() || self.starting() || self.subtitles_up == Some(up) {
+    /// away while a preview frame and its time are there instead, and back
+    /// down after. Nothing until mpv is playing, which it has to be to hear
+    /// it.
+    fn subtitles_to_move(&mut self) -> Option<Subtitles> {
+        let to = match self.controls.up() && self.front.up() {
+            true if self.scrub.is_some() => Subtitles::Away,
+            true => Subtitles::Up,
+            false => Subtitles::Down,
+        };
+        if self.demo.is_some() || self.starting() || self.subtitles == Some(to) {
             return None;
         }
-        self.subtitles_up = Some(up);
-        Some(up)
+        self.subtitles = Some(to);
+        Some(to)
     }
 
     /// True while anything on screen is still moving, so another frame is

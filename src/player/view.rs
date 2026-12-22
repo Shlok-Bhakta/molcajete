@@ -158,7 +158,8 @@ impl PlayerView {
         let remaining = (length - shown).max(0.);
         // When it ends if played from here without stopping.
         let ends = (length > 0.).then(|| format!("Ends at {}", wall_clock(length - self.position)));
-        let paused = self.pause_sign.value_at(now);
+        // Out of the way of the preview frame, which reaches up into it.
+        let paused = self.pause_sign.value_at(now) * (1. - scrubbing);
 
         div()
             .absolute()
@@ -192,7 +193,8 @@ impl PlayerView {
             )
             .children((paused > 0.).then(|| {
                 // Two outlined bars: a pause sign that is mostly black.
-                let bar = || div().w(u(34.)).h(u(120.)).rounded(u(10.)).border_4().border_color(rgb(TEXT));
+                // Dark inside, so it shows on a bright picture too.
+                let bar = || div().w(u(34.)).h(u(120.)).rounded(u(10.)).border_4().border_color(rgb(TEXT)).bg(hsla(0., 0., 0., 0.55));
                 div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().opacity(paused).child(
                     div().flex().gap(u(30.)).child(bar()).child(bar()),
                 )
