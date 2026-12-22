@@ -232,6 +232,7 @@ impl Home {
             Event::Scaled(result) => self.on_scaled(result, cx),
             Event::VideoPlaced { small, worked } => self.on_video_placed(small, worked, cx),
             Event::NoDesktop => self.no_desktop(cx),
+            Event::NotOnDesktop(name, why) => self.not_on_desktop(&name, why),
             Event::DesktopSound(of, volume, muted) => self.on_desktop_sound((of, volume, muted)),
             Event::Voice(call) => self.on_voice(call, cx),
             Event::SleepFailed(why) => self.notify("Could not sleep", why, RED),

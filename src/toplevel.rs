@@ -1,12 +1,13 @@
 //! The compositor's windows, straight through the wlr foreign-toplevel
 //! protocol on a Wayland connection of its own: following the list as it
 //! changes (`follow`), asking a window to come forward, close, minimize or go
-//! full screen (`act`, what `wlrctl toplevel` does), and taking a window out
-//! of full screen, which `wlrctl` cannot do. It only reaches the compositor
-//! this copy runs in.
+//! full screen (`act`, what `wlrctl toplevel` does), asking the very one of
+//! the list (`ask`), and taking a window out of full screen, which `wlrctl`
+//! cannot do. It only reaches the compositor this copy runs in.
 
 use std::{
     os::fd::AsRawFd,
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -278,6 +279,35 @@ pub struct Toplevel {
     pub fullscreen: bool,
 }
 
+/// What `ask` needs of the windows `follow` lists: each one's number and
+/// handle, and the seat that brings one forward.
+struct Listed {
+    windows: Vec<(u64, ZwlrForeignToplevelHandleV1)>,
+    seat: Option<WlSeat>,
+}
+
+static LISTED: Mutex<Listed> = Mutex::new(Listed { windows: Vec::new(), seat: None });
+
+fn listed() -> MutexGuard<'static, Listed> {
+    LISTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Asks the window with this `Toplevel::id`, which another may have the app
+/// id and title of too. False when it has closed. Waits for nothing.
+pub fn ask(id: u64, action: Action) -> bool {
+    let listed = listed();
+    let Some((_, window)) = listed.windows.iter().find(|(known, _)| *known == id) else { return false };
+    match (action, &listed.seat) {
+        (Action::Focus, Some(seat)) => window.activate(seat),
+        (Action::Focus, None) => return false,
+        (Action::Close, _) => window.close(),
+        (Action::Minimize, _) => window.set_minimized(),
+        (Action::Fullscreen, _) => window.set_fullscreen(None),
+    }
+    // Sent now, not when the thread that follows them next writes.
+    window.backend().upgrade().is_some_and(|backend| Connection::from_backend(backend).flush().is_ok())
+}
+
 /// The windows being followed, oldest first, and whether the list changed
 /// since it was last handed on. Each window's changes are gathered in
 /// `pending` and only shown once the compositor says the batch is done.
@@ -297,6 +327,10 @@ struct Followed {
     pending: Toplevel,
 }
 
+impl Dispatch<WlSeat, ()> for Following {
+    fn event(_: &mut Self, _: &WlSeat, _: <WlSeat as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Following {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
@@ -314,7 +348,8 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Following {
             zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => {
                 state.listed += 1;
                 let pending = Toplevel { id: state.listed, ..Toplevel::default() };
-                state.windows.push(Followed { id: toplevel.id(), shown: None, pending })
+                state.windows.push(Followed { id: toplevel.id(), shown: None, pending });
+                listed().windows.push((state.listed, toplevel));
             }
             zwlr_foreign_toplevel_manager_v1::Event::Finished => state.finished = true,
             _ => {}
@@ -340,6 +375,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Following {
         if let Event::Closed = event {
             state.windows.retain(|followed| followed.id != id);
             state.changed = true;
+            listed().windows.retain(|(_, window)| window.id() != id);
             handle.destroy();
             return;
         }
@@ -373,6 +409,7 @@ pub fn follow(tick: Duration, mut each: impl FnMut(&[Toplevel], bool) -> bool) -
     let handle = queue.handle();
     let _manager: ZwlrForeignToplevelManagerV1 =
         globals.bind(&handle, 1..=3, ()).map_err(|_| "the compositor does not list windows".to_string())?;
+    *listed() = Listed { windows: Vec::new(), seat: globals.bind(&handle, 1..=1, ()).ok() };
     let mut state = Following::default();
     // Once for the windows, once more for their names and states.
     for _ in 0..2 {

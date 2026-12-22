@@ -453,6 +453,8 @@ enum Event {
     VideoPlaced { small: bool, worked: bool },
     /// The session would not switch to the desktop (desktop.rs).
     NoDesktop,
+    /// An app started from the desktop's menu did not start, and why.
+    NotOnDesktop(String, &'static str),
     /// The volume and mute, for the desktop's bar (desktop.rs).
     DesktopSound(Option<u32>, f32, bool),
     /// The call Discord is in, as it changes (discord/voice.rs).

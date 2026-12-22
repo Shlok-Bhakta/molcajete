@@ -191,6 +191,8 @@ struct Over {
     types: bool,
     /// It is a video: nothing to type into or point at.
     video: bool,
+    /// The controllers are its pointer as it is.
+    points: bool,
     /// It is a game whose size can be chosen (sharp.rs).
     sharp: bool,
 }
@@ -243,7 +245,7 @@ impl Quick {
             if !over.types && !over.video {
                 rows.push(Row::Keyboard);
             }
-            if !over.video {
+            if !over.video && !over.points {
                 rows.push(Row::Mouse);
             }
             rows.push(Row::GoHome);
@@ -325,7 +327,13 @@ impl Home {
         let front = self.screen.active.as_ref().filter(|_| !self.screen.player_in_front());
         // Every open app has a tile on the first shelf (`place_running_games`).
         let its = |item: &&Item| front.is_some_and(|front| item.window.as_ref().is_some_and(|find| find.finds(front)));
-        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front(), video: self.screen.player_in_front(), sharp: self.sharp_choice().is_some() })
+        Some(Over {
+            app: self.shelves[0].items.iter().find(its).cloned(),
+            types: self.screen.steam_ui_in_front(),
+            video: self.screen.player_in_front(),
+            points: self.screen.pointer_in_front() && !self.mouse_on(),
+            sharp: self.sharp_choice().is_some(),
+        })
     }
 
     /// What the panel was opened over has gone: nothing left to close.
