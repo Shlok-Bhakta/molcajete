@@ -57,6 +57,7 @@ use crate::{
     input::Nav,
     motion::{self, Tween},
     sound::{self, Sound},
+    spot::{self, Spot},
 };
 
 /// How long the page takes to come in and to go (the shared lengths in

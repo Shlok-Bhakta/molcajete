@@ -951,6 +951,25 @@ the other away. A controller that goes away (switched off, asleep) ends the
 mouse, as does the home screen restarting, and an update does not restart it
 while the mouse is on.
 
+### A mouse
+
+A mouse plugged in, the trackpad of a keyboard or a phone's (below) works on
+the home screen and all its pages. A click on anything the focus can go to is
+A on it: a tile, a row, a button, a season. Where a row has a value between
+arrows, the first click goes to it and the arrows change it; a slider goes
+where it is clicked or dragged. What the buttons do is said along the bottom,
+and can be clicked there too. The right button is X on a picture (its menu)
+and B anywhere else, a click beside a panel closes it, and the wheel goes
+along a row of pictures or up and down a list. The first press of a button, or
+a key, puts the pointer away. Quick settings takes clicks over a video or an
+app as well, but not over a game, which may have taken hold of the mouse.
+
+The TV's session draws no pointer until a mouse is moved. The home screen
+watches for that (`src/mice.rs`) and has the session draw one, whatever is in
+front but a game, until fifteen seconds after it was last moved. The session
+does it with `console-mode pointer-shown` and `pointer-hidden`; one without
+them has no pointer there.
+
 ### A phone as a controller
 
 Settings > Controllers > **Use a phone as a controller** shows a code. The
@@ -1066,7 +1085,8 @@ the pixels to draw.
 While Chrome is in front, the controller is a pointer (see the table above).
 It reaches the compositor through the wlr virtual-pointer protocol, so a test
 copy in a hidden session only moves its own pointer. The session's cursor
-theme is invisible, so the home screen draws the pointer itself: an arrow
+theme is invisible (but for [a mouse](#a-mouse)), so the home screen draws the
+pointer itself: an arrow
 on a see-through layer that lets every click through, and that fades a few
 seconds after the pointer stops. To type into a page, click the text box and
 open the on-screen keyboard with Select + Y. Y leaves full screen to show

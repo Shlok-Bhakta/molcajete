@@ -93,6 +93,71 @@ impl Requests {
         outcome
     }
 
+    /// Whether a question is up over the page, that a click beside it puts
+    /// away: not a text box, and what was typed in it.
+    pub fn asks(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| !matches!(popup, Popup::Text { .. }))
+    }
+
+    /// Puts the focus on what the mouse clicked: whether A is to be pressed
+    /// on it then.
+    pub fn point(&mut self, spot: Spot) -> bool {
+        if self.closing.is_some() {
+            return false;
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            return match (popup, spot) {
+                (Popup::Trash { choice, .. } | Popup::Download { choice, .. } | Popup::Quality { choice, .. }, Spot::Choice(to)) => {
+                    *choice = to;
+                    true
+                }
+                _ => false,
+            };
+        }
+        if self.title().is_some() {
+            return self.title_point(spot);
+        }
+        match spot {
+            Spot::Section(to) if to < TABS.len() => {
+                self.in_tab = false;
+                if to != self.tab {
+                    sound::play(Sound::Shelf);
+                    (self.tab, self.tab_at, self.moved_at) = (to, Instant::now(), Instant::now());
+                    if self.tab() == Tab::Trash {
+                        self.read_trash();
+                    }
+                }
+                false
+            }
+            Spot::Row(to) => {
+                (self.in_tab, self.moved_at) = (true, Instant::now());
+                match self.tab() {
+                    Tab::Requests => self.request_row = to,
+                    Tab::Downloads => self.download_row = to,
+                    Tab::Trash => self.trash_row = to,
+                    Tab::Servers => self.server_row = to,
+                }
+                // The filter has its arrows.
+                !(self.tab() == Tab::Requests && to == 0)
+            }
+            _ => false,
+        }
+    }
+
+    /// The wheel over the tabs, or the list beside them.
+    pub fn point_side(&mut self, rows: bool) {
+        if self.popup.is_none() && self.title().is_none() && !(rows && self.nothing_listed()) {
+            self.in_tab = rows;
+        }
+    }
+
+    /// The wheel over a row of a title's page.
+    pub fn point_row(&mut self, spot: Spot) {
+        if self.popup.is_none() {
+            self.title_point_row(spot);
+        }
+    }
+
     /// Whether this tab is a list with nothing in it, so no row can be
     /// focused.
     pub(super) fn nothing_listed(&self) -> bool {
@@ -118,14 +183,16 @@ impl Requests {
         match nav {
             Nav::Up if self.request_row > 0 => self.request_row -= 1,
             Nav::Down if self.request_row < count => self.request_row += 1,
-            Nav::Left | Nav::Right if self.request_row == 0 => {
-                let filter = step(self.filter.load(Ordering::Relaxed), api::FILTERS.len(), nav, self.repeating);
+            Nav::Left | Nav::Right | Nav::Select if self.request_row == 0 => {
+                let (at, many) = (self.filter.load(Ordering::Relaxed), api::FILTERS.len());
+                // A goes on to the next, as in Settings.
+                let filter = if nav == Nav::Select { (at + 1) % many } else { step(at, many, nav, self.repeating) };
                 self.filter.store(filter, Ordering::Relaxed);
                 self.tracked = None;
                 self.poll_now.store(true, Ordering::Relaxed);
                 sound::play(Sound::Move);
             }
-            Nav::Select if self.request_row > 0 => {
+            Nav::Select => {
                 if let Some(request) = self.tracked.as_ref().and_then(|tracked| tracked.as_ref().ok()).and_then(|tracked| tracked.get(self.request_row - 1)).cloned() {
                     // With what is known of it, so the page shows at once.
                     let key = (request.kind, request.tmdb_id);

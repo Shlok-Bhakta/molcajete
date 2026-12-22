@@ -12,6 +12,7 @@ use super::{GREEN, Home, LAVENDER, MOVE_TIME, OVERLAY, TEXT};
 use crate::{
     library::Item,
     motion::{self, Curve, Tween},
+    spot::{self, Spot},
     text::Tails,
 };
 
@@ -287,12 +288,18 @@ impl Home {
         let tiles = items.iter().enumerate().filter_map(|(index, item)| {
             let left = row.x(index, now) - offset;
             // Only what is on screen, give or take a tile.
-            (left > -SLOT - GROW && left < ROW_W + SLOT).then(|| self.tile_view(item, row.focus(index, now), left, k))
+            (left > -SLOT - GROW && left < ROW_W + SLOT).then(|| {
+                let tile = self.tile_view(item, row.focus(index, now), left, k);
+                // Not one of a shelf that is on its way out, nor half gone
+                // past the edge.
+                let there = shelf == self.shelf && left > -SLOT / 2.;
+                tile.when(there, |tile| tile.child(spot::over(Spot::Tile(index), u(16.))))
+            })
         });
         div().relative().w(u(ROW_W)).h(u(ROW_H)).children(tiles).into_any_element()
     }
 
-    fn tile_view(&self, item: &Item, focus: f32, left: f32, k: f32) -> AnyElement {
+    fn tile_view(&self, item: &Item, focus: f32, left: f32, k: f32) -> gpui::Div {
         let u = |x: f32| px(x * k);
         let on = focus > 0.5;
         let running = self.running(item);
@@ -415,7 +422,6 @@ impl Home {
                     .border_2()
                     .border_color(black)
             }))
-            .into_any_element()
     }
 }
 

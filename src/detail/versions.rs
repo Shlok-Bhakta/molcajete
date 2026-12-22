@@ -43,6 +43,15 @@ enum Choice {
 }
 
 impl Menu {
+    /// Clicked on: whether there is such a one, to press A on.
+    pub(super) fn point(&mut self, row: usize) -> bool {
+        let there = row < self.choices().len();
+        if there {
+            self.choice = row;
+        }
+        there
+    }
+
     fn choices(&self) -> Vec<Choice> {
         let mut choices = Vec::new();
         // A whole show has no versions of its own: its seasons do.
@@ -76,6 +85,19 @@ pub(super) struct Panel {
     /// With a version chosen: 0 stream, 1 download, 2 cancel.
     pub(super) choosing: Option<usize>,
     pub(super) at: Instant,
+}
+
+impl Panel {
+    /// Clicked on. With one chosen, the words beside it are what says what
+    /// to do with it: a click on it again (the second of two) is nothing.
+    pub(super) fn point(&mut self, row: usize) -> bool {
+        let there = matches!(&self.shown, Shown::Found(found) if row < found.versions.len());
+        if !there || (self.choosing.is_some() && self.focus == row) {
+            return false;
+        }
+        (self.focus, self.choosing) = (row, None);
+        true
+    }
 }
 
 /// A version to take instead of what is there.
@@ -271,7 +293,7 @@ impl Detail {
                     let u = |x: f32| px(x * k);
                     div().flex_none().text_size(u(32.)).text_color(rgb(if on { GREEN } else { OVERLAY })).child(if on { "On" } else { "Off" })
                 });
-                panel_row(label.into(), Some(sub.to_string()), index == menu.choice, tone, right, height, k)
+                spot::row(panel_row(label.into(), Some(sub.to_string()), index == menu.choice, tone, right, height, k), index, k)
             })
             .collect();
         Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.ask)), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))
@@ -299,7 +321,7 @@ impl Detail {
                 rows.extend(found.now.clone().map(|now| div().pb(u(10.)).text_size(u(28.)).text_color(rgb(SUBTEXT)).child(now)));
                 let first = panel.focus.saturating_sub(SHOWN - 1).min(found.versions.len().saturating_sub(SHOWN));
                 for (index, version) in found.versions.iter().enumerate().skip(first).take(SHOWN) {
-                    rows.push(version_row(version, index == panel.focus, panel.choosing.filter(|_| index == panel.focus), k));
+                    rows.push(version_row(version, index, index == panel.focus, panel.choosing.filter(|_| index == panel.focus), k));
                 }
                 if found.versions.len() > first + SHOWN {
                     rows.push(div().text_size(u(24.)).text_color(rgb(OVERLAY)).child(format!("{} more below", found.versions.len() - first - SHOWN)));
@@ -330,7 +352,7 @@ fn name_of(ask: &Ask) -> String {
 /// bottom; the page steps back behind it.
 pub(crate) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec<gpui::Div>, hints: &[(Button, &str)], shown: f32, k: f32) -> AnyElement {
     let u = |x: f32| px(x * k);
-    let panel = div()
+    let panel = spot::panel(div())
         .absolute()
         .top(u(64.))
         .right(u(1920. - crate::windows::right_edge(1920. - 72.) - (1. - shown) * 80.))
@@ -366,7 +388,7 @@ pub(crate) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec
             u(26.),
             rgb(OVERLAY),
         ));
-    div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., 0.45 * shown)).child(panel).into_any_element()
+    div().absolute().top_0().left_0().size_full().occlude().bg(hsla(0., 0., 0., 0.45 * shown)).child(panel).into_any_element()
 }
 
 /// A row as quick settings draws one: the words, a short mark beside them
@@ -394,7 +416,7 @@ pub(crate) fn panel_row(label: String, sub: Option<String>, focused: bool, tone:
         .children(right)
 }
 
-fn version_row(version: &Version, focused: bool, choosing: Option<usize>, k: f32) -> gpui::Div {
+fn version_row(version: &Version, index: usize, focused: bool, choosing: Option<usize>, k: f32) -> gpui::Div {
     let u = |x: f32| px(x * k);
     let tone = if version.sound.has_english() { GREEN } else { TEXT };
     let facts = format!("{}  ·  {}  ·  {} days old", version.quality, size_words(version.size), version.age_days);
@@ -410,12 +432,13 @@ fn version_row(version: &Version, focused: bool, choosing: Option<usize>, k: f32
             .flex_col()
             .items_end()
             .flex_none()
-            .child(div().text_size(u(34.)).text_color(rgb(LAVENDER)).child(format!("‹  {}  ›", TAKE[choice])))
+            .child(spot::arrows(div().child(TAKE[choice]).child(spot::over(Spot::Press(Nav::Select), u(10.))), u(34.), rgb(LAVENDER)))
             .children((!sub.is_empty()).then(|| div().text_size(u(22.)).text_color(rgb(SUBTEXT)).child(sub)))
     });
     let height = 104.;
     div()
         .relative()
+        .child(spot::past(Spot::Row(index), u(18.), u(20.)))
         .h(u(height))
         .flex()
         .items_center()

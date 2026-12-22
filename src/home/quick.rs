@@ -34,6 +34,7 @@ use crate::{
     motion::{self, Presence, ease},
     settings::{audio, mic, phone, power},
     sound::{self, Sound},
+    spot::{self, Spot},
 };
 
 /// A second A on "Sleep now" within this long puts the machine to sleep.
@@ -538,7 +539,54 @@ impl Home {
     }
 
     /// Every press while the panel is up.
+    /// Clicked on: whether A is to be pressed on it. One with arrows is only
+    /// focused first, which is when they are there.
+    pub(super) fn quick_point(&mut self, index: usize) -> bool {
+        let Some(quick) = self.quick.as_mut() else { return false };
+        let Some(row) = quick.rows().get(index).copied() else { return false };
+        let was = quick.row == row;
+        if !was {
+            (quick.row, quick.moved_at, quick.confirm) = (row, Instant::now(), None);
+            sound::play(Sound::Move);
+        }
+        match row {
+            Row::Volume => false,
+            Row::Output | Row::MicFrom | Row::Timer | Row::Talking | Row::Sharp => was,
+            _ => true,
+        }
+    }
+
+    /// The slider of the row at `index` clicked or dragged to `level`: as
+    /// many presses of left or right as it takes.
+    pub(super) fn quick_slide(&mut self, index: usize, level: usize, cx: &mut Context<Self>) {
+        let Some(quick) = self.quick.as_mut() else { return };
+        let Some(row) = quick.rows().get(index).copied() else { return };
+        let Some(audio) = quick.audio.as_ref() else { return };
+        let at = match row {
+            Row::Volume => audio.volume,
+            Row::Mic => audio.mics.volume,
+            Row::Phone => match quick.phone() {
+                Some(phone) => phone.volume,
+                None => return,
+            },
+            _ => return,
+        };
+        if quick.row != row {
+            (quick.row, quick.moved_at, quick.confirm) = (row, Instant::now(), None);
+        }
+        let step = level as i32 - (at * crate::spot::LEVELS as f32).round() as i32;
+        if step != 0 {
+            self.quick_press(if step < 0 { Nav::Left } else { Nav::Right }, step, cx);
+        }
+    }
+
     pub(super) fn quick_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.quick_press(nav, if nav == Nav::Left { -1 } else { 1 }, cx);
+    }
+
+    /// `step` is how far left or right goes: more than one only where a
+    /// slider was clicked.
+    fn quick_press(&mut self, nav: Nav, step: i32, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
         let Some(quick) = self.quick.as_mut() else { return };
         let rows = quick.rows();
@@ -564,10 +612,6 @@ impl Home {
             }
             Nav::Back | Nav::HomeButton => self.close_quick(),
             Nav::Left | Nav::Right | Nav::Select => {
-                let step: i32 = match nav {
-                    Nav::Left => -1,
-                    _ => 1,
-                };
                 let row = quick.row;
                 match row {
                     Row::Volume if nav != Nav::Select => {
@@ -903,7 +947,7 @@ impl Home {
         let moved = ease(quick.moved_at, MOVE_TIME);
         let rows = quick.rows();
         let focus = if rows.contains(&quick.row) { quick.row } else { rows[0] };
-        let (row_views, heights): (Vec<Div>, Vec<f32>) = rows.iter().map(|row| self.quick_row(*row, *row == focus, moved, k)).unzip();
+        let (row_views, heights): (Vec<Div>, Vec<f32>) = rows.iter().enumerate().map(|(index, row)| self.quick_row(index, *row, *row == focus, moved, k)).unzip();
         let at = rows.iter().position(|row| *row == focus).unwrap_or(0);
         let scroll = scroll_to(quick.scroll, &heights, at);
         let below = rows_below(scroll, &heights);
@@ -933,7 +977,7 @@ impl Home {
                     .child(corner::link_view(&status.link, k, true))
                     .children(status.pads.iter().map(|pad| corner::pad_view(pad, k))),
             );
-        let panel = div()
+        let panel = spot::panel(div())
             .absolute()
             // As tall as to cover a page's own line of buttons and its clock.
             .top(u(36. + dy))
@@ -956,14 +1000,15 @@ impl Home {
                     .flex_col()
                     .gap(u(40.))
                     .child(header)
-                    // Wider than the rows on the left, so the focus mark
-                    // beside them is not cut off with what scrolls out.
+                    // Wider than the rows, so the focus mark beside them, and
+                    // what lights up under a mouse, are not cut off with what
+                    // scrolls out.
                     .child(
                         div()
                             .relative()
                             .h(u(ROWS_HEIGHT))
-                            .ml(u(-48.))
-                            .pl(u(48.))
+                            .mx(u(-48.))
+                            .px(u(48.))
                             .overflow_hidden()
                             .child(div().relative().top(u(-scroll)).flex().flex_col().gap(u(ROW_GAP)).children(row_views))
                             // More rows above or below fade out rather than
@@ -988,6 +1033,7 @@ impl Home {
                 .top_0()
                 .left_0()
                 .size_full()
+                .occlude()
                 .bg(hsla(0., 0., 0., 0.45 * shown))
                 .child(panel)
                 .into_any_element(),
@@ -995,14 +1041,14 @@ impl Home {
     }
 
     /// One row, and how tall it is (for scrolling).
-    fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> (Div, f32) {
+    fn quick_row(&self, index: usize, row: Row, focused: bool, moved: f32, k: f32) -> (Div, f32) {
         let u = |x: f32| px(x * k);
         let quick = self.quick.as_ref().expect("the panel is open");
         let hue = LAVENDER;
         let words = if focused { rgb(TEXT) } else { rgb(TEXT).opacity(0.66) };
         let tone = if focused { rgb(hue) } else { rgb(TEXT).opacity(0.6) };
         let text = |text: String| div().text_size(u(34.)).text_color(tone).child(text);
-        let arrows = |value: String| if focused { format!("‹  {value}  ›") } else { value };
+        let arrows = |value: String| if focused { spot::arrows(value, u(34.), tone) } else { text(value) };
         let audio = quick.audio.as_ref();
         let waiting = || text(if quick.no_audio { "Not available".into() } else { "…".into() });
         let level = |volume: f32, muted: bool| {
@@ -1010,7 +1056,7 @@ impl Home {
                 .flex()
                 .items_center()
                 .gap(u(18.))
-                .child(meter(if muted { 0. } else { volume }, hue, focused, k))
+                .child(div().relative().child(meter(if muted { 0. } else { volume }, hue, focused, k)).child(spot::slider(index, k)))
                 .child(div().w(u(56.)).flex().justify_end().child(text(format!("{:.0}", volume * 100.))))
         };
         let more = || text(if focused { "›".into() } else { String::new() });
@@ -1038,18 +1084,7 @@ impl Home {
                     .map_or_else(|| "–".to_string(), |output| audio::friendly(&output.name));
                 // A long name (a headset's own) is cut short between its
                 // arrows rather than pushed out of the panel.
-                let arrow = |mark: &'static str| focused.then(|| div().flex_none().child(mark));
-                let value = div()
-                    .flex()
-                    .items_center()
-                    .gap(u(14.))
-                    .min_w_0()
-                    .text_size(u(34.))
-                    .text_color(tone)
-                    .children(arrow("‹"))
-                    .child(div().min_w_0().truncate().child(name))
-                    .children(arrow("›"));
-                ("Sound to".into(), None, value)
+                ("Sound to".into(), None, arrows(name).min_w_0().truncate())
             }
             Row::Phone => match quick.phone() {
                 None => ("Phone".into(), None, waiting()),
@@ -1105,18 +1140,7 @@ impl Home {
             }
             Row::MicFrom => {
                 let name = audio.and_then(|audio| audio.mics.current()).map_or_else(|| "–".to_string(), |mic| mic::friendly(&mic.name));
-                let arrow = |mark: &'static str| focused.then(|| div().flex_none().child(mark));
-                let value = div()
-                    .flex()
-                    .items_center()
-                    .gap(u(14.))
-                    .min_w_0()
-                    .text_size(u(34.))
-                    .text_color(tone)
-                    .children(arrow("‹"))
-                    .child(div().min_w_0().truncate().child(name))
-                    .children(arrow("›"));
-                ("Mic from".into(), None, value)
+                ("Mic from".into(), None, arrows(name).min_w_0().truncate())
             }
             Row::MicTest => {
                 let test = quick.test.as_ref();
@@ -1162,11 +1186,11 @@ impl Home {
                 });
                 let after = self.sleep.after_video().then(|| if tv { "The TV goes off when it ends" } else { "Sleeps when it ends" }.to_string());
                 let sub = sub.or(after).or_else(|| tv.then(|| "Turns the TV off after a while".into()));
-                ("Sleep timer".into(), sub, text(arrows(self.sleep.words())))
+                ("Sleep timer".into(), sub, arrows(self.sleep.words()))
             }
             Row::Talking => {
                 let (choice, sub) = self.talking.show.words();
-                ("Discord call".into(), Some(sub.into()), text(arrows(choice.into())))
+                ("Discord call".into(), Some(sub.into()), arrows(choice.into()))
             }
             Row::Sharp => {
                 let (on, sizes) = self.sharp_choice().unwrap_or_default();
@@ -1179,7 +1203,7 @@ impl Home {
                     (true, true) => "Small menus? Turn up its GUI Scale".to_string(),
                     (true, false) => "Some games need starting again".to_string(),
                 };
-                ("Game's picture".into(), Some(sub), text(arrows(if on { own } else { layout })))
+                ("Game's picture".into(), Some(sub), arrows(if on { own } else { layout }))
             }
             Row::Small => {
                 let small = self.screen.small;
@@ -1223,6 +1247,7 @@ impl Home {
             .items_center()
             .justify_between()
             .gap(u(24.))
+            .child(spot::past(Spot::Row(index), u(18.), u(20.)))
             .child(div().absolute().left(u(-36.)).top(u(height / 2. - 5.)).w(u(22. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(hue)));
         // Sound to's value (a headset's own long name) is what gives way;
         // on the other rows the words do, cut short, and the meter stays.

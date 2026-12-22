@@ -17,6 +17,7 @@ mod idle;
 mod keys;
 mod listen;
 mod logo;
+mod mouse;
 mod nav;
 mod over;
 mod previews;
@@ -342,6 +343,8 @@ pub struct Home {
     /// A show's or movie's details page, drawn over the shelves. The shelves
     /// keep their focus underneath for when it closes.
     detail: Option<Detail>,
+    /// A mouse over it (mouse.rs).
+    pointed: mouse::Mouse,
     /// X's menu on a show, movie or episode (tile_menu.rs).
     tile_menu: motion::Fading<tile_menu::TileMenu>,
     /// How far the list of shelf names is scrolled, in 1080p units.
@@ -468,6 +471,9 @@ enum Event {
     Message(Result<crate::messages::Message, u32>),
     /// The session would not switch to the desktop (desktop.rs).
     NoDesktop,
+    /// The session was told to draw the pointer, or not to, and whether it
+    /// could.
+    PointerShown(bool, bool),
     /// An app started from the desktop's menu did not start, and why.
     NotOnDesktop(String, &'static str),
     /// The volume and mute, for the desktop's bar (desktop.rs).
@@ -597,6 +603,7 @@ impl Home {
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
         follow(crate::seat::watch(rest::seat_after()), cx, Home::on_seat);
+        follow(crate::mice::watch(), cx, Home::on_mouse);
         follow(update::watch(), cx, Home::on_update);
 
         // Repaint twice a second (a few times while the idle pan runs):
@@ -723,6 +730,7 @@ impl Home {
             sleep_asks: Arc::new(AtomicU64::new(0)),
             english: None,
             english_ready: None,
+            pointed: Default::default(),
             tile_menu: Default::default(),
         };
         home.start_jellyfin();

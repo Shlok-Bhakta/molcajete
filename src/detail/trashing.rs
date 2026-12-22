@@ -19,6 +19,14 @@ pub(super) struct Asking {
     pub(super) yes: bool,
 }
 
+impl Asking {
+    /// Clicked on: whether there is such an answer, to press A on.
+    pub(super) fn point(&mut self, row: usize) -> bool {
+        self.yes = row == 0;
+        row < 2
+    }
+}
+
 impl Detail {
     /// What X would put in the trash where focus is.
     pub(super) fn trash_target(&self) -> Option<Ask> {
@@ -140,10 +148,11 @@ impl Detail {
         };
         let days = trash::KEEP.as_secs() / 86400;
         let name = if asking.ask.part.is_empty() { asking.ask.title.clone() } else { format!("{}  ·  {}", asking.ask.title, asking.ask.part) };
-        let rows = vec![
+        let rows = [
             super::versions::panel_row("Move to the trash".into(), Some(format!("{what}. Put back from Downloads > Trash for {days} days")), asking.yes, RED, None, super::versions::ROW, k),
             super::versions::panel_row("Cancel".into(), None, !asking.yes, LAVENDER, None, super::versions::ROW, k),
         ];
+        let rows = rows.into_iter().enumerate().map(|(index, row)| spot::row(row, index, k)).collect();
         Some(super::versions::side_panel(
             super::versions::PANEL_W,
             "Move to the trash?",

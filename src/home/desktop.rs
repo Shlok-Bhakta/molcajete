@@ -104,6 +104,11 @@ pub(super) fn place_video(to: &'static str, done: impl FnOnce(bool) + Send + 'st
     switch(to, done);
 }
 
+/// Has the TV's session draw the pointer, or not (mouse.rs).
+pub(super) fn show_pointer(shown: bool, done: impl FnOnce(bool) + Send + 'static) {
+    switch(if shown { "pointer-shown" } else { "pointer-hidden" }, done);
+}
+
 /// Whether `window` has a button on the bar: any but the home screen's own,
 /// which the player that waits for the next video is one of (it has no file
 /// open, and would only be black).

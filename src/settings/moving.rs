@@ -28,14 +28,7 @@ impl Settings {
             Nav::Up | Nav::Down => {
                 let to = if nav == Nav::Up { self.section.checked_sub(1) } else { Some(self.section + 1).filter(|&s| s < SECTIONS.len()) };
                 match to {
-                    Some(to) => {
-                        sound::play(Sound::Shelf);
-                        self.section = to;
-                        self.section_at = Instant::now();
-                        self.shown.store(to, Ordering::Relaxed);
-                        self.refresh.fetch_or(parts_for(SECTIONS[to]), Ordering::Relaxed);
-                        self.scroll = Tween::new(0., MOVE_TIME);
-                    }
+                    Some(to) => self.go_to(to),
                     None => sound::play(Sound::Bump),
                 }
             }
@@ -45,6 +38,115 @@ impl Settings {
             _ => {}
         }
         Outcome::Stay
+    }
+
+    fn go_to(&mut self, section: usize) {
+        sound::play(Sound::Shelf);
+        self.section = section;
+        self.section_at = Instant::now();
+        self.shown.store(section, Ordering::Relaxed);
+        self.refresh.fetch_or(parts_for(SECTIONS[section]), Ordering::Relaxed);
+        self.scroll = Tween::new(0., MOVE_TIME);
+    }
+
+    /// The mouse moved over it: it is looked at.
+    pub fn touched(&mut self) {
+        self.last_input = Instant::now();
+    }
+
+    /// Whether a question or a list is up over the page, that a click beside
+    /// it puts away: not a text box, and what was typed in it.
+    pub fn asks(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| !matches!(popup, Popup::Text { .. }))
+    }
+
+    /// Puts the focus on what the mouse clicked: whether A is to be pressed
+    /// on it then.
+    pub fn point(&mut self, spot: Spot) -> bool {
+        self.last_input = Instant::now();
+        if let Some(popup) = self.popup.as_mut() {
+            return match (popup, spot) {
+                (Popup::Ask { buttons, at, .. }, Spot::Choice(to)) if to < buttons.len() => {
+                    *at = to;
+                    true
+                }
+                (Popup::List { options, at, .. }, Spot::Choice(to)) if to < options.len() => {
+                    *at = to;
+                    true
+                }
+                (Popup::Trial { at, .. } | Popup::Phones { at, .. }, Spot::Choice(to)) if to < 2 => {
+                    *at = to;
+                    true
+                }
+                (Popup::Text { focus, .. }, Spot::Choice(to)) => {
+                    *focus = TextFocus::Button(to);
+                    true
+                }
+                (Popup::Text { focus, .. }, Spot::Field) => {
+                    *focus = TextFocus::Field;
+                    true
+                }
+                _ => false,
+            };
+        }
+        match spot {
+            Spot::Section(to) if to < SECTIONS.len() => {
+                self.in_rows = false;
+                if to != self.section {
+                    self.go_to(to);
+                }
+                false
+            }
+            Spot::Row(at) => {
+                let was = self.in_rows.then_some(self.row);
+                if !self.focus_row(at) {
+                    return false;
+                }
+                match self.rows().get(at).map(|row| (&row.key, &row.kind)) {
+                    // Its arrows, which come with the focus, change it.
+                    Some((_, Kind::Choose { .. })) => was == Some(at),
+                    Some((Key::Cable, _)) => true,
+                    Some((_, Kind::Slider(_) | Kind::Info(_))) | None => false,
+                    _ => true,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether it could.
+    fn focus_row(&mut self, at: usize) -> bool {
+        let rows = self.rows();
+        let Some(row) = rows.get(at).filter(|row| nav::Place::focusable(*row)) else { return false };
+        if !self.in_rows || self.row != at {
+            sound::play(Sound::Move);
+            self.moved_at = Instant::now();
+        }
+        (self.in_rows, self.row) = (true, at);
+        self.keys[self.section] = Some(row.key.clone());
+        true
+    }
+
+    /// The wheel over the list of sections, or the rows beside it.
+    pub fn point_side(&mut self, rows: bool) {
+        if self.popup.is_none() && rows != self.in_rows {
+            if rows { self.enter_rows() } else { self.in_rows = false }
+        }
+    }
+
+    /// A slider clicked or dragged to `level` of `spot::LEVELS`.
+    pub fn slide_to(&mut self, row: usize, level: usize) {
+        self.last_input = Instant::now();
+        if self.popup.is_some() || !self.focus_row(row) {
+            return;
+        }
+        let Some(Row { key, kind: Kind::Slider(value), .. }) = self.rows().into_iter().nth(row) else { return };
+        // The TV's has a step for each of its hundred.
+        let steps = if key == Key::TvVolume { 100. } else { spot::LEVELS as f32 };
+        let by = (level as f32 / spot::LEVELS as f32 * steps - (value * steps).round()) as i32;
+        if by != 0 {
+            self.slide(&key, value, by);
+        }
     }
 
     pub(super) fn enter_rows(&mut self) {

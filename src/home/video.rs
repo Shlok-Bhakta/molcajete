@@ -229,6 +229,8 @@ impl Home {
             return;
         }
         match *pointed {
+            // The second click of the two that started it.
+            player::Pointed::Pause if handle.read(cx).is_ok_and(PlayerView::just_started) => {}
             player::Pointed::Pause => jellyfin::player_command(serde_json::json!(["cycle", "pause"])),
             player::Pointed::To(at) => {
                 jellyfin::player_command(serde_json::json!(["seek", at, "absolute+exact"]));

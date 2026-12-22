@@ -17,6 +17,7 @@ use super::{
 use crate::{
     motion::{Curve, ease},
     schedule,
+    spot::{self, Spot},
 };
 
 pub(super) const TEXT: u32 = 0xcdd6f4;
@@ -166,7 +167,8 @@ impl Requests {
                     .gap(u(16.))
                     .child(div().w(u(if focused { 24. } else { 0. })).h(u(10.)).rounded(u(5.)).bg(color(0xb4befe, if self.in_tab { 0.3 } else { 0.9 })))
                     .child(div().text_size(u(if focused { 44. } else { 36. })).text_color(words).child(tab.name()))
-                    .children(badge.map(|badge| div().text_size(u(28.)).text_color(color(tab.color(), 0.8)).child(badge))),
+                    .children(badge.map(|badge| div().text_size(u(28.)).text_color(color(tab.color(), 0.8)).child(badge)))
+                    .child(spot::past(Spot::Section(index), u(18.), u(16.))),
             );
         }
         list
@@ -182,6 +184,7 @@ impl Requests {
             some.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect::<Vec<_>>().join("  ·  ")
         });
         rows = rows.child(row(
+            0,
             "Showing".into(),
             counts.filter(|counts| !counts.is_empty()),
             Right::Choose(api::FILTERS[filter].0.to_string()),
@@ -198,7 +201,7 @@ impl Requests {
                 let at = self.request_row.saturating_sub(1);
                 let first = at.saturating_sub(REQUESTS_SHOWN - 1).min(list.len().saturating_sub(REQUESTS_SHOWN));
                 for (index, request) in list.iter().enumerate().skip(first).take(REQUESTS_SHOWN) {
-                    rows = rows.child(self.request_row(request, focus == Some(index + 1), hue, k));
+                    rows = rows.child(spot::row(self.request_row(request, focus == Some(index + 1), hue, k), index + 1, k));
                 }
                 if list.len() > REQUESTS_SHOWN {
                     let words = format!("{} to {} of {}", first + 1, (first + REQUESTS_SHOWN).min(list.len()), list.len());
@@ -290,7 +293,7 @@ impl Requests {
             Some(items) => {
                 let first = self.download_row.saturating_sub(4).min(items.len().saturating_sub(5));
                 for (index, item) in items.iter().enumerate().skip(first).take(5) {
-                    rows = rows.child(download_row(item, self.in_tab && index == self.download_row, hue, k));
+                    rows = rows.child(spot::row(download_row(item, self.in_tab && index == self.download_row, hue, k), index, k));
                 }
             }
         }
@@ -324,11 +327,12 @@ impl Requests {
                         _ => "downloads, read directly",
                     };
                     let sub = check.unwrap_or_else(|| role.to_string());
-                    row(format!("{} address", service.name()), Some(sub), Right::Value(servers.resolve(*service).url), focused, hue, k)
+                    row(index, format!("{} address", service.name()), Some(sub), Right::Value(servers.resolve(*service).url), focused, hue, k)
                 }
                 ServerRow::Key(service) => {
                     let set = !servers.resolve(*service).key.is_empty();
                     row(
+                        index,
                         format!("{} API key", service.name()),
                         None,
                         Right::Value(if set { "Set".into() } else { "Not set".into() }),
@@ -337,7 +341,7 @@ impl Requests {
                         k,
                     )
                 }
-                ServerRow::Check => row("Check the connections".into(), None, Right::Arrow, focused, hue, k),
+                ServerRow::Check => row(index, "Check the connections".into(), None, Right::Arrow, focused, hue, k),
             };
             list = list.child(element);
         }
@@ -399,9 +403,9 @@ impl Requests {
         let popup = self.popup.as_ref()?;
         let u = |x: f32| px(x * k);
         let shown = ease(self.popup_at, POPUP_TIME);
-        let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.94 * shown));
+        let backdrop = div().absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.94 * shown));
         let (top, width): (f32, f32) = (110., 1100.);
-        let card = div()
+        let card = spot::panel(div())
             .absolute()
             .top(u(top + dy + (1. - shown) * 28.))
             .left(u(((1920. - width) / 2.).min(crate::windows::right_edge(1920.) - width) + dx))
@@ -494,20 +498,18 @@ pub(super) enum Right {
 }
 
 /// A row like Settings': a mark and words on the left, a value on the right.
-pub(super) fn row(label: String, sub: Option<String>, right: Right, focused: bool, hue: u32, k: f32) -> Div {
+pub(super) fn row(index: usize, label: String, sub: Option<String>, right: Right, focused: bool, hue: u32, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     let tall = if sub.is_some() { 104. } else { 80. };
     let right: AnyElement = match right {
-        Right::Choose(value) => div()
-            .text_size(u(34.))
-            .text_color(if focused { rgb(hue).into() } else { color(TEXT, 0.6) })
-            .child(if focused { format!("‹  {value}  ›") } else { value })
-            .into_any_element(),
+        Right::Choose(value) if focused => spot::arrows(value, u(34.), rgb(hue)).into_any_element(),
+        Right::Choose(value) => div().text_size(u(34.)).text_color(color(TEXT, 0.6)).child(value).into_any_element(),
         Right::Value(value) => div().max_w(u(620.)).truncate().text_size(u(32.)).text_color(color(TEXT, 0.55)).child(value).into_any_element(),
         Right::Arrow => div().text_size(u(34.)).text_color(rgb(hue)).child(if focused { "›" } else { "" }).into_any_element(),
     };
     div()
         .relative()
+        .child(spot::past(Spot::Row(index), u(18.), u(20.)))
         .h(u(tall))
         .flex()
         .items_center()

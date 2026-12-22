@@ -219,7 +219,7 @@ impl Detail {
             .children(overview.or(message));
 
         let buttons = div().flex().gap(u(20.)).children(self.buttons().into_iter().enumerate().map(|(index, button)| {
-            self.button_view(button, self.focus(Row::Buttons, index), k)
+            self.button_view(button, self.focus(Row::Buttons, index), k).child(spot::over(Spot::Button(index), u(38.)))
         }));
 
         // The overview and buttons step aside when the episodes come up.
@@ -231,7 +231,8 @@ impl Detail {
             .top(u(-40. * lift))
             .opacity(1. - lift)
             .child(words)
-            .child(div().pt(u(12.)).child(buttons));
+            // Not there to click while the episodes are up.
+            .when(lift < 1., |rest| rest.child(div().pt(u(12.)).child(buttons)));
 
         let column = div()
             .absolute()
@@ -249,7 +250,7 @@ impl Detail {
         column.into_any_element()
     }
 
-    fn button_view(&self, button: Button, focus: f32, k: f32) -> AnyElement {
+    fn button_view(&self, button: Button, focus: f32, k: f32) -> gpui::Div {
         let u = |x: f32| px(x * k);
         let next = self.up_next();
         let episode = next.as_ref().and_then(|(_, episode)| *episode);
@@ -289,7 +290,6 @@ impl Detail {
             .children((button == Button::Trash).then(|| crate::icons::icon(crate::icons::Icon::Trash, u(28.), rgb(TEXT))))
             .child(div().text_size(u(32.)).text_color(rgb(TEXT)).whitespace_nowrap().child(label))
             .children(note.map(|note| div().text_size(u(25.)).text_color(rgb(SUBTEXT)).whitespace_nowrap().child(note)))
-            .into_any_element()
     }
 
     /// Seasons, the focused episode's words, and the episode row.
@@ -333,6 +333,7 @@ impl Detail {
                     .text_color(rgb(if chosen { TEXT } else { SUBTEXT }))
                     .whitespace_nowrap()
                     .child(season.name.clone())
+                    .when(shown > 0.5, |tab| tab.child(spot::over(Spot::Season(index), u(27.))))
                     // The chosen season is underlined when focus is elsewhere.
                     .child(
                         div()
@@ -423,7 +424,8 @@ impl Detail {
                     // A tile scrolling off the left fades instead of hanging
                     // in the margin.
                     let edge = ((index as f32 * TILE_STEP - scroll) / (TILE_STEP * 0.5) + 1.).clamp(0., 1.);
-                    self.tile(episode, focus, in_row && current, edge, k)
+                    let tile = self.tile(episode, focus, in_row && current, edge, k);
+                    tile.when(current && edge > 0.5, |tile| tile.child(spot::over(Spot::Episode(index), u(20.))))
                 }),
             )
         };
@@ -460,7 +462,7 @@ impl Detail {
             .into_any_element()
     }
 
-    fn tile(&self, episode: &Episode, focus: f32, in_row: bool, edge: f32, k: f32) -> AnyElement {
+    fn tile(&self, episode: &Episode, focus: f32, in_row: bool, edge: f32, k: f32) -> gpui::Div {
         let u = |x: f32| px(x * k);
         let lavender: gpui::Hsla = rgb(LAVENDER).into();
         let face = match &episode.still {
@@ -546,7 +548,6 @@ impl Detail {
                     .text_color(rgb(if focus > 0.5 { TEXT } else { SUBTEXT }))
                     .child(name),
             )
-            .into_any_element()
     }
 }
 

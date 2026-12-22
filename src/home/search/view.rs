@@ -1,7 +1,10 @@
 //! Drawing the search page.
 
 use super::*;
-use crate::text::Tails;
+use crate::{
+    spot::{self, Spot},
+    text::Tails,
+};
 
 impl Home {
     /// The search page, open or fading away, and how far it is shown (it is
@@ -82,7 +85,8 @@ impl Home {
                         div().text_color(rgb(OVERLAY)).truncate().child(search.scope.placeholder())
                     })),
             )
-            .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status));
+            .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status))
+            .child(spot::over(Spot::Field, u(22.)));
 
         // The Add page's filters: the kinds, a thin line, then the orders.
         // The ones in use are filled; the focused one has the ring.
@@ -103,7 +107,8 @@ impl Home {
                     .bg(if chosen { lavender.opacity(0.18) } else { gpui::hsla(0., 0., 1., 0.04) })
                     .text_size(u(28.))
                     .text_color(if chosen { rgb(TEXT).into() } else { mix(SUBTEXT, TEXT, focus) })
-                    .child(word);
+                    .child(word)
+                    .child(spot::over(Spot::Filter(index), u(26.)));
                 if index == KINDS {
                     div().flex().items_center().gap(u(14.)).child(div().w(u(2.)).h(u(40.)).mx(u(12.)).bg(rgb(0x313244))).child(chip)
                 } else {
@@ -167,6 +172,7 @@ impl Home {
                     .child(name()),
             };
             div()
+                .relative()
                 .flex_none()
                 .w(u(w))
                 .flex()
@@ -202,6 +208,7 @@ impl Home {
                         )
                         .child(div().text_size(u(22.)).text_color(mix(OVERLAY, SUBTEXT, focus)).truncate().tails(u(22.)).child(item.line.clone())),
                 )
+                .child(spot::over(Spot::Tile(index), u(20.)))
         };
 
         // Where the row after the last whole one starts, and where it is black.

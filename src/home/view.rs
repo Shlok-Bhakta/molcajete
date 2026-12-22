@@ -4,7 +4,11 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::{detail::View, text::Tails};
+use crate::{
+    detail::View,
+    spot::{self, Spot},
+    text::Tails,
+};
 
 impl Home {
     /// How far a notice steps aside for an open panel (quick settings, a
@@ -89,6 +93,7 @@ impl Render for Home {
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
         self.measured(window);
+        self.hide_pointer(window, cx);
         let k = f32::from(view.width) / 1920.0;
         let u = |x: f32| px(x * k);
 
@@ -109,7 +114,7 @@ impl Render for Home {
         // Settings, over everything else, the Requests page under it and the
         // search page under both each cover the whole screen once fully up;
         // on its way in or out one is drawn on black over what is under it.
-        let coming = |page: gpui::AnyElement, shown: f32| div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page);
+        let coming = |page: gpui::AnyElement, shown: f32| div().absolute().top_0().left_0().size_full().occlude().bg(hsla(0., 0., 0., shown)).child(page);
         let settings = match self.settings_view(window, k, dx, dy) {
             Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(quick).children(notice),
             other => other.map(|(page, shown)| coming(page, shown)),
@@ -277,6 +282,7 @@ impl Render for Home {
                 .text_size(u(34. + 12. * on))
                 .text_color(mix(OVERLAY, TEXT, on))
                 .child(other.name.clone())
+                .when(outside < NAME_ROW / 2., |name| name.child(spot::past(Spot::Section(index), u(18.), u(16.))))
         }));
 
         // A game, show or movie shows its own logo, when it has one that reads. Long
@@ -415,7 +421,7 @@ impl Home {
     /// The outermost element, which has the keyboard focus: arrow keys and
     /// the rest arrive here as actions, and typed text for the search page.
     pub(super) fn root(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        div()
+        let root = div()
             .image_cache(self.pictures.clone())
             .id("home")
             .track_focus(&self.focus)
@@ -466,7 +472,8 @@ impl Home {
             .relative()
             .overflow_hidden()
             .bg(hsla(0., 0., 0., 1.))
-            .font_family("Patrick Hand")
+            .font_family("Patrick Hand");
+        root.child(Home::mouse(cx.entity()))
     }
 }
 

@@ -1,10 +1,12 @@
 //! What the home screen shows over a game or an app: quick settings
 //! (Select + Home), the volume as it changes (Select with up or down), and
 //! notices (a controller running low, a game downloaded, sleep in a
-//! minute), and the shade over a screen nobody is at (rest.rs). All are drawn in one see-through layer above every window, open only
-//! while there is something on it, that never takes the keyboard and lets
-//! every click through. The controllers are the panel's while it is up
-//! (`sync_pads`), so nothing pressed there reaches the game.
+//! minute), and the shade over a screen nobody is at (rest.rs). All are
+//! drawn in one see-through layer above every window, open only while there
+//! is something on it, that never takes the keyboard and lets every click
+//! through, but for quick settings' own over an app. The controllers are the
+//! panel's while it is up (`sync_pads`), so nothing pressed there reaches
+//! the game.
 
 use super::{quick::Quick, *};
 use crate::settings::audio;
@@ -53,8 +55,9 @@ fn stepped(volume: f32, muted: bool, steps: i32) -> Option<(f32, bool)> {
 /// The layer's window: draws the home screen's panel and level in it.
 pub(super) struct OverView {
     home: Entity<Home>,
-    /// It takes the pointer: over a screen nobody is at, so that it can be
-    /// hidden, and the click that wakes the screen goes no further.
+    /// It takes the pointer: with quick settings up, and over a screen nobody
+    /// is at, so that it can be hidden, and the click that wakes the screen
+    /// goes no further.
     shut: bool,
 }
 
@@ -62,16 +65,20 @@ impl Render for OverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
         let (resting, falling) = self.home.read(cx).rest.falls();
-        if resting != self.shut {
-            self.shut = resting;
-            if resting { window.set_input_region(None) } else { cursor::click_through(window) }
+        let shut = resting || self.home.read(cx).quick_takes_mouse();
+        if shut != self.shut {
+            self.shut = shut;
+            if shut { window.set_input_region(None) } else { cursor::click_through(window) }
         }
         // The compositor says the pointer is over it a moment later: asked
         // with every frame until the screen is as dark as it gets.
         if falling {
             cursor::hide_pointer(window, cx);
         }
-        let (quick, level, notice, rest) = self.home.update(cx, |home, _| {
+        let (quick, level, notice, rest) = self.home.update(cx, |home, cx| {
+            if shut && !resting {
+                home.hide_pointer(window, cx);
+            }
             let quick = if home.quick_layered() { home.quick_view(window, k, 0., 0.) } else { None };
             let notice = if home.notice_over() { home.notice_view(window, k, 0., 0.) } else { None };
             (quick, home.level_view(window, k), notice, home.rest_view(window, k))
@@ -86,7 +93,8 @@ impl Render for OverView {
                 }
             });
         }
-        div().size_full().font_family("Patrick Hand").children(quick).children(notice).children(level).children(rest)
+        let mouse = (shut && !resting).then(|| Home::mouse(self.home.clone()));
+        div().size_full().font_family("Patrick Hand").children(mouse).children(quick).children(notice).children(level).children(rest)
     }
 }
 
@@ -101,6 +109,12 @@ impl Home {
     /// home screen while a small video is over that.
     pub(super) fn quick_layered(&self) -> bool {
         self.quick.as_ref().is_some_and(|quick| quick.is_over() || quick.raised)
+    }
+
+    /// Whether a mouse is the panel's while it is up there. Not over a game,
+    /// which may have taken hold of it.
+    fn quick_takes_mouse(&self) -> bool {
+        self.quick_layered() && self.quick_in_front() && !self.screen.active.as_ref().is_some_and(windows::is_game)
     }
 
     /// Whether a notice is up over a game or an app. Not over a video of
