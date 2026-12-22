@@ -64,6 +64,10 @@ pub struct Output {
     /// separately).
     #[serde(skip)]
     pub hdr: Option<Hdr>,
+    /// Whether the screen says it takes a variable refresh, where it can be
+    /// asked (over HDMI; read separately).
+    #[serde(skip)]
+    pub takes_vrr: Option<bool>,
 }
 
 /// Whether HDR is possible, and if not, what is missing.
@@ -71,8 +75,9 @@ pub struct Output {
 pub enum Hdr {
     /// The screen does not say it takes HDR10 or HLG.
     NoScreen,
-    /// The compositor (named) has no colour management, so it cannot send
-    /// an HDR picture: labwc 0.9 on wlroots 0.19 is like this.
+    /// The compositor (named) offers no colour management, so it cannot
+    /// send an HDR picture: labwc before 0.20, and later ones without
+    /// their Vulkan renderer.
     NoCompositor(String),
     /// The compositor has colour management, but there is no common way to
     /// ask it to switch the screen to HDR.
@@ -86,30 +91,47 @@ impl Hdr {
     pub fn words(&self) -> String {
         match self {
             Hdr::NoScreen => "This screen doesn't support HDR".into(),
-            Hdr::NoCompositor(name) => format!("Needs a compositor with HDR. {name} doesn't have it yet"),
+            Hdr::NoCompositor(name) => format!("{name} isn't set up to send it"),
             Hdr::CompositorOnly(name) => format!("{name} has colour management, but HDR can't be turned on from here"),
             Hdr::Unknown => "Couldn't ask the compositor whether it can".into(),
         }
     }
 }
 
-/// Whether an EDID says the screen takes an HDR signal: a CTA-861 extension
-/// with an HDR Static Metadata block listing SMPTE ST 2084 (HDR10) or
-/// Hybrid Log-Gamma.
-pub fn edid_hdr(edid: &[u8]) -> bool {
-    edid.as_chunks::<128>().0.iter().skip(1).filter(|block| block[0] == 0x02).any(|block| {
+/// The data blocks of an EDID's CTA-861 extensions: each one's tag and what
+/// is in it.
+fn data_blocks(edid: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut found = Vec::new();
+    for block in edid.as_chunks::<128>().0.iter().skip(1).filter(|block| block[0] == 0x02) {
         let end = (block[2] as usize).clamp(4, 127);
         let mut at = 4;
         while at < end {
-            let (tag, len) = (block[at] >> 5, (block[at] & 0x1f) as usize);
-            // Extended tag 6: HDR Static Metadata. Its first byte is the
-            // transfer functions: bit 2 is ST 2084, bit 3 is HLG.
-            if tag == 7 && len >= 2 && at + 2 < block.len() && block[at + 1] == 6 && block[at + 2] & 0b1100 != 0 {
-                return true;
-            }
+            let len = (block[at] & 0x1f) as usize;
+            found.push((block[at] >> 5, &block[at + 1..(at + 1 + len).min(block.len())]));
             at += 1 + len;
         }
-        false
+    }
+    found
+}
+
+/// Whether an EDID says the screen takes an HDR signal: an HDR Static
+/// Metadata block (extended tag 6) listing SMPTE ST 2084 (HDR10, bit 2) or
+/// Hybrid Log-Gamma (bit 3).
+pub fn edid_hdr(edid: &[u8]) -> bool {
+    data_blocks(edid).iter().any(|(tag, data)| *tag == 7 && matches!(data, [6, transfer, ..] if transfer & 0b1100 != 0))
+}
+
+/// Whether an EDID says the screen takes a variable refresh over HDMI: the
+/// HDMI Forum's block (its own, C45DD8, or extended tag 121) with a lowest
+/// rate, or AMD's (00001A), which is FreeSync's. A TV can leave this out
+/// while its Game Mode is off.
+pub fn edid_vrr(edid: &[u8]) -> bool {
+    data_blocks(edid).iter().any(|(tag, data)| match (tag, data) {
+        (3, [0x1a, 0, 0, ..]) => true,
+        // Version, TMDS rate, two of flags, one of features, then the
+        // lowest rate in six bits.
+        (3, [0xd8, 0x5d, 0xc4, _, _, _, _, _, rates, ..]) | (7, [121, _, _, _, _, _, _, _, rates, ..]) => rates & 0x3f != 0,
+        _ => false,
     })
 }
 
@@ -280,6 +302,8 @@ pub fn read() -> Result<Option<Output>, String> {
     let outputs = parse(&run::read("wlr-randr", &["--json"])?)?;
     Ok(outputs.into_iter().find(|output| output.enabled).map(|mut output| {
         output.hdr = Some(hdr(&output.name));
+        // DisplayPort says it elsewhere.
+        output.takes_vrr = edid(&output.name).filter(|_| output.name.starts_with("HDMI")).map(|edid| edid_vrr(&edid));
         output
     }))
 }
@@ -421,7 +445,25 @@ mod tests {
         assert!(!edid_hdr(&sdr));
         assert!(!edid_hdr(&S85F[..128]));
         assert!(!edid_hdr(&[]));
-        assert_eq!(Hdr::NoCompositor("labwc".into()).words(), "Needs a compositor with HDR. labwc doesn't have it yet");
+        assert_eq!(Hdr::NoCompositor("labwc".into()).words(), "labwc isn't set up to send it");
+    }
+
+    #[test]
+    fn variable_refresh_from_edid() {
+        // With its Game Mode off, the TV has the HDMI Forum's block but no
+        // rates in it.
+        assert!(!edid_vrr(S85F));
+        assert!(!edid_vrr(&S85F[..128]) && !edid_vrr(&[]));
+        let forum = S85F.windows(3).position(|bytes| bytes == [0xd8, 0x5d, 0xc4]).unwrap();
+        let mut offering = S85F.to_vec();
+        offering[forum + 8] = 48;
+        assert!(edid_vrr(&offering));
+        // Only the high bits, which are the highest rate's: no.
+        offering[forum + 8] = 0xc0;
+        assert!(!edid_vrr(&offering));
+        // FreeSync's block, in place of the HDMI Forum's.
+        offering[forum..forum + 3].copy_from_slice(&[0x1a, 0, 0]);
+        assert!(edid_vrr(&offering));
     }
 
     #[test]
@@ -468,12 +510,14 @@ mod tests {
         edid[130] = 127;
         for bytes in crate::fuzz::bytes(&edid) {
             edid_hdr(&bytes);
+            edid_vrr(&bytes);
         }
         // Every length byte and tag in an extension block.
         for fill in [0x00, 0x1f, 0xe2, 0xff] {
             let mut edid = vec![fill; 256];
             edid[128] = 0x02;
             edid_hdr(&edid);
+            edid_vrr(&edid);
         }
     }
 }

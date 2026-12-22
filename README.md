@@ -253,8 +253,11 @@ a device's battery stand quieter on the right.
   keeps it. The session's own display setup applies again when it restarts.
   The HDR row says whether HDR is possible and, if not, what is missing: it
   reads the TV's EDID for HDR10 or HLG and asks the compositor for colour
-  management (`wp_color_manager_v1`). On labwc 0.9 it is not available: the
-  TV and the NVIDIA driver can do HDR, but labwc cannot send it yet.
+  management (`wp_color_manager_v1`). labwc can send it from 0.20 on, with
+  `<hdr>yes</hdr>` and `WLR_RENDERER=vulkan`, which the session does not use.
+  Variable refresh says so when the TV is not offering it: Samsung's can
+  leave it out until **Game Mode** is on for that HDMI input, in the TV's
+  own settings.
 - **TV:** the TV this machine is plugged into, over the home network (a
   Samsung TV from 2016 on). "Connect to the TV" finds it and asks it to
   allow this machine; the TV asks on its own screen, and Allow is chosen

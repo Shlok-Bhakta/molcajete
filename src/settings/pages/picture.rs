@@ -23,7 +23,14 @@ impl Settings {
                 .icon(Icon::Scale)
                 .inner(),
         );
-        if let Some(on) = output.adaptive_sync {
+        if output.takes_vrr == Some(false) && output.adaptive_sync == Some(false) {
+            rows.push(
+                Row::new(Key::AdaptiveSync, "Variable refresh", Kind::Info("Not available".into()))
+                    .sub("This screen isn't offering it. A TV may need its own Game Mode on")
+                    .icon(Icon::Activity)
+                    .inner(),
+            );
+        } else if let Some(on) = output.adaptive_sync {
             rows.push(
                 Row::new(Key::AdaptiveSync, "Variable refresh", Kind::Toggle(on))
                     .sub("Smoother games on a TV that supports it")
