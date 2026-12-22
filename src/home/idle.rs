@@ -10,7 +10,7 @@
 use std::{
     path::PathBuf,
     sync::OnceLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::{Home, backdrop::Pan};
@@ -21,6 +21,11 @@ pub(super) const DIM_TO: f32 = 0.55;
 const DIM_FADE: Duration = Duration::from_secs(3);
 /// How long the picture takes to turn over while dimmed.
 pub(super) const TURN_FADE: Duration = Duration::from_secs(4);
+
+/// How often the screen is drawn while the TV is off. Not never: a TV that
+/// only dropped off the network is still on, and the picture must go on
+/// moving on it.
+const TV_OFF_REDRAW: Duration = Duration::from_secs(10);
 
 /// How long without input before the pan starts, before the screen dims,
 /// and between pictures while dimmed.
@@ -74,13 +79,30 @@ impl Home {
         }
     }
 
+    /// Whether nobody can be looking: the TV is off, and nothing has been
+    /// pressed for as long as the pan waits.
+    pub(super) fn unwatched(&self) -> bool {
+        self.last_input.elapsed() >= waits().pan && self.player.is_none() && crate::tv::off()
+    }
+
+    /// Whether this tick draws the screen again. Every frame is a whole 4K
+    /// picture for the compositor too, all day long with the TV off.
+    pub(super) fn tick_draws(&mut self) -> bool {
+        let draws = !self.unwatched() || self.drawn_at.elapsed() >= TV_OFF_REDRAW;
+        if draws {
+            self.drawn_at = Instant::now();
+        }
+        draws
+    }
+
     /// How often the screen redraws when nothing is animating: a few times
     /// a second while the pan runs, twice a second otherwise (the drift and
     /// the clock need no more).
     pub(super) fn tick(&self) -> Duration {
         // Out of sight with no video of its own, nothing it shows moves: the
-        // sleep timer and the minute away need no more than a second.
-        if !self.screen.home_in_front() && self.player.is_none() {
+        // sleep timer and the minute away need no more than a second. Nor
+        // with the TV off (`tick_draws`).
+        if (!self.screen.home_in_front() && self.player.is_none()) || self.unwatched() {
             Duration::from_secs(1)
         } else if self.idle_for() >= waits().pan {
             Duration::from_millis(250)

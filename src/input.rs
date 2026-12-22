@@ -74,6 +74,13 @@ pub enum Nav {
     Details,
 }
 
+impl Nav {
+    /// One that means something over a game too.
+    fn anywhere(self) -> bool {
+        matches!(self, Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::Quick | Nav::Volume { .. })
+    }
+}
+
 /// Which pad an event came from: a real one, or the made-up one a test copy
 /// can be driven with (`MOLCAJETE_PREVIEW_PAD`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1040,7 +1047,9 @@ fn read_pads(
                 *LAST_PRESS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now);
             }
             if let Some(nav) = nav {
-                if debug {
+                // Not what is played in a game: hours of it were nearly all of
+                // the session log.
+                if debug && (nav.anywhere() || own.load(Ordering::Relaxed)) {
                     eprintln!("molcajete: pad {id:?} {event:?} -> {nav:?}");
                 }
                 // With `nav` on the interface thread and the frames after it,
@@ -1069,7 +1078,7 @@ fn read_pads(
             let (x, y) = (pad.x, pad.y);
             for held in pad.holds() {
                 if let Some(nav) = held.repeat(now) {
-                    if debug {
+                    if debug && own.load(Ordering::Relaxed) {
                         eprintln!("molcajete: pad {id:?} repeat -> {nav:?} (stick {x:.2}, {y:.2})");
                     }
                     if send.unbounded_send((nav, true)).is_err() {
