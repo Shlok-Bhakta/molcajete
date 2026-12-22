@@ -155,7 +155,7 @@ impl Home {
     /// The virtual keyboard, made the first time it is needed.
     pub(super) fn typist(&mut self) -> Option<&mut Typist> {
         if self.typist.is_none() {
-            match Typist::new() {
+            match Typist::new("molcajete keyboard") {
                 Ok(typist) => self.typist = Some(typist),
                 Err(error) => eprintln!("molcajete: no virtual keyboard: {error}"),
             }

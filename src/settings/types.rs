@@ -104,6 +104,7 @@ pub enum Key {
     BtNone,
     Pads,
     PairPad,
+    Phones,
     Guide(usize),
     Output(String),
     Volume,
@@ -355,6 +356,7 @@ pub enum Act {
     KeepPicture,
     RevertPicture,
     TvForget,
+    ForgetPhones,
 }
 
 impl Act {
@@ -373,6 +375,7 @@ impl Act {
                 | Act::Restart
                 | Act::TurnOff
                 | Act::TvForget
+                | Act::ForgetPhones
         )
     }
 }
@@ -409,6 +412,9 @@ pub enum Popup {
     /// `applied` once the new picture is up: until then there is nothing to
     /// keep and the countdown has not started.
     Trial { before: display::Setup, output: String, until: Instant, at: usize, applied: bool, ticket: Option<u64> },
+    /// The code that makes a phone a controller: its link, or why there is
+    /// none.
+    Phones { link: Result<String, &'static str>, at: usize },
 }
 
 impl Popup {

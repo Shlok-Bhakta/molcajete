@@ -19,7 +19,7 @@ impl Home {
         // field; anywhere else it types through a virtual keyboard.
         let searching = self.search_in_front() && self.screen.home_in_front();
         if !searching && self.typist.is_none() {
-            match Typist::new() {
+            match Typist::new("molcajete keyboard") {
                 Ok(typist) => self.typist = Some(typist),
                 Err(error) => {
                     eprintln!("molcajete: no keyboard to type with: {error}");

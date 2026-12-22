@@ -221,6 +221,11 @@ impl Settings {
                 }
                 self.settle_focus();
             }
+            (Key::Phones, _) => {
+                sound::play(Sound::Select);
+                self.popup = Some(Popup::Phones { link: crate::phones::link(), at: 0 });
+                self.popup_at = Instant::now();
+            }
             (Key::Resolution | Key::Rate | Key::Scale, _) => self.open_pick(&row.key),
             (Key::Sleep, _) => {
                 let allowed = self.state.power.as_ref().is_some_and(|power| !matches!(power.can_sleep.as_str(), "no" | "na"));
@@ -438,6 +443,19 @@ impl Settings {
                 Nav::Back => return self.act(Act::RevertPicture),
                 _ => {}
             },
+            Popup::Phones { at, .. } => match nav {
+                Nav::Up | Nav::Left => step_button(at, 2, false),
+                Nav::Down | Nav::Right => step_button(at, 2, true),
+                Nav::Select if *at == 1 => {
+                    self.end_popup();
+                    return self.act(Act::ForgetPhones);
+                }
+                Nav::Select | Nav::Back => {
+                    sound::play(Sound::Back);
+                    self.end_popup();
+                }
+                _ => {}
+            },
             Popup::Text { focus, show, purpose, .. } => {
                 let hidden_name = *purpose == TextFor::HiddenName;
                 // With the keyboard up, the arrows are its own; Enter (Start
@@ -615,6 +633,11 @@ impl Settings {
                 crate::tv::ask(crate::tv::Ask::Forget);
                 self.refresh.fetch_or(part::TV, Ordering::Relaxed);
                 self.say("Forgot the TV", false);
+            }
+            Act::ForgetPhones => {
+                sound::play(Sound::Select);
+                crate::phones::forget();
+                self.say("Forgotten. Phones need the new code", false);
             }
             Act::KeepPicture => {
                 sound::play(Sound::Select);

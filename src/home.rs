@@ -36,6 +36,7 @@ mod video;
 mod view;
 mod watching;
 
+pub(crate) use connect::qr_view;
 pub(crate) use corner::clock_over_art;
 use corner::{clock, clock_at};
 

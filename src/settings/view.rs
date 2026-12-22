@@ -23,6 +23,7 @@ const TEXT: u32 = 0xcdd6f4;
 const SUBTEXT: u32 = 0xa6adc8;
 const OVERLAY: u32 = 0x6c7086;
 const RED: u32 = 0xf38ba8;
+const GREEN: u32 = 0xa6e3a1;
 
 /// The list of sections: its left edge, where the focused one sits, and
 /// the height of each.
@@ -334,6 +335,7 @@ impl Settings {
         let (top, width) = match popup {
             Popup::Text { .. } => (110., 1000.),
             Popup::List { .. } => (210., 760.),
+            Popup::Phones { .. } => (230., 1180.),
             _ => (250., 900.),
         };
         let card = div()
@@ -437,6 +439,32 @@ impl Settings {
                         u(30.),
                         rgb(OVERLAY),
                     ))
+            }
+            Popup::Phones { link, at } => {
+                let words = |text: &'static str| div().text_size(u(30.)).line_height(relative(1.35)).text_color(rgb(SUBTEXT)).child(text);
+                let phones = crate::phones::connected();
+                let here = (!phones.is_empty()).then(|| div().text_size(u(30.)).text_color(rgb(GREEN)).child(format!("Connected: {}", phones.join(", "))));
+                let (code, said) = match link {
+                    Ok(link) => (crate::home::qr_view(link, 400., k), [
+                        "Point the phone's camera at the code. It has to be on the same network.",
+                        "Upright it's a remote you can type with. On its side it's a gamepad, one more player in a game.",
+                    ]),
+                    Err(why) => (None, [*why, ""]),
+                };
+                card.child(
+                    div().flex().items_center().gap(u(52.)).children(code).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(18.))
+                            .child(title("Use a phone".into()))
+                            .children(said.into_iter().filter(|text| !text.is_empty()).map(words))
+                            .children(here)
+                            .child(div().mt(u(8.)).flex().flex_col().gap(u(6.)).child(button("Done", *at == 0, k)).child(button("Forget every phone", *at == 1, k))),
+                    ),
+                )
             }
             Popup::Trial { until, at, applied, .. } => {
                 let left = until.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u32;

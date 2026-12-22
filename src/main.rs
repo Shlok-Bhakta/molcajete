@@ -25,6 +25,7 @@ mod leftovers;
 mod library;
 mod motion;
 mod pictures;
+mod phones;
 mod player;
 mod pointer;
 mod prism;

@@ -10,7 +10,7 @@ built for is called `guac`.
 **Status: early, in daily use.** The home screen launches Steam games and
 installed apps, plays Jellyfin shows and movies in mpv, and runs YouTube,
 the browser and Discord from the couch, with Settings and quick settings for the
-machine. Everything under "Planned" is not written yet.
+machine.
 
 ## What it does today
 
@@ -247,8 +247,9 @@ a device's battery stand quieter on the right.
   Bluetooth off with one connected, says that getting it back takes another
   controller or a keyboard.
 - **Controllers:** the controllers plugged in or paired, a shortcut to pair a
-  Bluetooth one, and the buttons worth knowing, drawn as the controller's own
-  buttons.
+  Bluetooth one, the code that makes a phone one (see
+  [A phone as a controller](#a-phone-as-a-controller)), and the buttons worth
+  knowing, drawn as the controller's own buttons.
 - **Sound:** the output, the volume, mute, and the interface sounds.
 - **Picture:** resolution, refresh rate, scale and variable refresh, and
   whether a screen nobody is at rests. Each change to the picture
@@ -782,7 +783,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr, for Other versions' quick searches |
 | `TMDB_IMAGES` | A stand-in for TMDB's poster server |
 | `STEAM_ROOT` | Another Steam folder than `~/.local/share/Steam` (a made-up one, for tests) |
-| `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones: `0` turns it off; another port (a dry copy runs it only with one); another name |
+| `DIAL`, `DIAL_PORT`, `DIAL_NAME` | Casting from phones, and phones as controllers: `0` turns both off; another port (a dry copy runs it only with one); another name |
 | **Tests and measuring** | |
 | `DRY_LAUNCH` | A test copy: starts no apps or videos, changes no settings, only says what it would do |
 | `NO_CONTROLLERS` | Leaves the real controllers alone (and plays real videos when not dry) |
@@ -910,6 +911,32 @@ The mouse and the keyboard never share the controller: opening either puts
 the other away. A controller that goes away (switched off, asleep) ends the
 mouse, as does the home screen restarting, and an update does not restart it
 while the mouse is on.
+
+### A phone as a controller
+
+Settings > Controllers > **Use a phone as a controller** shows a code. The
+phone's camera opens it as a page in its browser, on the same Wi-Fi, with
+nothing to install:
+
+- **Upright** it is a remote: a d-pad with OK, Back, Home, Menu (X), Details
+  (Y), Start, the volume, quick settings and the mouse (the two-button
+  shortcuts, on one button each). Letters typed in its text box appear on the
+  TV as they are typed, in whatever has the keyboard there; accents are left off.
+- **On its side** it is a gamepad, with both sticks (tap one twice, holding
+  the second, to press it in), the triggers and eight-way d-pad. **Gamepad** turns
+  the pad instead, for a phone whose own turning is locked.
+
+Each phone, up to four, is an Xbox controller of its own, so a game sees one
+more player. One that locks or loses the Wi-Fi lets go of what it held, and
+has two minutes to come back to the same controller.
+
+The code has a long random key in it, kept in
+`~/.local/state/molcajete/phones`. A phone that scanned it can come back any
+day, as a paired controller can, and wakes the TV as one does. **Forget every
+phone** makes a new key, and the old links stop working. The page and what it
+sends are plain HTTP on TCP port 56790, the port casting uses: anyone who can
+read the network's traffic could take the key from it, so this is for a
+network you trust.
 
 ## YouTube
 
@@ -1123,10 +1150,6 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 - Nothing bright is thicker than a thin line unless it is a picture. Focus is
   a ring, never a filled block.
 - Black is true black, so those pixels are off.
-
-## Planned
-
-- Phones as extra controllers, joined by scanning a QR code.
 
 ## Licence
 

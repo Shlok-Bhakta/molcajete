@@ -64,19 +64,23 @@ impl Tap {
     }
 }
 
+/// The key presses that type `text`.
+fn letters(text: &str) -> Vec<Tap> {
+    text.chars()
+        .filter_map(|character| {
+            let tap = key_for(character).map(|(key, shift)| Tap { key, shift, ctrl: false });
+            if tap.is_none() {
+                eprintln!("molcajete: no key for {character:?}");
+            }
+            tap
+        })
+        .collect()
+}
+
 /// The key presses that carry out an action in another app.
 pub fn taps(action: Action) -> Vec<Tap> {
     match action {
-        Action::Type(text) => text
-            .chars()
-            .filter_map(|character| {
-                let tap = key_for(character).map(|(key, shift)| Tap { key, shift, ctrl: false });
-                if tap.is_none() {
-                    eprintln!("molcajete: no key for {character:?}");
-                }
-                tap
-            })
-            .collect(),
+        Action::Type(text) => letters(text),
         Action::Backspace => vec![Tap::plain(KeyCode::KEY_BACKSPACE)],
         // Select all, then delete it: what a text box can be cleared with
         // from outside.
@@ -101,7 +105,7 @@ pub struct Typist {
 }
 
 impl Typist {
-    pub fn new() -> std::io::Result<Self> {
+    pub fn new(name: &str) -> std::io::Result<Self> {
         if crate::dry_launch() {
             return Ok(Typist { device: None });
         }
@@ -111,12 +115,19 @@ impl Typist {
         }
         // A remote's play and pause, which YouTube's TV interface takes.
         keys.insert(KeyCode::KEY_PLAYPAUSE);
-        let device = VirtualDevice::builder()?.name("molcajete keyboard").with_keys(&keys)?.build()?;
+        let device = VirtualDevice::builder()?.name(name).with_keys(&keys)?.build()?;
         Ok(Typist { device: Some(device) })
     }
 
     pub fn act(&mut self, action: Action) {
         for tap in taps(action) {
+            self.tap(tap);
+        }
+    }
+
+    /// Takes `back` letters off the end, then types `text`.
+    pub fn write(&mut self, back: usize, text: &str) {
+        for tap in std::iter::repeat_n(Tap::plain(KeyCode::KEY_BACKSPACE), back).chain(letters(text)) {
             self.tap(tap);
         }
     }
