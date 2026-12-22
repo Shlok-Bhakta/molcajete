@@ -16,7 +16,7 @@ use std::{
 
 use gpui::{AnyElement, ObjectFit, div, img, prelude::*, px};
 
-use crate::{jellyfin, library, steam};
+use crate::{jellyfin, library};
 
 /// The largest a logo is drawn, in the screen's 1920 by 1080 units. A wide
 /// logo stops at the width, a tall one at the height.
@@ -77,14 +77,14 @@ pub(super) fn shown(id: &str) -> Option<Logo> {
     KNOWN.lock().ok()?.as_ref()?.get(id)?.1.clone()
 }
 
-/// Makes game `id`'s logo ready, or notes it has none it can use. True when
-/// that changed. Call it off the interface thread.
-pub(super) fn prepare(id: &str) -> bool {
-    let source = steam::logo(id).and_then(|path| Some((path.clone(), age(&path)?)));
+/// Makes game `id`'s logo ready from `source`, or notes it has none it can
+/// use. True when that changed. Call it off the interface thread.
+pub(super) fn prepare(id: &str, source: Option<PathBuf>) -> bool {
+    let source = source.and_then(|path| Some((path.clone(), age(&path)?)));
     let known = || KNOWN.lock().ok().and_then(|known| known.as_ref()?.get(id).cloned());
     let before = known();
     let Some(source) = source else {
-        // Gone, Steam's copy and the store's both.
+        // Gone, every copy of it.
         let removed = KNOWN.lock().ok().and_then(|mut known| known.as_mut()?.remove(id));
         return removed.is_some_and(|(_, old)| old.is_some());
     };
@@ -103,7 +103,7 @@ fn age(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|age| age.as_secs())
 }
 
-/// Reads Steam's logo at `source`, and makes (or finds, from an earlier
+/// Reads the logo at `source`, and makes (or finds, from an earlier
 /// run) the shadowed copy.
 fn make(id: &str, source: &Path, age: u64) -> Option<Logo> {
     let picture = image::ImageReader::open(source).ok()?.with_guessed_format().ok()?.decode().ok()?;

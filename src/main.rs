@@ -26,6 +26,7 @@ mod motion;
 mod pictures;
 mod player;
 mod pointer;
+mod prism;
 mod requests;
 mod schedule;
 mod settings;

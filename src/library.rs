@@ -472,11 +472,14 @@ fn game_item(game: &steam::Game, line: String) -> Item {
 }
 
 /// A tile for a game added to Steam from outside its store: a Steam game's
-/// tile (its window is found through Steam's id, windows.rs), drawn as a
-/// banner with its icon, since Steam has no pictures of it.
+/// tile (its window is found through Steam's id, windows.rs), made from the
+/// pictures found for it (steam/shortcuts.rs). Without a picture and a logo
+/// to make one from, it is a banner with its icon.
 fn shortcut_item(shortcut: &steam::Shortcut, line: String) -> Item {
+    let tile = shortcut.hero.as_deref().zip(shortcut.logo.as_deref()).and_then(|(hero, logo)| made_tile(&shortcut.game.id, hero, logo));
     let (from, to) = colours_for(&shortcut.game.name);
-    Item { tile: None, hero: None, brand: Some(Brand { icon: shortcut.icon.clone(), from, to }), ..game_item(&shortcut.game, line) }
+    let brand = tile.is_none().then(|| Brand { icon: shortcut.icon.clone(), from, to });
+    Item { tile, hero: shortcut.hero.clone(), brand, ..game_item(&shortcut.game, line) }
 }
 
 /// A tile for a Steam game that has a window open, so it can be returned to
@@ -907,14 +910,17 @@ pub fn save_jpeg(picture: &image::RgbImage, path: &Path) -> std::io::Result<()> 
 /// other tiles; named after the pictures' ages, so new art from Steam makes
 /// a new tile.
 fn game_tile(id: &str) -> Option<PathBuf> {
-    let hero_path = steam::art(id, "library_hero.jpg")?;
-    let logo_path = steam::logo(id)?;
+    made_tile(id, &steam::art(id, "library_hero.jpg")?, &steam::logo(id)?)
+}
+
+/// `game_tile`, from these pictures.
+fn made_tile(id: &str, hero_path: &Path, logo_path: &Path) -> Option<PathBuf> {
     let age = |path: &Path| {
         fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|age| age.as_secs())
     };
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/tiles");
     // The number after "steam" changes with the layout, so old tiles are not reused.
-    let out = dir.join(format!("steam2-{id}-{}-{}.jpg", age(&hero_path)?, age(&logo_path)?));
+    let out = dir.join(format!("steam2-{id}-{}-{}.jpg", age(hero_path)?, age(logo_path)?));
     if out.exists() {
         return Some(out);
     }
@@ -922,13 +928,13 @@ fn game_tile(id: &str) -> Option<PathBuf> {
     // The tile is at most about 740 pixels wide on a 4K screen.
     const W: u32 = 960;
     const H: u32 = 540;
-    let hero = image::open(&hero_path).ok()?;
+    let hero = image::open(hero_path).ok()?;
     let (width, height) = (hero.width(), hero.height());
     let (crop_w, crop_h) = if width * 9 > height * 16 { (height * 16 / 9, height) } else { (width, width * 9 / 16) };
     let hero = hero.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h);
     let mut tile = hero.resize_exact(W, H, FilterType::Triangle).to_rgba8();
     // The logo as large as fits in the middle, clear of the rounded corners.
-    let logo = image::open(&logo_path).ok()?;
+    let logo = image::open(logo_path).ok()?;
     let scale = (W as f32 * 0.84 / logo.width() as f32).min(H as f32 * 0.6 / logo.height() as f32);
     let (logo_w, logo_h) = ((logo.width() as f32 * scale) as u32, (logo.height() as f32 * scale) as u32);
     if logo_w == 0 || logo_h == 0 {

@@ -18,6 +18,9 @@ use std::{
 /// How long the processes have to end after SIGTERM before SIGKILL, and
 /// after SIGKILL before the game is started anyway.
 const GRACE: Duration = Duration::from_secs(4);
+/// The first of those for Java: that is Minecraft, which saves its world on
+/// the way out, and one cut off in the middle of it can lose it.
+const SAVING: Duration = Duration::from_secs(30);
 
 /// The processes of a game's runs, each held by a pidfd taken as it was
 /// found, so a number used again by something else since is never
@@ -51,13 +54,15 @@ pub fn find(id: &str) -> Found {
 }
 
 /// Ends what `found` holds: SIGTERM, SIGKILL to what is still there `GRACE`
-/// later, each through its pidfd. Then a moment for Steam to see it gone.
+/// (or `SAVING`) later, each through its pidfd. Then a moment for Steam to see it gone.
 pub fn end(found: Found) {
     let fds: Vec<&OwnedFd> = found.processes.iter().map(|held| &held.fd).collect();
+    let java = |held: &Held| std::fs::read_to_string(format!("/proc/{}/comm", held.pid)).is_ok_and(|name| name.trim() == "java");
+    let grace = if found.processes.iter().any(java) { SAVING } else { GRACE };
     for fd in &fds {
         signal(fd, libc::SIGTERM);
     }
-    if !wait_all(&fds, GRACE) {
+    if !wait_all(&fds, grace) {
         for fd in fds.iter().filter(|fd| !exited(fd)) {
             signal(fd, libc::SIGKILL);
         }
