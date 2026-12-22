@@ -72,6 +72,9 @@ pub enum Nav {
     /// Y (the top face button) alone: the details page of the focused show
     /// or movie.
     Details,
+    /// The shoulder buttons, LB and RB (`on`): a bigger step back or on. The
+    /// section, tab or season before or after, or several tiles at once.
+    Jump { on: bool },
 }
 
 impl Nav {
@@ -90,7 +93,7 @@ enum PadId {
 }
 
 /// When a controller button that maps to no move was last pressed (a
-/// shoulder button, a trigger): the sleep timer's last minute counts those
+/// trigger, a stick click): the sleep timer's last minute counts those
 /// too, though they reach no screen of the home screen's (`Home::sleep_tick`).
 static LAST_PRESS: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
@@ -1003,6 +1006,8 @@ fn read_pads(
                 Ev::Pressed(Button::North) if pad.select => Some(Nav::Keyboard),
                 Ev::Pressed(Button::North) => Some(Nav::Details),
                 Ev::Pressed(Button::West) => Some(Nav::Secondary),
+                Ev::Pressed(Button::LeftTrigger) => Some(Nav::Jump { on: false }),
+                Ev::Pressed(Button::RightTrigger) => Some(Nav::Jump { on: true }),
                 Ev::Pressed(Button::Mode) => Some(if pad.select { Nav::Quick } else { Nav::HomeButton }),
                 Ev::Pressed(button @ (Button::Select | Button::Start)) => {
                     let both_before = pad.select && pad.start;
@@ -1038,8 +1043,7 @@ fn read_pads(
                 }
                 _ => None,
             };
-            // A press that means nothing here (a shoulder button, a trigger,
-            // a stick click) still keeps the sleep timer from sleeping; the
+            // A press that means nothing here (a trigger, a stick click) still keeps the sleep timer from sleeping; the
             // rest snooze it on their way (`Home::on_pad`), in order. Start
             // and Select are halves of gestures that act on release or with
             // another button, and go that way too.

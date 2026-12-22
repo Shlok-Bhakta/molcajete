@@ -472,7 +472,7 @@ fn step_button(at: &mut usize, count: usize, forward: bool) {
 
 /// The buttons a controller has here, for the Controllers section: the ones
 /// nobody would guess first.
-const GUIDE: [(&[Button], &str); 10] = [
+const GUIDE: [(&[Button], &str); 11] = [
     (&[Button::Select, Button::Start], "Home, from anywhere"),
     (&[Button::Select, Button::Home], "Quick settings, over a game too"),
     (&[Button::Select, Button::UpDown], "The volume, anywhere"),
@@ -480,6 +480,7 @@ const GUIDE: [(&[Button], &str); 10] = [
     (&[Button::Select, Button::B], "The controller as a mouse"),
     (&[Button::X], "Close the focused game"),
     (&[Button::Y], "A show's or movie's details"),
+    (&[Button::LB, Button::RB], "Sections, seasons, or five tiles at once"),
     (&[Button::Start], "Search"),
     (&[Button::A], "Open, choose"),
     (&[Button::B], "Back"),

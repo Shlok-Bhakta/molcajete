@@ -296,13 +296,14 @@ pub fn hints<'a>(items: impl IntoIterator<Item = (&'a [Button], &'a str)>, text_
     )
 }
 
-/// Buttons pressed together: "(Select) + (Start)".
+/// Buttons pressed together: "(Select) + (Start)". LB and RB are the two ways
+/// of one thing instead: "(LB) / (RB)".
 pub fn combo(buttons: &[Button], text_size: Pixels, color: impl Into<Hsla>) -> Div {
     let color = color.into();
     let mut row = div().flex().items_center().gap(text_size * 0.3).text_size(text_size).text_color(color);
     for (index, button) in buttons.iter().enumerate() {
         if index > 0 {
-            row = row.child("+");
+            row = row.child(if *button == Button::RB { "/" } else { "+" });
         }
         row = row.child(glyph(*button, text_size, color));
     }

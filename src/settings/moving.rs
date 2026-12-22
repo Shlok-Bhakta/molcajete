@@ -14,6 +14,11 @@ impl Settings {
         if self.popup.is_some() {
             return self.popup_nav(nav, keyboard);
         }
+        // LB and RB: the section before or after, from its rows too.
+        if let Nav::Jump { on } = nav {
+            self.in_rows = false;
+            return self.list_nav(if on { Nav::Down } else { Nav::Up });
+        }
         if self.in_rows { self.rows_nav(nav) } else { self.list_nav(nav) }
     }
 

@@ -60,6 +60,14 @@ pub fn scroll_to(rows: &[impl Place], focus: usize, scroll: f32, gap: f32, room:
     scroll.clamp(0., (total - room).max(0.))
 }
 
+/// How much of a row `top` down a list with `room` for its rows is seen: all
+/// of it inside, less as it goes past either end, and nothing once a third of
+/// it is out.
+pub fn shown(top: f32, height: f32, room: f32) -> f32 {
+    let out = (-top).max(top + height - room).max(0.);
+    (1. - 3. * out / height.max(1.)).clamp(0., 1.)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +150,15 @@ mod tests {
     fn headings_above_the_first_row_stay_in_view() {
         let rows = [R(false, 300.), R(false, 300.), R(true, 80.), R(true, 80.)];
         assert_eq!(scroll_to(&rows, 2, 500., 0., 400.), 0.);
+    }
+
+    #[test]
+    fn a_row_fades_as_it_leaves_the_list() {
+        assert_eq!(shown(0., 90., 700.), 1.);
+        assert_eq!(shown(610., 90., 700.), 1.);
+        assert!((shown(625., 90., 700.) - 0.5).abs() < 1e-3);
+        assert!((shown(-15., 90., 700.) - 0.5).abs() < 1e-3);
+        assert_eq!(shown(640., 90., 700.), 0.);
+        assert_eq!(shown(-90., 90., 700.), 0.);
     }
 }

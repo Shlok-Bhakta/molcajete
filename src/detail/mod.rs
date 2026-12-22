@@ -668,6 +668,11 @@ impl Detail {
                     Row::Episodes => self.episode = step(self.episode, self.current_episodes().len()),
                 }
             }
+            // LB and RB: the season before or after, from any row.
+            Nav::Jump { on } => {
+                let count = self.details.as_ref().map_or(0, |details| details.seasons.len());
+                self.season = if on { (self.season + 1).min(count.saturating_sub(1)) } else { self.season.saturating_sub(1) };
+            }
             Nav::Up => {
                 if let Some(row) = rows.get(at.saturating_sub(1)) {
                     self.row = *row;
@@ -794,7 +799,10 @@ impl Detail {
         let after = (self.row, self.index());
         if after != before && nav != Nav::Back {
             sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
-        } else if after == before && matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down) {
+        } else if self.season != season_before {
+            // LB or RB, with focus somewhere else.
+            sound::play(Sound::Move);
+        } else if after == before && matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) {
             // An end: it says so, as everywhere else.
             sound::play(Sound::Bump);
         }

@@ -25,6 +25,14 @@ impl Requests {
             return outcome;
         }
         let before = (self.tab, self.in_tab, self.request_row, self.download_row, self.trash_row, self.server_row);
+        // LB and RB: the tab before or after, from inside one too.
+        let nav = match nav {
+            Nav::Jump { on } => {
+                self.in_tab = false;
+                if on { Nav::Down } else { Nav::Up }
+            }
+            nav => nav,
+        };
         let outcome = if !self.in_tab {
             match nav {
                 Nav::Up | Nav::Down => {

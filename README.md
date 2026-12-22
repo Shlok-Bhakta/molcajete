@@ -182,7 +182,8 @@ The **Settings** tile, always last on the top row, opens a full-screen page
 with the sections down the left. Up and down pick a section, right or A go
 into its rows, B goes back out and then closes the page. Left and right
 change a choice or a slider; A opens, toggles or asks. Each section has its
-own colour and line icon. Rows are grouped under thin lines, and what a switch
+own colour and line icon. A section with more rows than fit says how many
+are below. Rows are grouped under thin lines, and what a switch
 turns on (the networks under Wi-Fi, the devices under Bluetooth, the picture's
 settings under the screen) sits in under it. Facts such as Saved, Connected or
 a device's battery stand quieter on the right.
@@ -740,6 +741,8 @@ a dry one, so none of them can act on the TV's own copy.
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
+| LB / RB | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads |
+| B on the shelves | The start of the shelf, then the first shelf |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
 | Select + home button | Quick settings over anything: a game, Big Picture, a video |
 | Select + d-pad up / down | The volume, anywhere |

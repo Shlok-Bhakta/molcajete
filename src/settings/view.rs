@@ -151,20 +151,31 @@ impl Settings {
             // not cut off.
             let width = PANEL_RIGHT - PANEL_LEFT;
             let mut list = div().relative().ml(u(-60.)).w(u(width + 60.)).h(u(ROWS_ROOM)).overflow_hidden();
+            let mut below = 0;
             for (index, row) in rows.iter().enumerate() {
                 let height = nav::Place::height(row);
                 let top = y - scroll;
                 y += height + ROW_GAP;
-                // Only whole rows: one cut through its words looks broken.
-                if top < -1. || top + height > ROWS_ROOM + 1. {
+                // A row going past either end fades, gone before its words
+                // are cut through.
+                let shown = nav::shown(top, height, ROWS_ROOM);
+                if top + height > ROWS_ROOM && shown < 0.5 && !matches!(row.kind, Kind::Heading) {
+                    below += 1;
+                }
+                if shown <= 0. {
                     continue;
                 }
                 let focused = focus == Some(index);
                 let grow = if focused { moved } else { 0. };
                 let row = row_view(row, index == 0, focused, grow, hue, k, self.started_since());
-                list = list.child(row.absolute().left(u(60.)).top(u(top)).w(u(width)).h(u(height)));
+                list = list.child(row.absolute().left(u(60.)).top(u(top)).w(u(width)).h(u(height)).opacity(shown));
             }
-            list.into_any_element()
+            // Said, as nothing else shows a list goes on.
+            let more = (below > 0).then(|| {
+                div().absolute().top(u(ROWS_ROOM + 14.)).left_0().text_size(u(24.)).line_height(relative(1.)).text_color(rgb(OVERLAY)).child(format!("{below} more below"))
+            });
+            // A note at the foot of the page takes its place.
+            div().relative().child(list).children(more.filter(|_| self.note.is_none())).into_any_element()
         };
         // A new section's rows rise into place.
         let rows = div()
