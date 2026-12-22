@@ -305,8 +305,10 @@ impl Home {
     /// Closes the item's app or game, if it is open.
     pub(super) fn stop_item(&mut self, item: &Item) {
         if let Some(find) = item.window.as_ref().filter(|_| self.running(item)) {
-            windows::stop(find.clone());
-            if through_steam(item, find) {
+            let steams = through_steam(item, find);
+            // Steam's by its number; any other by the name it goes by here.
+            windows::stop(if steams { find.clone() } else { find.front(&self.screen.windows) });
+            if steams {
                 self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
             }
         }

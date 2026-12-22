@@ -249,6 +249,15 @@ pub struct Match {
     pub title: Option<String>,
 }
 
+/// Whether two app ids are one app's: a desktop file gives the name of its
+/// X11 window ("PrismLauncher"), while on Wayland the same window goes by
+/// the file's own ("org.prismlauncher.PrismLauncher").
+fn same_app(a: &str, b: &str) -> bool {
+    let full = |id: &str| id.split('.').count() >= 3 && !id.contains(char::is_whitespace);
+    let last = |id: &str| id.rsplit('.').next().unwrap_or(id).to_lowercase();
+    a == b || (full(a) != full(b) && last(a) == last(b))
+}
+
 impl Match {
     pub fn app(app_id: &str) -> Self {
         Match { app_id: app_id.into(), title: None }
@@ -259,7 +268,7 @@ impl Match {
     }
 
     pub fn finds(&self, window: &Window) -> bool {
-        (window.app_id == self.app_id || window.game.as_ref() == Some(&self.app_id))
+        (same_app(&window.app_id, &self.app_id) || window.game.as_ref() == Some(&self.app_id))
             && self.title.as_ref().is_none_or(|title| &window.title == title)
     }
 
@@ -1153,6 +1162,19 @@ mod tests {
         assert_eq!(added_game(false, &[]), None);
         assert_eq!(added_game(false, &[one[0].clone(), "15917279898591297537".into()]), None);
         assert!(Match::app("steam_app_15917279898591297536").steam_stop().unwrap().contains("Steam(App|Game)Id=15917279898591297536"));
+    }
+
+    #[test]
+    fn a_tile_finds_its_window_by_either_of_its_names() {
+        let prism = Match::app("PrismLauncher");
+        let window = |app_id: &str| window(app_id, "Prism Launcher 12.0.0", None);
+        assert!(prism.finds(&window("org.prismlauncher.PrismLauncher")) && prism.finds(&window("PrismLauncher")));
+        assert_eq!(prism.front(&[window("org.prismlauncher.PrismLauncher")]), Match::app("org.prismlauncher.PrismLauncher"));
+        assert!(!prism.finds(&window("org.prismlauncher.Other")) && !prism.finds(&window("prism")));
+        // Two apps of two makers.
+        assert!(!Match::app("org.a.Player").finds(&window("org.b.Player")));
+        assert!(!Match::app("1").finds(&window("Minecraft* 1.21.1")));
+        assert!(!Match::app("google-chrome").finds(&window("molcajete")));
     }
 
     #[test]
