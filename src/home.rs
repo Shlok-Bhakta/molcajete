@@ -770,7 +770,10 @@ impl Home {
     }
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
-        sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        // To a screen black for the night it says nothing.
+        if !self.rest.dark() {
+            sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        }
         self.show_notice(title, detail, color);
     }
 

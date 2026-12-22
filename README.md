@@ -97,7 +97,8 @@ machine.
   Whatever wakes it does nothing else: the press is not the
   game's, nor the click the page's, and on the dimmed home screen nothing
   moves or opens. An update that comes meanwhile restarts the home screen
-  without a sound, and it comes back as dark as it was. "Rest the screen" in
+  without a sound, and it comes back as dark as it was. On a black screen no
+  other notice (a game downloaded, say) makes one either. "Rest the screen" in
   Settings > Picture turns it off.
 - "With nobody here" in Settings > Power turns it off after one, two or four
   hours like that: the machine sleeps, or where it may not, the TV goes off.
