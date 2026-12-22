@@ -562,9 +562,11 @@ drive) or **Download it**. What was there goes in the trash (Sonarr or
 Radarr still watching for it), the release is handed to them to fetch, and
 the episode stays on its page, dimmed, *On its way* with how far it has got,
 until the new one is in. Each episode's line says what languages its sound
-is in. A movie or show that was on the drive before Radarr or Sonarr knew
-of it has none to offer until their Library Import page has taken it in, and
-says so. A season Sonarr knows and the library has nothing of yet is in the
+is in. Neither has to be watching for it: it is only while the release is
+handed over. A movie that was on the drive before Radarr knew of it is
+looked for by its TMDB number, and put in Radarr, watched for nothing, when
+a version of it is taken; a show has none to offer until Sonarr's Library
+Import page has taken it in, and says so. A season Sonarr knows and the library has nothing of yet is in the
 row of seasons too, every episode in it ready to stream. An episode not in
 the library yet has the same list in X's menu,
 with nothing to put in the trash; A on it simply watches it, streamed (see

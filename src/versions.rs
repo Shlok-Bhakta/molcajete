@@ -129,7 +129,8 @@ pub struct Version {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub service: Service,
-    /// The show's or movie's id there.
+    /// The show's or movie's id there; 0 for a movie Radarr does not have
+    /// yet (`take_in` puts it there).
     pub id: u64,
     /// For an episode, its id there.
     pub episode: Option<u64>,
@@ -228,6 +229,49 @@ pub fn unknown(server: &str, what: &str) -> String {
     format!("{server} does not know this {what}. Its Library Import page takes in what is already on the drive.")
 }
 
+/// A movie Radarr has never been told of, as Radarr knows it by its TMDB
+/// number: enough to look for other versions of it.
+fn new_to_radarr(radarr: &Server, files: &jellyfin::Files) -> Result<Place, String> {
+    let tmdb = files.tmdb.ok_or_else(|| unknown("Radarr", "movie"))?;
+    let movie = crate::watch::look_up_movie(radarr, tmdb)?;
+    if movie["id"].as_u64().is_some_and(|id| id > 0) {
+        return Err(format!("Radarr has this movie in another folder ({})", movie["path"].as_str().unwrap_or("?")));
+    }
+    Ok(Place {
+        service: Service::Radarr,
+        id: 0,
+        episode: None,
+        season: None,
+        number: None,
+        title: movie["title"].as_str().ok_or_else(|| unknown("Radarr", "movie"))?.to_string(),
+        tvdb: None,
+        tmdb: Some(tmdb),
+        year: movie["year"].as_u64().filter(|year| *year > 0),
+        original: movie["originalLanguage"]["name"].as_str().map(str::to_string),
+    })
+}
+
+/// Radarr's library folder a movie is in, and the movie's own folder in it,
+/// both as Radarr writes them.
+fn folder_in(roots: &Value, files: &jellyfin::Files) -> Option<(String, String)> {
+    files.versions.iter().chain(files.path.as_ref()).find_map(|file| {
+        let folder = file.parent()?;
+        let library = arr::identity(folder.parent()?)?;
+        let root = roots.as_array()?.iter().filter_map(|root| root["path"].as_str()).find(|root| arr::identity(std::path::Path::new(root)) == Some(library))?;
+        Some((root.to_string(), format!("{}/{}", root.trim_end_matches('/'), folder.file_name()?.to_str()?)))
+    })
+}
+
+/// Puts a movie Radarr does not have in it, where it is on the drive, and
+/// says its id there.
+fn take_in(radarr: &Server, place: &Place, files: &jellyfin::Files) -> Result<u64, String> {
+    let tmdb = place.tmdb.ok_or_else(|| unknown("Radarr", "movie"))?;
+    let roots = api::call(radarr, "GET", "/api/v3/rootfolder", None).map_err(|error| format!("Radarr: {error}"))?;
+    let there = folder_in(&roots, files).ok_or("This movie has no folder of its own in one of Radarr's library folders")?;
+    let movie = crate::watch::add_movie(radarr, crate::watch::look_up_movie(radarr, tmdb)?, Some(there), None)?;
+    movie["id"].as_u64().filter(|id| *id > 0).ok_or_else(|| "Radarr: a movie with no id".into())
+}
+
 /// Where `files` (an episode, season or movie, as Jellyfin has it) is in
 /// Sonarr or Radarr.
 fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
@@ -239,7 +283,7 @@ fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
         Kind::Movie => {
             let radarr = server(Service::Radarr);
             let movies = api::call(&radarr, "GET", "/api/v3/movie", None).map_err(|error| format!("Radarr: {error}"))?;
-            let movie = arr::owner(&movies, &paths).ok_or_else(|| unknown("Radarr", "movie"))?;
+            let Some(movie) = arr::owner(&movies, &paths) else { return new_to_radarr(&radarr, files) };
             Ok(Place {
                 service: Service::Radarr,
                 id: movie["id"].as_u64().ok_or("Radarr: a movie with no id")?,
@@ -289,6 +333,9 @@ fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
 
 /// What is there now, in words: its sound and quality, as the service has it.
 fn now_words(place: &Place, files: &jellyfin::Files) -> Option<String> {
+    if place.id == 0 {
+        return Some("Radarr does not have this movie yet: taking a version puts it there".into());
+    }
     let service = server(place.service);
     let list = match place.service {
         Service::Radarr => api::call(&service, "GET", &format!("/api/v3/moviefile?movieId={}", place.id), None).ok()?,
@@ -329,6 +376,8 @@ fn search(place: &Place) -> Result<Vec<Version>, String> {
     let quick = (!prowlarr.key.is_empty()).then(|| ask_prowlarr(&prowlarr, place)).and_then(Result::ok);
     match quick {
         Some(versions) => Ok(versions),
+        // Radarr's own search needs it to be there.
+        None if place.id == 0 => Err(unknown("Radarr", "movie")),
         None => {
             let service = server(place.service);
             let releases =
@@ -540,14 +589,18 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
     let _hold = crate::update::hold();
     let service = server(found.place.service);
     let name = found.place.service.name();
+    let mut place = found.place.clone();
     let clients = api::call(&service, "GET", "/api/v3/downloadclient", None).map_err(|error| format!("{name}: {error}"))?;
     let tags = api::call(&service, "GET", "/api/v3/tag", None).map_err(|error| format!("{name}: {error}"))?;
     let client = client(&clients, &tags, stream).ok_or(if stream { "Streaming is not set up for this" } else { "No download client is set up" })?;
+    if place.id == 0 {
+        place.id = take_in(&service, &place, &found.files)?;
+    }
     // Before anything moves: the release must be for this very thing, as
     // Sonarr or Radarr read its name (an indexer's name search can bring
     // another show's S03E01, or another episode numbered 1).
     let parsed = api::call(&service, "GET", &format!("/api/v3/parse?title={}", api::encode(&version.title)), None).map_err(|error| format!("{name}: {error}"))?;
-    if !is_for(&found.place, &parsed) {
+    if !is_for(&place, &parsed) {
         return Err(format!("{name} {SOMETHING_ELSE}; nothing was changed"));
     }
     let has_files = !found.files.versions.is_empty() || !found.files.episodes.is_empty() || found.files.path.as_ref().is_some_and(|path| path.is_file());
@@ -559,9 +612,9 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
         None
     };
     // So it sees the old files gone before the new one arrives.
-    let rescan = match found.place.service {
-        Service::Radarr => json!({ "name": "RescanMovie", "movieId": found.place.id }),
-        _ => json!({ "name": "RescanSeries", "seriesId": found.place.id }),
+    let rescan = match place.service {
+        Service::Radarr => json!({ "name": "RescanMovie", "movieId": place.id }),
+        _ => json!({ "name": "RescanSeries", "seriesId": place.id }),
     };
     // Waited for: a version handed over while the old file still counts
     // would be turned down as no better than it.
@@ -577,22 +630,29 @@ pub fn take(session: &Session, ask: &Ask, found: &Found, version: &Version, stre
         }
     }
     let prowlarr_key = server(Service::Prowlarr).key;
-    let sent = match &version.download_url {
-        // Found through Prowlarr: handed over to fetch as its own.
-        Some(url) => {
-            let push = json!({ "title": version.title, "downloadUrl": url, "protocol": "usenet", "publishDate": version.publish_date, "downloadClientId": client });
-            api::call_within(&service, "POST", "/api/v3/release/push", Some(push), Duration::from_secs(60)).and_then(|answer| turned_down(&answer).map_or(Ok(()), Err))
-        }
-        None => {
-            let grab = json!({ "guid": version.guid, "indexerId": version.indexer_id, "downloadClientId": client });
-            api::call_within(&service, "POST", "/api/v3/release", Some(grab), Duration::from_secs(60)).map(|_| ())
-        }
-    };
+    // What is not watched for is, while it is handed over: Sonarr and Radarr
+    // turn a release for it down otherwise, and follow one they have sent to
+    // a client either way.
+    let sent = crate::watch::watch_for(&service, &place).and_then(|on| {
+        let sent = match &version.download_url {
+            // Found through Prowlarr: handed over to fetch as its own.
+            Some(url) => {
+                let push = json!({ "title": version.title, "downloadUrl": url, "protocol": "usenet", "publishDate": version.publish_date, "downloadClientId": client });
+                api::call_within(&service, "POST", "/api/v3/release/push", Some(push), Duration::from_secs(60)).and_then(|answer| turned_down(&answer).map_or(Ok(()), Err))
+            }
+            None => {
+                let grab = json!({ "guid": version.guid, "indexerId": version.indexer_id, "downloadClientId": client });
+                api::call_within(&service, "POST", "/api/v3/release", Some(grab), Duration::from_secs(60)).map(|_| ())
+            }
+        };
+        crate::watch::stop_watching(&service, place.service, &on);
+        sent
+    });
     // Handed over is not started: it counts once it is in the queue (or,
     // streamed, already in the library).
     let sent = sent.and_then(|_| {
         for _ in 0..15 {
-            if matches!(coming(&found.place), Ok(Coming::Along(_) | Coming::Arrived)) {
+            if matches!(coming(&place), Ok(Coming::Along(_) | Coming::Arrived)) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_secs(2));
@@ -630,16 +690,19 @@ pub fn coming(place: &Place) -> Result<Coming, String> {
     let (queue, item) = match (place.service, place.episode) {
         (Service::Radarr, _) => (format!("/api/v3/queue/details?movieId={}", place.id), format!("/api/v3/movie/{}", place.id)),
         (_, Some(episode)) => (format!("/api/v3/queue/details?episodeIds={episode}"), format!("/api/v3/episode/{episode}")),
-        _ => return Ok(Coming::Waiting),
+        // A season: its episodes, whatever else of the show is on its way.
+        _ => (format!("/api/v3/queue/details?seriesId={}", place.id), format!("/api/v3/episode?seriesId={}&seasonNumber={}", place.id, place.season.unwrap_or(0))),
     };
+    let ours = |entry: &&Value| place.service == Service::Radarr || place.episode.is_some() || place.season.is_none() || entry["seasonNumber"].as_u64() == place.season;
     let queued = api::call(&service, "GET", &queue, None)?;
-    if let Some(entry) = queued.as_array().and_then(|list| list.first()) {
+    if let Some(entry) = queued.as_array().and_then(|list| list.iter().find(ours)) {
         let size = entry["size"].as_f64().unwrap_or(0.);
         let left = entry["sizeleft"].as_f64().unwrap_or(size);
         return Ok(Coming::Along(if size > 0. { (1. - left / size).clamp(0., 1.) as f32 } else { 0. }));
     }
     let item = api::call(&service, "GET", &item, None)?;
-    Ok(if item["hasFile"].as_bool() == Some(true) { Coming::Arrived } else { Coming::Waiting })
+    let here = |item: &Value| item["hasFile"].as_bool() == Some(true);
+    Ok(if here(&item) || item.as_array().is_some_and(|season| season.iter().filter(ours).any(here)) { Coming::Arrived } else { Coming::Waiting })
 }
 
 /// Whether Sonarr's or Radarr's reading of a release's name (`/parse`) is
@@ -811,6 +874,24 @@ mod tests {
     }
 
     #[test]
+    fn a_movie_is_taken_in_where_it_is() {
+        let library = std::env::temp_dir().join(format!("molcajete-take-in-{}", std::process::id()));
+        let folder = library.join("Paper Boats (2011)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let link = library.with_extension("seen");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&library, &link).unwrap();
+        // Radarr may know the same folder by another path.
+        let roots = json!([{ "path": "/nowhere" }, { "path": format!("{}/", link.display()) }]);
+        let of = |path: PathBuf| folder_in(&roots, &jellyfin::Files { path: Some(path), ..Default::default() });
+        assert_eq!(of(folder.join("Paper Boats.mkv")), Some((format!("{}/", link.display()), format!("{}/Paper Boats (2011)", link.display()))));
+        // One loose in the library has no folder to give.
+        assert_eq!(of(library.join("Paper Boats.mkv")), None);
+        let _ = std::fs::remove_dir_all(&library);
+        let _ = std::fs::remove_file(&link);
+    }
+
+    #[test]
     fn a_hand_over_turned_down_says_why() {
         assert_eq!(turned_down(&json!([{ "approved": true }])), None);
         // Put off for now is not taken.
@@ -838,6 +919,14 @@ mod tests {
         assert_eq!(client(&clients, &json!([]), true), None);
     }
 
+    fn live_kind() -> Kind {
+        match std::env::var("MOLCAJETE_LIVE_KIND").as_deref() {
+            Ok("season") => Kind::Season,
+            Ok("movie") => Kind::Movie,
+            _ => Kind::Episode,
+        }
+    }
+
     /// Against the real servers: `MOLCAJETE_LIVE_ITEM=<jellyfin id>` and
     /// `MOLCAJETE_LIVE_KIND=episode|season|movie`. Only looks.
     #[test]
@@ -845,12 +934,7 @@ mod tests {
     fn live_find() {
         let session = Session::load().expect("signed in");
         let id = std::env::var("MOLCAJETE_LIVE_ITEM").expect("MOLCAJETE_LIVE_ITEM");
-        let kind = match std::env::var("MOLCAJETE_LIVE_KIND").as_deref() {
-            Ok("season") => Kind::Season,
-            Ok("movie") => Kind::Movie,
-            _ => Kind::Episode,
-        };
-        let ask = Ask { id, kind, title: String::new(), part: String::new(), picture: None };
+        let ask = Ask { id, kind: live_kind(), title: String::new(), part: String::new(), picture: None };
         let found = find(&session, &ask).unwrap();
         println!("{:?} now={:?} versions={}", found.place, found.now, found.versions.len());
         for version in &found.versions {
@@ -858,15 +942,13 @@ mod tests {
         }
     }
 
-    /// Against the real servers: swaps `MOLCAJETE_LIVE_ITEM` (an episode)
-    /// for its first English version, streamed. Changes the library.
+    /// Against the real servers: swaps `MOLCAJETE_LIVE_ITEM` for its first English version, streamed. Changes the library.
     #[test]
     #[ignore]
     fn live_take_stream() {
         let session = Session::load().expect("signed in");
         let id = std::env::var("MOLCAJETE_LIVE_ITEM").expect("MOLCAJETE_LIVE_ITEM");
-        let kind = if std::env::var("MOLCAJETE_LIVE_KIND").as_deref() == Ok("movie") { Kind::Movie } else { Kind::Episode };
-        let ask = Ask { id, kind, title: "live test".into(), part: String::new(), picture: None };
+        let ask = Ask { id, kind: live_kind(), title: "live test".into(), part: String::new(), picture: None };
         let found = find(&session, &ask).unwrap();
         let version = found.versions.iter().find(|version| version.sound.has_english()).expect("an English version").clone();
         println!("taking {}", version.title);
