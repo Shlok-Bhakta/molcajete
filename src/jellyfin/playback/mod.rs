@@ -313,6 +313,12 @@ pub enum PlayerEvent {
     /// Where the video is. The first one comes once mpv is really playing
     /// (it has a position), so it also says the video has started.
     Position { position: f64, duration: f64, paused: bool },
+    /// mpv has begun to open the video. From a slow stream it can be a
+    /// while before the first position.
+    Opening,
+    /// The picture stands still: a stream has run dry, or a seek is not there
+    /// yet. False once it plays on.
+    Stalled(bool),
     /// The audio and subtitle tracks, sent when mpv has read them and again
     /// whenever the chosen one changes.
     Tracks(Vec<Track>),
@@ -402,6 +408,13 @@ fn frames_on_sheet(trickplay: &Trickplay, per_sheet: u32, width: u32, height: u3
         .collect()
 }
 
+/// How mpv plays a stream: read well ahead, so a line that drops for a
+/// minute is not seen. It does so by itself for an address, not for a file
+/// on a network mount, which it takes for one on the disk and reads a second
+/// ahead of. (256 MiB is about four minutes of a 1080p episode; mpv's own
+/// limit is 150.)
+const READ_AHEAD: [(&str, &str); 2] = [("cache", "yes"), ("demuxer-max-bytes", "256MiB")];
+
 /// Plays something in mpv, full screen, from where it was left, and reports
 /// the position to Jellyfin until it ends. `on_event` hears the position
 /// a few times a second, then `Exited` and `Stopped` (or `Failed`), each with
@@ -437,7 +450,7 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             .filter(|path| std::path::Path::new(path).exists())
             .unwrap_or_else(|| format!("{}/Videos/{}/stream?static=true&api_key={}", server(), media.id, session.token));
         // A video read from a network mount is a stream: downloads make way.
-        crate::requests::giving_way::playing(playback, &source);
+        let streamed = crate::requests::giving_way::playing(playback, &source) || source.starts_with("http");
         let start = media.resume_ticks / 10_000_000;
         // The tracks last picked for this show or movie, if any
         // (choices.rs). With no sound picked, English rather than a dub
@@ -449,7 +462,10 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
             let subtitles = choice.and_then(|choice| choice.subtitles).or(english.subtitles);
             choice = Some(crate::choices::Choice { audio: english.audio, subtitles });
         }
-        let picks = choice.as_ref().map(crate::choices::options).unwrap_or_default();
+        let mut picks = choice.as_ref().map(crate::choices::options).unwrap_or_default();
+        if streamed {
+            picks.extend(READ_AHEAD.map(|(option, value)| (option, value.to_string())));
+        }
         let options = file_options(start, &media.title, &picks);
         let video = Video { playback, entry: None, start: start as f64, chapters: media.chapters.clone(), choice, reports, on_event: on_event.clone() };
         let video = match previous {
@@ -687,7 +703,7 @@ fn connect(mpv: &Mpv, socket: &std::path::Path, gone: &std::sync::atomic::Atomic
     let mut out = stream.try_clone().ok()?;
     let _ = out.write_all(
         b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n\
-          {\"command\":[\"observe_property\",4,\"track-list\"]}\n",
+          {\"command\":[\"observe_property\",4,\"track-list\"]}\n{\"command\":[\"observe_property\",5,\"paused-for-cache\"]}\n{\"command\":[\"observe_property\",6,\"seeking\"]}\n",
     );
     // An mpv that stops reading must not hold up whoever writes to it.
     let _ = out.set_write_timeout(Some(WRITE_WAIT));
@@ -1044,10 +1060,10 @@ mod tests {
             json!({"event": "property-change", "id": 1, "data": 12.5}),
             json!({"event": "end-file", "reason": "eof"}),
         ];
-        assert_eq!(heard(&[(7, None)], &events), ["7 at 12.5", "7 over, Finished"]);
+        assert_eq!(heard(&[(7, None)], &events), ["7 Opening", "7 at 12.5", "7 over, Finished"]);
         // Stopped rather than played to the end: not finished.
         let stopped = [events[0].clone(), events[1].clone(), events[4].clone(), json!({"event": "end-file", "reason": "stop"})];
-        assert_eq!(heard(&[(7, None)], &stopped), ["7 at 12.5", "7 over, Stopped"]);
+        assert_eq!(heard(&[(7, None)], &stopped), ["7 Opening", "7 at 12.5", "7 over, Stopped"]);
     }
 
     #[test]
@@ -1087,6 +1103,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_runs_dry_and_a_seek_that_waits_are_one_standstill() {
+        let is = |id: u64, data: bool| json!({"event": "property-change", "id": id, "data": data});
+        let events = [
+            json!({"event": "start-file", "playlist_entry_id": 1}),
+            // Said at once on observing them: nothing to tell.
+            is(5, false),
+            is(6, false),
+            is(5, true),
+            // A seek while it is dry, which then waits on its own.
+            is(6, true),
+            is(5, false),
+            is(6, false),
+        ];
+        assert_eq!(heard(&[(7, Some(1))], &events), ["7 Opening", "7 Stalled(true)", "7 Stalled(false)"]);
+    }
+
+    #[test]
     fn a_stream_that_never_opened_is_said_so() {
         // Measured: mpv's end for a URL nothing answers on.
         let events = [
@@ -1095,14 +1128,14 @@ mod tests {
             json!({"event": "property-change", "id": 1, "data": null}),
             json!({"event": "end-file", "reason": "error", "file_error": "loading failed"}),
         ];
-        assert_eq!(heard(&[(7, None)], &events), ["7 over, NotOpened"]);
+        assert_eq!(heard(&[(7, None)], &events), ["7 Opening", "7 over, NotOpened"]);
     }
 
     #[test]
     fn a_load_replaced_before_it_started_is_over() {
         // Two loads went out; mpv started the second, so the first never will.
         let events = [json!({"event": "start-file", "playlist_entry_id": 2}), json!({"event": "property-change", "id": 1, "data": 3.0})];
-        assert_eq!(heard(&[(1, Some(1)), (2, Some(2))], &events), ["1 over, Stopped", "2 at 3"]);
+        assert_eq!(heard(&[(1, Some(1)), (2, Some(2))], &events), ["1 over, Stopped", "2 Opening", "2 at 3"]);
     }
 
     #[test]

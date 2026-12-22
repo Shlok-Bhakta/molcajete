@@ -55,6 +55,11 @@ const PAUSED_SHOW_FOR: Duration = Duration::from_secs(45);
 /// Where mpv puts the lowest line of its subtitles while the controls are
 /// up, in hundredths of the screen (100 is where they usually are).
 const SUBTITLES_UP: f64 = 75.;
+/// A stream that has run dry for this long gets a spinner: less is a hitch,
+/// or a seek.
+const DRY_AFTER: Duration = Duration::from_millis(500);
+/// ...and after this long, words.
+const DRY_LONG: Duration = Duration::from_secs(8);
 /// A scrub is applied when the stick has been still this long.
 pub const SCRUB_SETTLE: Duration = Duration::from_millis(900);
 /// Scrub steps grow while a direction is held: 10 s, then 30 s after 1.5 s,
@@ -242,6 +247,10 @@ pub struct PlayerView {
     /// controls; `None` until this video has said anything.
     subtitles_up: Option<bool>,
     pause_sign: Presence,
+    /// Since when the stream has had nothing more to play, and the spinner
+    /// for it.
+    dry: Option<Instant>,
+    waiting: Presence,
     scrubbing: Presence,
     /// False while mpv is not in front (the home screen is, say): the
     /// controls are an overlay above every window, so they hide then.
@@ -310,6 +319,8 @@ impl PlayerView {
             controls: panel(),
             subtitles_up: None,
             pause_sign: quick(),
+            dry: None,
+            waiting: quick(),
             scrubbing: quick(),
             // Shown once mpv takes the focus; until then the home screen is
             // still in front.
@@ -332,6 +343,18 @@ impl PlayerView {
     /// Shows the "Starting" card until mpv says it is playing.
     pub fn starting_now(&mut self) {
         self.start = Some(Start::new(Instant::now()));
+    }
+
+    /// mpv has begun to open the video.
+    pub fn opening(&mut self) {
+        if let Some(start) = &mut self.start {
+            start.opening();
+        }
+    }
+
+    /// The picture stands still for want of more video, or plays on.
+    pub fn stalled(&mut self, stalled: bool) {
+        self.dry = stalled.then(Instant::now);
     }
 
     /// True from the press that started the video until mpv first reports.
@@ -361,13 +384,15 @@ impl PlayerView {
     /// screen that changes with time (the controls hiding, the clock, a
     /// message or pop-up timing out). A video playing with nothing over it,
     /// or behind the home screen, is left alone.
-    fn wants_ticks(&self) -> bool {
+    pub fn wants_ticks(&self) -> bool {
         let shown = self.controls.up()
             || self.note.is_some()
             || self.skip.is_some()
             || self.next.is_some()
             || self.panel.is_some()
-            || self.closed_panel.is_some();
+            || self.closed_panel.is_some()
+            || self.dry.is_some()
+            || self.waiting.up();
         self.demo.is_some() || self.start.is_some() || (self.front.up() && shown)
     }
 
@@ -521,6 +546,8 @@ impl PlayerView {
             crate::jellyfin::player_command(json!(["set_property", "sub-pos", if up { SUBTITLES_UP } else { 100. }]));
         }
         self.pause_sign.set_at(self.paused, now);
+        let dry = !self.paused && self.dry.is_some_and(|since| now.saturating_duration_since(since) >= DRY_AFTER);
+        self.waiting.set_at(dry, now);
         self.scrubbing.set_at(self.scrub.is_some(), now);
         self.timeline.update(self.position, self.scrub, now);
         if let Some(note) = &mut self.note {
@@ -621,6 +648,8 @@ impl PlayerView {
         self.front.moving_at(now)
             || self.controls.moving_at(now)
             || self.pause_sign.moving_at(now)
+            || self.waiting.up()
+            || self.waiting.moving_at(now)
             || self.scrubbing.moving_at(now)
             || self.panel_shown.moving_at(now)
             || self.timeline.moving_at(now)
@@ -832,6 +861,18 @@ mod tests {
         assert!(!start.waiting());
         assert!(!start.done_at(played), "fades away rather than vanishing");
         assert!(start.done_at(played + motion::LEAVE));
+    }
+
+    #[test]
+    fn a_slow_stream_is_covered_until_it_plays() {
+        let at = Instant::now();
+        let mut start = Start::new(at);
+        start.opening();
+        start.tick(at + START_CARD_FOR * 3);
+        assert!(start.card.up(), "a black screen otherwise");
+        assert!(!start.slow_at(at + Duration::from_secs(3)) && start.slow_at(at + START_CARD_FOR));
+        start.cancelled = true;
+        assert!(!start.slow_at(at + START_CARD_FOR), "it is on its way out");
     }
 
     #[test]

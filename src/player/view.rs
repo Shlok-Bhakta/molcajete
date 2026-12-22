@@ -341,6 +341,39 @@ impl PlayerView {
         )
     }
 
+    /// The spinner over a stream that has stopped for want of more, on a
+    /// soft dark patch so it shows over any picture; words under it when it
+    /// goes on.
+    fn waiting_sign(&self, k: f32, now: Instant) -> Option<AnyElement> {
+        let shown = self.waiting.value_at(now);
+        if shown <= 0. {
+            return None;
+        }
+        let u = |x: f32| px(x * k);
+        let dry = self.dry.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        let spun = dry.as_secs_f32() / SPIN.as_secs_f32();
+        let share = 0.22 + 0.08 * (spun * std::f32::consts::TAU).sin();
+        let patch = || hsla(0., 0., 0., 0.6);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(shown)
+                .child(div().relative().p(u(26.)).rounded_full().bg(patch()).child(arc_ring(84., 6., spun.fract(), share, LAVENDER, k)))
+                .children((dry >= DRY_LONG).then(|| {
+                    div().absolute().top(u(640.)).left_0().w_full().flex().justify_center().child(
+                        div().px(u(28.)).py(u(10.)).rounded(u(20.)).bg(patch()).text_size(u(30.)).text_color(rgb(TEXT)).child("Waiting for more of the stream"),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// "Starting" (or, after B, "Stopping") with the title, on black over
     /// everything: the home screen behind, and mpv's window while it is
     /// still empty.
@@ -404,7 +437,15 @@ impl PlayerView {
                                 .text_size(u(30.))
                                 .text_color(rgb(SUBTEXT))
                                 .child(self.media.line.clone())
-                        })),
+                        }))
+                        // Room is kept for it, so nothing moves when it comes.
+                        .child(
+                            div()
+                                .h(u(40.))
+                                .text_size(u(26.))
+                                .text_color(rgb(SUBTEXT))
+                                .children(start.slow_at(now).then_some("Still loading. One that streams in can take a minute.")),
+                        ),
                 )
                 .children(hint)
                 .into_any_element(),
@@ -539,7 +580,7 @@ impl Render for PlayerView {
             return root.children(card);
         }
 
-        let mut layer = div().absolute().top_0().left_0().size_full().opacity(front);
+        let mut layer = div().absolute().top_0().left_0().size_full().opacity(front).children(self.waiting_sign(k, now));
         let alpha = self.controls.value_at(now);
         if alpha > 0. {
             layer = layer.child(div().absolute().top_0().left_0().size_full().opacity(alpha).child(self.controls(k, now)));

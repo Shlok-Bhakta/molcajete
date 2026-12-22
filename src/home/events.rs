@@ -139,6 +139,17 @@ impl Home {
                     });
                 }
             }
+            Event::Player(_, event @ (PlayerEvent::Opening | PlayerEvent::Stalled(_))) => {
+                if let Some(handle) = self.player {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        match event {
+                            PlayerEvent::Stalled(stalled) => view.stalled(stalled),
+                            _ => view.opening(),
+                        }
+                        cx.notify();
+                    });
+                }
+            }
             Event::Player(playback, PlayerEvent::Minimized) => {
                 if self.hidden != Some((playback, false)) {
                     self.hidden = Some((playback, true));

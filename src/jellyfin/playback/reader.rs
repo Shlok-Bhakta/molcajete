@@ -47,6 +47,10 @@ pub(super) struct Now {
     /// mpv has given a position since its last `seek` event: one from that
     /// seek, not from before it.
     fresh: bool,
+    /// Out of video to play (a stream that has not kept up), and on the way
+    /// to where a seek went, which from a stream can take as long.
+    dry: bool,
+    jumping: bool,
 }
 
 impl Now {
@@ -58,6 +62,8 @@ impl Now {
             resume: Some(video.start).filter(|start| *start > 0.),
             video,
             paused: false,
+            dry: false,
+            jumping: false,
             duration: 0.,
             playing: false,
             told: Instant::now(),
@@ -187,6 +193,9 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                 };
                 skipped.into_iter().for_each(Video::give_up);
                 now = started.map(Now::new);
+                if let Some(now) = &now {
+                    (now.video.on_event)(now.video.playback, PlayerEvent::Opening);
+                }
             }
             Some("end-file") => {
                 if let Some(old) = now.take() {
@@ -230,6 +239,15 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                         now.told = Instant::now() - Duration::from_secs(1);
                     }
                     Some(3) => now.duration = event["data"].as_f64().unwrap_or(now.duration),
+                    Some(id @ (5 | 6)) => {
+                        let is = event["data"].as_bool().unwrap_or(false);
+                        let before = now.dry || now.jumping;
+                        *if id == 5 { &mut now.dry } else { &mut now.jumping } = is;
+                        let stalled = now.dry || now.jumping;
+                        if stalled != before {
+                            (now.video.on_event)(now.video.playback, PlayerEvent::Stalled(stalled));
+                        }
+                    }
                     Some(4) => {
                         // Empty once the file is closed; nothing to show then.
                         let tracks = tracks(&event["data"]);
@@ -254,7 +272,7 @@ pub(super) fn watch(mpv: &std::sync::Arc<Mpv>, stream: UnixStream) -> Option<Now
                         }
                     }
                 }
-                if now.playing && event["id"].as_u64() != Some(4) && now.told.elapsed() >= Duration::from_millis(250) {
+                if now.playing && !matches!(event["id"].as_u64(), Some(4..=6)) && now.told.elapsed() >= Duration::from_millis(250) {
                     (now.video.on_event)(
                         now.video.playback,
                         PlayerEvent::Position { position: now.position, duration: now.duration, paused: now.paused },
