@@ -12,6 +12,8 @@ pub struct Files {
     pub path: Option<PathBuf>,
     /// Every version of a movie or episode (one file each), with `path`.
     pub versions: Vec<PathBuf>,
+    /// What TMDB knows a movie as.
+    pub tmdb: Option<u64>,
     /// A season's number; for an episode, its season's.
     pub season: Option<u64>,
     /// An episode's number in its season.
@@ -67,6 +69,7 @@ pub fn files(session: &Session, id: &str) -> Result<Files> {
             _ => None,
         },
         number: (kind == "Episode").then(|| item["IndexNumber"].as_u64()).flatten(),
+        tmdb: item["ProviderIds"]["Tmdb"].as_str().filter(|_| kind == "Movie").and_then(|id| id.trim().parse().ok()),
         kind,
         ..Files::default()
     };

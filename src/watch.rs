@@ -412,6 +412,36 @@ fn add_series(sonarr: &Server, show: &Show, tag: Option<u64>) -> Result<Value, S
     api::call_within(sonarr, "POST", "/api/v3/series", Some(series), Duration::from_secs(30)).map_err(|error| format!("Sonarr could not add the show: {error}"))
 }
 
+/// What Radarr can say of a movie by its TMDB number, in the library or not.
+pub fn look_up_movie(radarr: &Server, tmdb: u64) -> Result<Value, String> {
+    api::call_within(radarr, "GET", &format!("/api/v3/movie/lookup/tmdb?tmdbId={tmdb}"), None, Duration::from_secs(30)).map_err(|error| format!("Radarr: {error}"))
+}
+
+/// Puts a movie `look_up_movie` found in Radarr, watched for nothing: in the
+/// folder requests use, or the one it is in already (`there`: the library
+/// folder, and the movie's in it), whose file Radarr then takes in.
+pub fn add_movie(radarr: &Server, mut movie: Value, there: Option<(String, String)>, tag: Option<u64>) -> Result<Value, String> {
+    let defaults = defaults(Service::Radarr, false);
+    movie["qualityProfileId"] = json!(match defaults.profile {
+        Some(profile) => profile,
+        None => first_profile(radarr)?,
+    });
+    let root = match (&there, defaults.folder) {
+        (Some((root, _)), _) => root.clone(),
+        (None, Some(folder)) => folder,
+        (None, None) => first_root(radarr)?,
+    };
+    movie["rootFolderPath"] = json!(root);
+    if let Some((_, folder)) = there {
+        movie["path"] = json!(folder);
+    }
+    movie["monitored"] = json!(false);
+    movie["minimumAvailability"] = json!("released");
+    movie["tags"] = json!(tag.into_iter().collect::<Vec<_>>());
+    movie["addOptions"] = json!({ "searchForMovie": false, "monitor": "none" });
+    api::call_within(radarr, "POST", "/api/v3/movie", Some(movie), Duration::from_secs(30)).map_err(|error| format!("Radarr could not add the movie: {error}"))
+}
+
 /// The movie in Radarr: put there first if it is not.
 fn movie_target(radarr: &Server, title: &str, tmdb: u64, year: Option<u64>, tag: Option<u64>) -> Result<Target, String> {
     let list = api::call(radarr, "GET", &format!("/api/v3/movie?tmdbId={tmdb}"), None).map_err(|error| format!("Radarr: {error}"))?;
@@ -421,21 +451,8 @@ fn movie_target(radarr: &Server, title: &str, tmdb: u64, year: Option<u64>, tag:
             movie
         }
         None => {
-            let mut movie = api::call_within(radarr, "GET", &format!("/api/v3/movie/lookup/tmdb?tmdbId={tmdb}"), None, Duration::from_secs(30)).map_err(|error| format!("Radarr: {error}"))?;
-            let defaults = defaults(Service::Radarr, false);
-            movie["qualityProfileId"] = json!(match defaults.profile {
-                Some(profile) => profile,
-                None => first_profile(radarr)?,
-            });
-            movie["rootFolderPath"] = json!(match defaults.folder {
-                Some(folder) => folder,
-                None => first_root(radarr)?,
-            });
-            movie["monitored"] = json!(false);
-            movie["minimumAvailability"] = json!("released");
-            movie["tags"] = json!(tag.into_iter().collect::<Vec<_>>());
-            movie["addOptions"] = json!({ "searchForMovie": false, "monitor": "none" });
-            api::call_within(radarr, "POST", "/api/v3/movie", Some(movie), Duration::from_secs(30)).map_err(|error| format!("Radarr could not add the movie: {error}"))?
+            let movie = look_up_movie(radarr, tmdb)?;
+            add_movie(radarr, movie, None, tag)?
         }
     };
     let place = Place {
@@ -583,13 +600,23 @@ fn set_monitored(arr: &Server, path: &str, on: bool) -> Result<(), String> {
     }
 }
 
+/// The episodes of a season nobody asked for by number, each by its address.
+fn season_paths(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
+    let (Service::Sonarr, None, Some(season)) = (place.service, place.episode, place.season) else { return Ok(Vec::new()) };
+    let episodes = api::call(arr, "GET", &format!("/api/v3/episode?seriesId={}&seasonNumber={season}", place.id), None)?;
+    let ids = episodes.as_array().into_iter().flatten().filter(|episode| episode["seasonNumber"].as_u64() == Some(season)).filter_map(|episode| episode["id"].as_u64());
+    Ok(ids.map(|id| format!("/api/v3/episode/{id}")).collect())
+}
+
 /// Has Sonarr or Radarr watch for it, for a release to be taken for it: the
-/// episode and its show, or the movie. Returns what was switched on (and
-/// written down), to switch off again; what was watched for already stays.
-fn watch_for(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
+/// episode (or a season's) and its show, or the movie. A release handed over
+/// for anything else is turned down ("Series is not monitored"). Returns
+/// what was switched on (and written down), to switch off again; what was
+/// watched for already stays.
+pub fn watch_for(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
     let mut on = Vec::new();
     let show = (place.service == Service::Sonarr).then(|| format!("/api/v3/series/{}", place.id));
-    for path in show.into_iter().chain(item_path(place)) {
+    for path in show.into_iter().chain(item_path(place)).chain(season_paths(arr, place)?) {
         let item = api::call(arr, "GET", &path, None)?;
         if item["monitored"].as_bool() == Some(true) {
             continue;
@@ -606,7 +633,7 @@ fn watch_for(arr: &Server, place: &Place) -> Result<Vec<String>, String> {
 }
 
 /// Switches off what `watch_for` switched on, and crosses it off.
-fn stop_watching(arr: &Server, service: Service, on: &[String]) {
+pub fn stop_watching(arr: &Server, service: Service, on: &[String]) {
     for path in on {
         if set_monitored(arr, path, false).is_ok() {
             note(service, path, false);
