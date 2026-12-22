@@ -271,6 +271,11 @@ impl Quick {
         self.shown.up()
     }
 
+    /// How much of it shows, 0 to 1.
+    pub(super) fn shown(&self) -> f32 {
+        self.shown.value_at(Instant::now())
+    }
+
     pub(super) fn is_over(&self) -> bool {
         self.over.is_some()
     }

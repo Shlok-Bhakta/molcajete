@@ -20,9 +20,9 @@ machine.
   read from the `.desktop` files in `XDG_DATA_HOME` and `XDG_DATA_DIRS`,
   with each app's icon from its icon theme. Hidden entries (`NoDisplay`,
   `Hidden`, other desktops' `OnlyShowIn`), terminals and terminal programs,
-  settings panels, system tools and monitors, Steam's own game shortcuts and
-  mpv (which only plays a file it is given) are left out; other apps are
-  only under All apps. **All apps** (or Start on the Home row) opens a grid
+  settings panels, system tools and monitors, text editors and archive tools,
+  Steam's own game shortcuts and mpv (which only plays a file it is given)
+  are left out; other apps are only under All apps. **All apps** (or Start on the Home row) opens a grid
   of every app, A to Z; typing narrows it down. An app whose program is not
   installed (a stale `.desktop` file) says it did not start, and why.
   **Desktop**, where the session has one, switches to windows and a pointer

@@ -33,9 +33,9 @@ pub struct App {
 
 /// Categories that mark something that is not an app to open on a TV:
 /// settings panels, system tools and monitors, terminals and programs that
-/// only run in one. A game is never left out: Prism Launcher says it is a
+/// only run in one, text editors and archive tools. A game is never left out: Prism Launcher says it is a
 /// package manager as well, for its mods.
-const LEFT_OUT: &[&str] = &["Settings", "System", "TerminalEmulator", "Monitor", "ConsoleOnly", "PackageManager"];
+const LEFT_OUT: &[&str] = &["Settings", "System", "TerminalEmulator", "Monitor", "ConsoleOnly", "PackageManager", "TextEditor", "Archiving"];
 
 /// Players that do nothing until handed a file, by desktop file id.
 const FILE_ONLY: &[&str] = &["mpv", "umpv", "io.mpv.Mpv"];
@@ -359,6 +359,9 @@ mod tests {
         assert!(read(&entry("Categories=System")).is_none());
         assert!(read(&entry("Categories=Monitor;")).is_none());
         assert!(read(&entry("Categories=PackageManager;")).is_none());
+        // The desktop's own: Mousepad and Xarchiver.
+        assert!(read(&entry("Categories=Utility;TextEditor;GTK;")).is_none());
+        assert!(read(&entry("Categories=GTK;Utility;Archiving;Compression;")).is_none());
         assert!(read(&entry("Categories=Game;")).is_some());
         // Prism Launcher's.
         assert!(read(&entry("Categories=Game;ActionGame;AdventureGame;Simulation;PackageManager;")).is_some());
