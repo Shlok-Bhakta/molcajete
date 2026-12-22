@@ -605,7 +605,7 @@ impl Home {
         follow(controllers.browse, cx, Home::on_browse);
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
-        follow(crate::seat::watch(rest::seat_after()), cx, Home::on_seat);
+        follow(crate::seat::watch(rest::SEAT_AFTER), cx, Home::on_seat);
         // Not by a copy being tried out: the TV's hears the same keys.
         if !crate::test_copy() {
             follow(crate::plugged::watch(), cx, Home::on_plugged);
@@ -622,6 +622,9 @@ impl Home {
                 let quit = this.update(cx, |this, cx| {
                     let (next, restart) = this.on_tick(cx);
                     every = next;
+                    if restart {
+                        this.leave_word();
+                    }
                     restart
                 });
                 match quit {
@@ -638,6 +641,7 @@ impl Home {
         })
         .detach();
 
+        let since = rest::word_left();
         let mut home = Home {
             pictures: Pictures::new(cx, crate::pictures::HOME_BUDGET),
             item: vec![0; shelves.len()],
@@ -650,7 +654,7 @@ impl Home {
             watching: None,
             watch_ready: None,
             notices_shown: 0,
-            last_input: Instant::now(),
+            last_input: since.unwrap_or_else(Instant::now),
             drawn_at: Instant::now(),
             opening: Vec::new(),
             repeating: false,
@@ -672,7 +676,7 @@ impl Home {
             desktop: None,
             talking: talking::Talking::saved(),
             told: told::Told::default(),
-            rest: rest::Rest::default(),
+            rest: rest::Rest::since(since),
             small: small::Small::default(),
             handed_over: None,
             stay_home,
@@ -766,7 +770,10 @@ impl Home {
     }
 
     fn notify(&mut self, title: impl Into<String>, detail: impl Into<String>, color: u32) {
-        sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        // To a screen black for the night it says nothing.
+        if !self.rest.dark() {
+            sound::play(if color == RED { Sound::Error } else { Sound::Notice });
+        }
         self.show_notice(title, detail, color);
     }
 
@@ -942,8 +949,9 @@ impl Home {
             return; // Already running this one.
         }
         let news = status.news().to_string();
-        // Old news is not said again, nor any in the middle of a game.
-        if !status.fresh || !self.screen.home_in_front() {
+        // Old news is not said again, nor any in the middle of a game, nor out
+        // loud at night to nobody.
+        if !status.fresh || !self.screen.home_in_front() || self.unpressed() >= idle::waits().dim {
             // No notice, but a newer installed version still counts.
             self.restart_pending = status.state == State::Ready && running.is_some();
             return;

@@ -406,6 +406,7 @@ impl Render for Home {
             .children(settings)
             .children(quick)
             .children(notice)
+            .children(self.rest.black().then(|| div().absolute().top_0().left_0().size_full().bg(black)))
     }
 }
 
