@@ -196,12 +196,17 @@ impl Home {
         }
         // The keyboard goes with it.
         self.put_search_away(cx);
+        let before = (self.shelf, self.item[self.shelf]);
+        (self.shelf, self.item[0]) = (0, 0);
+        let moved = before != (0, 0);
+        if moved {
+            self.focus_moved(before, cx);
+        }
         if open {
             sound::play(Sound::Back);
-        } else if (self.shelf, self.item[0]) != (0, 0) {
-            sound::play(Sound::Move);
+        } else if moved {
+            sound::play(if before.0 != 0 { Sound::Shelf } else { Sound::Move });
         }
-        (self.shelf, self.item[0]) = (0, 0);
         cx.notify();
     }
 
