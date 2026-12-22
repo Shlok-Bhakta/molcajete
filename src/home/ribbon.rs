@@ -309,7 +309,9 @@ impl Home {
                 .flex()
                 .items_center()
                 .gap(u(22.))
-                .px(u(30.))
+                // Less on the name's side, whose end is seldom reached.
+                .pl(u(30.))
+                .pr(u(14.))
                 .rounded(u(14.))
                 .bg(linear_gradient(120., linear_color_stop(rgb(brand.from), 0.), linear_color_stop(rgb(brand.to), 1.)))
                 .children(brand.icon.clone().map(|icon| img(icon).size(u(76. + 16. * focus)).flex_none().object_fit(ObjectFit::Contain)))
@@ -421,12 +423,27 @@ impl Home {
 /// is smaller, to wrap onto more lines; and no word is wider than the room
 /// there, as one that is would be broken in the middle.
 fn banner_size(title: &str, on: bool) -> f32 {
-    // A letter of the font is this wide, of its size.
-    const LETTER: f32 = 0.44;
-    let (short, long, room) = if on { (44., 36., 154.) } else { (38., 30., 122.) };
-    let size: f32 = if super::view::text_width(title) >= 10 { long } else { short };
-    let longest = title.split_whitespace().map(super::view::text_width).max().unwrap_or(1).max(1);
-    size.min(room / (LETTER * longest as f32)).max(22.)
+    let (short, long, room) = if on { (44., 36., 168.) } else { (38., 30., 136.) };
+    // One word cannot wrap, and is as big as fits.
+    let wraps = title.trim().contains(char::is_whitespace) && super::view::text_width(title) >= 10;
+    let size: f32 = if wraps { long } else { short };
+    let longest = title.split_whitespace().map(word_width).fold(0.3, f32::max);
+    size.min(room / longest).max(22.)
+}
+
+/// How wide a word is in the interface's font, of its size: about, by the
+/// kinds of its letters ("Downloads" is 3.6, "Communication" 5.6).
+fn word_width(word: &str) -> f32 {
+    word.chars()
+        .map(|c| match c {
+            'm' | 'M' | 'W' | 'Q' | 'X' | '%' => 0.66,
+            'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.26,
+            't' | 'f' | 'r' | 'a' | 'c' | 'd' | 's' | 'e' | 'o' | 'u' | 'v' | '-' | '1' => 0.4,
+            'a'..='z' | '0'..='9' => 0.46,
+            'A'..='Z' => 0.52,
+            c => 0.5 * super::view::text_width(c.encode_utf8(&mut [0; 4])) as f32,
+        })
+        .sum()
 }
 
 /// A tile with no picture to show: its name, kept inside the tile however
@@ -469,12 +486,13 @@ mod tests {
             assert_eq!(size("Steam"), size("All apps"));
             assert!(size("Connect Jellyfin") < size("Steam"));
             // One word cannot wrap, so the longer it is the smaller.
-            assert!(size("Wreckfest") < size("Steam"));
-            assert!(size("Calculator") < size("Wreckfest"));
+            assert!(size("Downloads") > size("Steam") - 2.);
+            assert!(size("Aeronautics") < size("Downloads"));
+            assert!(size("Communication") < size("Aeronautics"));
             // Two words of nine wrap between them instead.
             assert_eq!(size("Big Words"), size("Steam"));
             // The longest word sets it, wherever it is.
-            assert_eq!(size("Better Create Aeronautics"), size("Aeronautics"));
+            assert_eq!(size("Better Create Communication"), size("Communication"));
             // Never too small to read; past that it is cut short.
             assert_eq!(size("Donaudampfschifffahrt"), 22.);
         }
