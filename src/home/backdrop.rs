@@ -30,7 +30,7 @@ const MEAN_LIGHT: f32 = 0.2;
 /// How strongly to show `picture`: `BRIGHTNESS`, or less for a bright one.
 /// Measured once per picture, off the interface thread; until then (or if
 /// it cannot be read) the plain limit.
-fn brightness(picture: &PathBuf) -> f32 {
+pub(crate) fn brightness(picture: &PathBuf) -> f32 {
     use std::{
         collections::HashMap,
         sync::{Mutex, OnceLock},
@@ -179,6 +179,12 @@ impl Backdrop {
         self.layers.iter().any(|layer| layer.shown.moving())
     }
 
+    /// The one picture that is up, with nothing changing.
+    pub(crate) fn still(&self) -> Option<&PathBuf> {
+        let [layer] = self.layers.as_slice() else { return None };
+        (self.wanted == self.current && !layer.shown.moving()).then_some(&layer.picture)
+    }
+
     /// The pictures, drawn into a `w` by `h` box. `pan` zooms them a little
     /// inside it.
     pub(crate) fn view(&self, k: f32, w: f32, h: f32, pan: Pan) -> AnyElement {
@@ -261,6 +267,21 @@ mod tests {
         assert!(!backdrop.settle(Duration::ZERO, Duration::ZERO));
         assert_eq!(on_screen(&backdrop), [("/nowhere/a.jpg", 1.)]);
         assert!(!backdrop.settle(Duration::ZERO, Duration::ZERO), "nothing more to do");
+    }
+
+    #[test]
+    fn a_picture_is_still_once_it_is_up_and_nothing_else_is_asked_for() {
+        let mut backdrop = Backdrop::new();
+        assert_eq!(backdrop.still(), None);
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        backdrop.show(Some(a.clone()), LONG);
+        assert_eq!(backdrop.still(), None, "on its way in");
+        backdrop.show(None, Duration::ZERO);
+        backdrop.layers.clear();
+        backdrop.show(Some(a.clone()), Duration::ZERO);
+        assert_eq!(backdrop.still(), Some(&a));
+        backdrop.want(Some(&b));
+        assert_eq!(backdrop.still(), None, "about to change");
     }
 
     #[test]

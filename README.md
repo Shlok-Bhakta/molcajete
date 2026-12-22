@@ -400,7 +400,8 @@ Y on any of those tiles (or A on a show, or on a movie under Recently added)
 opens its details page: the backdrop, logo, facts and overview, Resume or
 Play, and for a show its seasons and episodes, with what has been watched
 ticked off. B from the seasons or episodes goes back up to the buttons, and
-from the buttons closes the page.
+from the buttons closes the page. The picture behind the shelves stays up
+while the page over it comes and goes.
 
 **X** on any of them, on a shelf or in a search, has a small menu: *Mark as
 watched* or *not watched* (all its episodes, for a show), and for something
