@@ -29,6 +29,7 @@ mod pointer;
 mod prism;
 mod requests;
 mod schedule;
+mod seat;
 mod settings;
 mod sound;
 mod status;

@@ -1,7 +1,7 @@
 //! What the home screen shows over a game or an app: quick settings
 //! (Select + Home), the volume as it changes (Select with up or down), and
 //! notices (a controller running low, a game downloaded, sleep in a
-//! minute). All are drawn in one see-through layer above every window, open only
+//! minute), and the shade over a screen nobody is at (rest.rs). All are drawn in one see-through layer above every window, open only
 //! while there is something on it, that never takes the keyboard and lets
 //! every click through. The controllers are the panel's while it is up
 //! (`sync_pads`), so nothing pressed there reaches the game.
@@ -58,12 +58,12 @@ pub(super) struct OverView {
 impl Render for OverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
-        let (quick, level, notice) = self.home.update(cx, |home, _| {
+        let (quick, level, notice, rest) = self.home.update(cx, |home, _| {
             let quick = if home.quick_layered() { home.quick_view(window, k, 0., 0.) } else { None };
             let notice = if home.notice_over() { home.notice_view(window, k, 0., 0.) } else { None };
-            (quick, home.level_view(window, k), notice)
+            (quick, home.level_view(window, k), notice, home.rest_view(window, k))
         });
-        if quick.is_none() && level.is_none() && notice.is_none() {
+        if quick.is_none() && level.is_none() && notice.is_none() && rest.is_none() {
             // Faded away: the layer goes, unless something came meanwhile.
             let home = self.home.clone();
             window.defer(cx, move |window, cx| {
@@ -73,7 +73,7 @@ impl Render for OverView {
                 }
             });
         }
-        div().size_full().font_family("Patrick Hand").children(quick).children(notice).children(level)
+        div().size_full().font_family("Patrick Hand").children(quick).children(notice).children(level).children(rest)
     }
 }
 
@@ -98,7 +98,7 @@ impl Home {
     }
 
     fn over_wanted(&self) -> bool {
-        self.quick_layered() || self.level.is_some() || self.notice_over()
+        self.quick_layered() || self.level.is_some() || self.notice_over() || self.rest.shows()
     }
 
     /// Opens the layer if there is something to show on it. It closes
@@ -133,6 +133,7 @@ impl Home {
                         eprintln!("molcajete: nothing can be shown over apps: {error}");
                         home.quick = None;
                         home.level = None;
+                        home.cannot_rest();
                     }
                 }
                 home.sync_pads();

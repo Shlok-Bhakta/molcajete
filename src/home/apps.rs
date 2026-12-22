@@ -38,7 +38,8 @@ impl Home {
         let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
         // Quick settings over a game has the pads to itself.
         let panel = self.quick_over() && self.quick_in_front();
-        self.own_pads.store(panel || (ours && !handing), Ordering::Relaxed);
+        // The press that wakes a dimmed screen is not the game's either.
+        self.own_pads.store(panel || self.rest.resting() || (ours && !handing), Ordering::Relaxed);
     }
 
     /// Puts the home screen back in front if something else (Steam, mostly)

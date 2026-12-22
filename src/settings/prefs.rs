@@ -19,11 +19,13 @@ pub struct Prefs {
     pub tv_with_sleep: bool,
     /// How much of a Discord call is shown over games.
     pub talking: Show,
+    /// The screen dims with nobody there (home/rest.rs).
+    pub rest: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default() }
+        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true }
     }
 }
 
@@ -57,6 +59,7 @@ pub fn apply() {
     let prefs = load();
     crate::sound::set_enabled(prefs.sounds);
     crate::tv::set_choices(prefs.tv_wake, prefs.tv_with_sleep);
+    crate::home::rest::set_enabled(prefs.rest);
 }
 
 /// Changes one choice and keeps the others as saved.
@@ -82,6 +85,11 @@ pub fn save_tv(wake: bool, with_sleep: bool) {
     });
 }
 
+pub fn save_rest(on: bool) {
+    crate::home::rest::set_enabled(on);
+    change(|prefs| prefs.rest = on);
+}
+
 pub fn save_talking(show: Show) {
     change(|prefs| prefs.talking = show);
 }
@@ -98,7 +106,7 @@ mod tests {
         assert_eq!(parse(r#"{"sounds": false, "later": 3}"#), Prefs { sounds: false, ..Prefs::default() });
         // Kept from before the TV's choices: they start on.
         let old = parse(r#"{"sounds": false}"#);
-        assert!(old.tv_wake && old.tv_with_sleep);
+        assert!(old.tv_wake && old.tv_with_sleep && old.rest);
         assert_eq!(parse(r#"{"talking": "everyone"}"#), Prefs { talking: Show::Everyone, ..Prefs::default() });
         assert_eq!(parse(r#"{"tv_wake": false}"#), Prefs { tv_wake: false, ..Prefs::default() });
     }

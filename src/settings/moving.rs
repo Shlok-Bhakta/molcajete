@@ -309,6 +309,10 @@ impl Settings {
                 sound::play(Sound::Select);
                 prefs::save_tv(crate::tv::wakes(), !on);
             }
+            Key::RestScreen => {
+                sound::play(Sound::Select);
+                prefs::save_rest(!on);
+            }
             Key::UiSounds => {
                 sound::set_enabled(!on);
                 prefs::save_sounds(!on);

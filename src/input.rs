@@ -28,7 +28,7 @@ use std::{
     os::fd::RawFd,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -67,6 +67,8 @@ pub enum Nav {
     /// A pad went away: the mouse ends. Sent in order after any Select + B
     /// still on its way, so one handled late cannot turn it back on.
     MouseOff,
+    /// Anything at all pressed while the screen rests: it wakes, no more.
+    Wake,
     /// Start (the menu button) pressed and let go on its own: search.
     Search,
     /// Y (the top face button) alone: the details page of the focused show
@@ -80,7 +82,7 @@ pub enum Nav {
 impl Nav {
     /// One that means something over a game too.
     fn anywhere(self) -> bool {
-        matches!(self, Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::Quick | Nav::Volume { .. })
+        matches!(self, Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::Wake | Nav::Quick | Nav::Volume { .. })
     }
 }
 
@@ -96,6 +98,21 @@ enum PadId {
 /// trigger, a stick click): the sleep timer's last minute counts those
 /// too, though they reach no screen of the home screen's (`Home::sleep_tick`).
 static LAST_PRESS: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Set while the screen rests for want of anyone there (home/rest.rs): the
+/// next press or push of a stick wakes it, and is nobody else's.
+pub static RESTING: AtomicBool = AtomicBool::new(false);
+
+/// When any controller was last used, in milliseconds after `EPOCH`; 0 never.
+static LAST_USED: AtomicU64 = AtomicU64::new(0);
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// When a button of any controller was last pressed or a stick pushed over,
+/// whoever it was for.
+pub fn last_used() -> Option<Instant> {
+    let at = LAST_USED.load(Ordering::Relaxed);
+    (at > 0).then(|| *EPOCH + Duration::from_millis(at))
+}
 
 pub fn last_press() -> Option<Instant> {
     *LAST_PRESS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -947,6 +964,15 @@ fn read_pads(
                 Ev::Axis(Axis::RightStickX, value) => pad.rx = value,
                 Ev::Axis(Axis::RightStickY, value) => pad.ry = value,
                 _ => {}
+            }
+            if matches!(event, Ev::Pressed(_)) || matches!(event, Ev::Axis(_, value) if value.abs() > TILT) {
+                LAST_USED.store((now.saturating_duration_since(*EPOCH).as_millis() as u64).max(1), Ordering::Relaxed);
+                if RESTING.load(Ordering::Relaxed) {
+                    if send.unbounded_send((Nav::Wake, false)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
             }
             if pointing {
                 let button = match event {

@@ -22,7 +22,7 @@ const DIM_FADE: Duration = Duration::from_secs(3);
 /// How long the picture takes to turn over while dimmed.
 pub(super) const TURN_FADE: Duration = Duration::from_secs(4);
 
-/// How often the screen is drawn while the TV is off. Not never: a TV that
+/// How often the screen is drawn while the TV is off, or black (rest.rs). Not never: a TV that
 /// only dropped off the network is still on, and the picture must go on
 /// moving on it.
 const TV_OFF_REDRAW: Duration = Duration::from_secs(10);
@@ -35,10 +35,15 @@ pub(super) struct Waits {
     pub turn: Duration,
 }
 
+/// Whether a test copy is to be quick about it.
+pub(super) fn fast() -> bool {
+    crate::test_copy() && std::env::var_os("MOLCAJETE_IDLE_FAST").is_some_and(|value| value == "1")
+}
+
 pub(super) fn waits() -> &'static Waits {
     static WAITS: OnceLock<Waits> = OnceLock::new();
     WAITS.get_or_init(|| {
-        if crate::test_copy() && std::env::var_os("MOLCAJETE_IDLE_FAST").is_some_and(|value| value == "1") {
+        if fast() {
             Waits { pan: Duration::from_secs(10), dim: Duration::from_secs(20), turn: Duration::from_secs(12) }
         } else {
             Waits { pan: Duration::from_secs(120), dim: Duration::from_secs(300), turn: Duration::from_secs(90) }
@@ -72,11 +77,18 @@ impl Home {
     /// zero while something else (a details page, the Quick Connect code)
     /// is up or the home screen is behind another window.
     pub(super) fn idle_for(&self) -> Duration {
-        if self.screen.home_in_front() && self.detail.is_none() && self.search.is_none() && self.settings.is_none() && self.connect_code.is_none() {
-            self.last_input.elapsed()
-        } else {
-            Duration::ZERO
-        }
+        if self.shelves_in_front() { self.last_input.elapsed() } else { Duration::ZERO }
+    }
+
+    /// Whether the shelves are what is seen, with no page or window over
+    /// them (which rest.rs looks after).
+    pub(super) fn shelves_in_front(&self) -> bool {
+        self.screen.home_in_front()
+            && self.detail.is_none()
+            && self.search.is_none()
+            && self.settings.is_none()
+            && self.requests.is_none()
+            && self.connect_code.is_none()
     }
 
     /// Whether nobody can be looking: the TV is off, and nothing has been
@@ -88,7 +100,7 @@ impl Home {
     /// Whether this tick draws the screen again. Every frame is a whole 4K
     /// picture for the compositor too, all day long with the TV off.
     pub(super) fn tick_draws(&mut self) -> bool {
-        let draws = !self.unwatched() || self.drawn_at.elapsed() >= TV_OFF_REDRAW;
+        let draws = !(self.unwatched() || self.rest.dark()) || self.drawn_at.elapsed() >= TV_OFF_REDRAW;
         if draws {
             self.drawn_at = Instant::now();
         }

@@ -18,6 +18,8 @@ evdev = "0.13"
 # protocol, on a Wayland connection of its own. GPUI already uses both.
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Whether anyone is at the keyboard or mouse (seat.rs).
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 libc = "0.2"
 ureq = { version = "3", features = ["json"] }
 # The TV's remote is a websocket over TLS (tv/samsung.rs): rustls as ureq

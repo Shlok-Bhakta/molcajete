@@ -94,6 +94,9 @@ impl Home {
         if !goes_on_after_snooze(snoozed, seen) {
             return;
         }
+        if nav == Nav::Wake {
+            return self.touched(cx);
+        }
         // Select + B, and while the controller is a mouse, the presses it
         // leaves for anything else.
         match while_mouse(nav, self.mouse_on()) {
@@ -201,6 +204,7 @@ impl Home {
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
+        self.sync_rest(cx);
         self.sync_over(cx);
         self.sync_talking(cx);
         self.sync_desktop(cx);

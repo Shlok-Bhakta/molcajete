@@ -151,6 +151,11 @@ fn is_minecraft(window: &Window) -> bool {
     window.app_id.starts_with("Minecraft")
 }
 
+/// Whether `window` is a game: one of Steam's, or Minecraft.
+pub fn is_game(window: &Window) -> bool {
+    window.steam_game().is_some() || is_minecraft(window)
+}
+
 /// Set while the desktop is up (home/desktop.rs): windows are then left as
 /// they are, none put full screen or behind the home screen, which is not in
 /// front whatever the list says.
