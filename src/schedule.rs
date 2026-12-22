@@ -199,7 +199,7 @@ fn offset_of(text: &str) -> i64 {
 }
 
 /// A day, in words, by the day here: "Yesterday", "Today", "Tomorrow",
-/// "Friday" within the week to come, else "Fri 11 Dec", with its year when
+/// "Friday" within the week to come, else "Fri, Dec 11", with its year when
 /// that was long ago.
 pub fn when_words(airs: u64, now: u64) -> String {
     when_words_at(airs, now, local_offset())
@@ -219,7 +219,7 @@ fn when_words_at(airs: u64, now: u64, offset: i64) -> String {
         _ => {
             let (year, month, date) = civil(day);
             let month = MONTHS[month as usize - 1];
-            if today - day > 300 { format!("{date} {month} {year}") } else { format!("{} {date} {month}", &weekday[..3]) }
+            if today - day > 300 { format!("{month} {date}, {year}") } else { format!("{}, {month} {date}", &weekday[..3]) }
         }
     }
 }
@@ -295,10 +295,10 @@ mod tests {
         assert_eq!(utc("2026-12-05T23:00:00Z"), "Today");
         assert_eq!(utc("2026-12-06T01:00:00Z"), "Tomorrow");
         assert_eq!(utc("2026-12-11T14:00:00Z"), "Friday");
-        assert_eq!(utc("2026-12-18T14:00:00Z"), "Fri 18 Dec");
+        assert_eq!(utc("2026-12-18T14:00:00Z"), "Fri, Dec 18");
         assert_eq!(utc("2026-12-04T14:00:00Z"), "Yesterday");
-        assert_eq!(utc("2026-12-01T14:00:00Z"), "Tue 1 Dec");
-        assert_eq!(utc("2025-12-07T14:00:00Z"), "7 Dec 2025");
+        assert_eq!(utc("2026-12-01T14:00:00Z"), "Tue, Dec 1");
+        assert_eq!(utc("2025-12-07T14:00:00Z"), "Dec 7, 2025");
         // Six hours behind UTC, 01:00 UTC on the 6th is still the 5th.
         assert_eq!(when_words_at(seconds_of("2026-12-06T01:00:00Z").unwrap(), now, -6 * 3600), "Today");
         assert_eq!(offset_of("-0600"), -21_600);

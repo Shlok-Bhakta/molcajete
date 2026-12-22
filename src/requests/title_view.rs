@@ -67,7 +67,7 @@ impl Requests {
             column = column.child(
                 div()
                     .max_w(u(900.))
-                    .line_clamp(if page.seasons().is_empty() { 4 } else { 3 })
+                    .line_clamp(6)
                     .text_ellipsis()
                     .line_height(relative(1.25))
                     .text_size(u(28.))
@@ -154,7 +154,7 @@ impl Requests {
                 }
                 facts.extend(info.year.clone());
                 match info.details.kind {
-                    MediaType::Movie => facts.extend(info.runtime.map(discover::runtime_words)),
+                    MediaType::Movie => facts.extend(info.runtime.map(|minutes| crate::jellyfin::duration(minutes * 60))),
                     MediaType::Tv => {
                         match info.seasons.len() {
                             0 => facts.push("Show".into()),

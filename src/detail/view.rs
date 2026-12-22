@@ -166,9 +166,11 @@ impl Detail {
 
         let overview = details.map(|details| details.overview.clone()).filter(|text| !text.is_empty());
         let message = self.failed.as_ref().filter(|_| self.details.is_none()).map(|error| format!("Could not read the details: {error}"));
+        // A show's words share the page with its episodes; a movie has room
+        // for all of nearly any description.
         let words = div()
             .max_w(u(900.))
-            .line_clamp(4)
+            .line_clamp(if series { 4 } else { 9 })
             .text_ellipsis()
             .line_height(gpui::relative(1.25))
             .text_size(u(29.))

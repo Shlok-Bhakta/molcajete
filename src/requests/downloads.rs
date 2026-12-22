@@ -354,8 +354,11 @@ impl Speeds {
     }
 }
 
-/// `1.2 GB`, `340 MB`.
+/// `1.2 GB`, `340 MB`, and "under 1 MB" for what would round to none.
 pub fn size_words(bytes: u64) -> String {
+    if (1..512 * 1024).contains(&bytes) {
+        return "under 1 MB".into();
+    }
     let gb = bytes as f64 / (1024. * 1024. * 1024.);
     // "1.0 GB" rather than "1020 MB".
     if gb >= 0.95 { format!("{gb:.1} GB") } else { format!("{:.0} MB", bytes as f64 / (1024. * 1024.)) }
@@ -523,6 +526,7 @@ mod tests {
         assert_eq!(size_words(1536 * MB), "1.5 GB");
         assert_eq!(size_words(340 * MB), "340 MB");
         assert_eq!(size_words(1020 * MB), "1.0 GB");
+        assert_eq!((size_words(20_000), size_words(0)), ("under 1 MB".into(), "0 MB".into()));
         assert_eq!(speed_words(12.5 * MB as f64), "12.5 MB/s");
         assert_eq!(speed_words(800. * 1024.), "800 KB/s");
         assert_eq!(eta_words(45), "45 s");

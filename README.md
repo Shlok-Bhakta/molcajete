@@ -377,7 +377,7 @@ from the buttons closes the page.
 
 A show's row also has the episodes Sonarr knows and the library does not,
 in their places and dimmed, as a frame with words instead of a picture:
-one still to come says when (*Friday*, *Fri 18 Dec*, or *No date yet*), and
+one still to come says when (*Friday*, *Fri, Dec 18*, or *No date yet*), and
 A on it says Sonarr gets it then; one that is out and not downloaded says
 so, and A on it lists its versions to stream or download, as Other versions
 does (below). Once it is in, it plays from its place like the rest.
