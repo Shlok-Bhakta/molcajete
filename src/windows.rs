@@ -37,8 +37,12 @@ impl Window {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub windows: Vec<Window>,
+    /// Which each of `windows` is (`Toplevel::id`), as two of an app's may
+    /// have one title. Empty with the list read with `wlrctl`.
+    pub ids: Vec<u64>,
     /// The window that has focus, if the compositor says so.
     pub active: Option<Window>,
+    pub active_id: Option<u64>,
     /// The window on top of the others, as far as the compositor's window
     /// list shows (`Stacking`); `None` when that is not known (the list read
     /// with `wlrctl`).
@@ -382,14 +386,16 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                 let windows = others;
                 let windows = windows.as_slice();
                 let all: Vec<Window> = windows.iter().map(window).collect();
-                let active = windows.iter().find(|toplevel| toplevel.active).map(window);
+                let ids = windows.iter().map(|toplevel| toplevel.id).collect();
+                let active = windows.iter().find(|toplevel| toplevel.active);
+                let (active, active_id) = (active.map(window), active.map(|toplevel| toplevel.id));
                 let asked = std::mem::take(&mut *RAISED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
                 let top = stacking.see(&stacked, &asked).map(window);
                 let visible: Vec<Window> = windows.iter().filter(|toplevel| !toplevel.minimized).map(window).collect();
                 let windowed: Vec<Window> =
                     windows.iter().filter(|toplevel| !toplevel.minimized && !toplevel.fullscreen).map(window).collect();
                 let [small, small_video] = small;
-                let Some(snapshot) = watcher.see(Snapshot { windows: all, active, top, small, small_video }) else { return false };
+                let Some(snapshot) = watcher.see(Snapshot { windows: all, ids, active, active_id, top, small, small_video }) else { return false };
                 let fill = watcher.fill(&snapshot, &windowed);
                 tidy(Some(&visible), Some(&windowed), &fill, true);
                 watcher.check_bare(&snapshot, || Some(visible), tick);
@@ -770,7 +776,7 @@ fn snapshot() -> Option<Snapshot> {
     let [small, small_video] = [0, 1].map(|kind| all.iter().any(|window| is(window)[kind]));
     let windows = all.into_iter().filter(|window| is(window) == [false; 2]).collect();
     let active = list(&["state:active"])?.into_iter().find(|window| is(window) == [false; 2]);
-    Some(Snapshot { windows, active, top: None, small, small_video })
+    Some(Snapshot { windows, active, small, small_video, ..Snapshot::default() })
 }
 
 /// Hides Steam's pop-ups and keeps full-screen apps full screen. On the
@@ -1034,8 +1040,7 @@ mod tests {
             windows: vec![],
             active: Some(Window { app_id: HOME_APP_ID.into(), title: String::new(), game: None }),
             top: Some(Window { app_id: top.into(), title: String::new(), game: None }),
-            small: false,
-            small_video: false,
+            ..Default::default()
         };
         assert!(!snapshot("steam_app_1478500").home_in_front());
         assert!(snapshot(HOME_APP_ID).home_in_front());
@@ -1132,11 +1137,11 @@ mod tests {
     #[test]
     fn without_the_window_order_only_the_focus_counts() {
         let window = |app_id: &str| Some(Window { app_id: app_id.into(), title: String::new(), game: None });
-        assert!(Snapshot { windows: vec![], active: window(HOME_APP_ID), top: None, small: false, small_video: false }.home_in_front());
+        assert!(Snapshot { windows: vec![], active: window(HOME_APP_ID), ..Default::default() }.home_in_front());
         assert!(Snapshot::default().home_in_front());
-        assert!(!Snapshot { windows: vec![], active: window("steam_app_1"), top: None, small: false, small_video: false }.home_in_front());
+        assert!(!Snapshot { windows: vec![], active: window("steam_app_1"), ..Default::default() }.home_in_front());
         // Nothing has the focus, but a game was raised last.
-        assert!(!Snapshot { windows: vec![], active: None, top: window("steam_app_1"), small: false, small_video: false }.home_in_front());
+        assert!(!Snapshot { windows: vec![], active: None, top: window("steam_app_1"), ..Default::default() }.home_in_front());
     }
 
     fn window(app_id: &str, title: &str, game: Option<&str>) -> Window {
@@ -1351,7 +1356,7 @@ mod tests {
 
     #[test]
     fn the_pointer_is_on_in_what_is_made_for_a_mouse_alone() {
-        let front = |app_id: &str| Snapshot { windows: vec![window(app_id, "", None)], active: Some(window(app_id, "", None)), top: None, small: false, small_video: false };
+        let front = |app_id: &str| Snapshot { windows: vec![window(app_id, "", None)], active: Some(window(app_id, "", None)), ..Default::default() };
         let browser = front(BROWSER_APP_ID);
         assert!(browser.browser_in_front() && browser.pointer_in_front() && !browser.discord_in_front());
         let discord = front("molcajete-discord");
@@ -1371,7 +1376,7 @@ mod tests {
         }
         assert!(!Snapshot::default().pointer_in_front());
         // Behind the home screen, Discord is open but the pointer is off.
-        let behind = Snapshot { windows: vec![window("molcajete-discord", "", None), window(HOME_APP_ID, "", None)], active: Some(window(HOME_APP_ID, "", None)), top: None, small: false, small_video: false };
+        let behind = Snapshot { windows: vec![window("molcajete-discord", "", None), window(HOME_APP_ID, "", None)], active: Some(window(HOME_APP_ID, "", None)), ..Default::default() };
         assert!(!behind.pointer_in_front() && behind.home_in_front());
     }
 

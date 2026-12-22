@@ -15,8 +15,12 @@
 //! while a game is in front. The compositor draws the pointer here.
 
 use super::{corner, *};
-use crate::{apps, settings::audio};
-use gpui::{AnyElement, AnyWindowHandle, ClickEvent, KeyDownEvent, MouseButton, ObjectFit, ScrollEvent, img};
+use crate::{
+    apps,
+    settings::audio,
+    toplevel::{self, Action},
+};
+use gpui::{AnyElement, AnyWindowHandle, ClickEvent, KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, ObjectFit, PlatformInput, ScrollEvent, ScrollHandle, SharedString, img, point};
 use std::{path::PathBuf, sync::Arc};
 
 /// The program that switches the session, and its tile's command.
@@ -28,6 +32,8 @@ const BAR: f32 = 60.;
 /// How often the volume is read again: a real keyboard's volume keys, or
 /// an app, may change it.
 const SOUND_EVERY: Duration = Duration::from_secs(5);
+/// How long an app is shown as on its way: some never open a window.
+const OPENING_FOR: Duration = Duration::from_secs(20);
 /// The menu of apps.
 const MENU: (f32, f32) = (800., 700.);
 const COLUMNS: usize = 5;
@@ -41,8 +47,23 @@ pub(super) struct App {
     icon: Option<PathBuf>,
 }
 
+/// An app started from the menu, until its window is there.
+struct Opening {
+    app: App,
+    at: Instant,
+    /// The windows there were (`Snapshot::ids`).
+    before: Vec<u64>,
+}
+
+impl Opening {
+    fn still(&self, windows: &[u64]) -> bool {
+        self.at.elapsed() < OPENING_FOR && windows.iter().all(|id| self.before.contains(id))
+    }
+}
+
 pub(super) struct Desktop {
     apps: Arc<Vec<App>>,
+    opening: Option<Opening>,
     /// YouTube's and Discord's, which have no desktop file.
     icons: (Option<PathBuf>, Option<PathBuf>),
     behind: Option<AnyWindowHandle>,
@@ -92,6 +113,12 @@ fn on_bar(window: &windows::Window) -> bool {
 /// game, a video of the home screen's, or Steam's Big Picture.
 fn opens_up(window: &windows::Window) -> bool {
     windows::someones_app(window) && !window.app_id.starts_with("Minecraft") || [crate::youtube::APP_ID, crate::discord::APP_ID].contains(&window.app_id.as_str())
+}
+
+/// Whether `window` is put away as the desktop starts: what stays full
+/// screen, but for the home screen, which waits minimized all along.
+fn goes_under(window: &windows::Window) -> bool {
+    !opens_up(window) && window.app_id != windows::HOME_APP_ID
 }
 
 /// Whether this session has a desktop to switch to: `console-mode` is there,
@@ -169,7 +196,7 @@ impl Home {
         self.leave_steam = None;
         self.cancel_pending_steam();
         self.put_quick_away();
-        self.desktop = Some(Desktop { apps: Arc::default(), icons: (library::play_icon(), library::headset_icon()), behind: None, bar: None, menu: None, sound: None, sound_at: None });
+        self.desktop = Some(Desktop { apps: Arc::default(), opening: None, icons: (library::play_icon(), library::headset_icon()), behind: None, bar: None, menu: None, sound: None, sound_at: None });
         windows::DESKTOP.store(true, Ordering::Relaxed);
         let events = self.events.clone();
         let full: Vec<String> = self.screen.windows.iter().filter(|window| opens_up(window)).map(|window| window.app_id.clone()).collect();
@@ -179,6 +206,11 @@ impl Home {
                 let _ = events.unbounded_send(Event::NoDesktop);
             }
         });
+        // The ones that stay full screen would be all there is to see: put
+        // away, for their button on the bar to bring back.
+        for (_, id) in self.screen.windows.iter().zip(&self.screen.ids).filter(|(window, _)| goes_under(window)) {
+            toplevel::ask(*id, Action::Minimize);
+        }
         windows::minimize(windows::Match::app(windows::HOME_APP_ID));
         cx.spawn(async move |this, cx| {
             let apps = cx.background_executor().spawn(async { installed() }).await;
@@ -236,7 +268,9 @@ impl Home {
         if desktop.behind.is_some() && desktop.bar.is_some() {
             return;
         }
-        let picture = wallpaper().or_else(|| self.focused().hero.clone());
+        // The Desktop tile has no picture of its own: the first there is, so
+        // what was last watched or played.
+        let picture = wallpaper().or_else(|| self.shelves.iter().flat_map(|shelf| &shelf.items).find_map(|item| item.hero.clone()));
         let home = cx.entity();
         // They read the home screen as they are drawn, busy here.
         cx.defer(move |cx| {
@@ -273,8 +307,47 @@ impl Home {
         }
     }
 
+    /// Starts an app of the menu's, with the pointer the desktop shows (the
+    /// TV's apps are started without one; the session says where its theme
+    /// is).
+    fn start_on_desktop(&mut self, app: App) {
+        sound::play(Sound::Select);
+        let command = match std::env::var("MOLCAJETE_CURSORS") {
+            Ok(path) if !path.contains('\'') => format!("export XCURSOR_PATH='{path}' XCURSOR_THEME=arrow XCURSOR_SIZE=48; {}", app.command),
+            _ => app.command.clone(),
+        };
+        if crate::dry_launch() {
+            return eprintln!("molcajete: would run: {command}");
+        }
+        let (events, name) = (self.events.clone(), app.name.clone());
+        if let Some(desktop) = &mut self.desktop {
+            desktop.opening = Some(Opening { app, at: Instant::now(), before: self.screen.ids.clone() });
+        }
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let why = match std::process::Command::new("sh").arg("-c").arg(&command).status().map(|status| status.code()) {
+                Ok(Some(127)) => "Its program is not installed here",
+                Ok(Some(126)) | Err(_) => "Its program cannot be run",
+                Ok(code) if code != Some(0) && started.elapsed() < CLOSED_AT_ONCE => "It closed before it opened",
+                Ok(_) => return,
+            };
+            let _ = events.unbounded_send(Event::NotOnDesktop(name, why));
+        });
+    }
+
+    /// An app ended in failure within moments: said, if it showed nothing.
+    pub(super) fn not_on_desktop(&mut self, name: &str, why: &'static str) {
+        let Some(desktop) = &mut self.desktop else { return };
+        if desktop.opening.as_ref().is_some_and(|opening| opening.app.name == name && opening.still(&self.screen.ids)) {
+            desktop.opening = None;
+            self.notify(format!("{name} did not start"), why, RED);
+        }
+    }
+
     /// The menu of apps, opened, or put away again.
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        // Its button on the bar shows whether it is open.
+        cx.notify();
         let Some(desktop) = &mut self.desktop else { return };
         if let Some(handle) = desktop.menu.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -297,7 +370,7 @@ impl Home {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window, cx);
-                    Menu { home: view, apps, typed: String::new(), at: 0, focus }
+                    Menu { home: view, apps, typed: String::new(), at: 0, focus, scroll: ScrollHandle::new() }
                 })
             });
             home.update(cx, |home, _| keep(home, opened.map(Into::into), |desktop| &mut desktop.menu));
@@ -312,12 +385,22 @@ impl Home {
 
     /// A window's button on the bar: brings it forward, or puts it away when
     /// it is the one in front.
-    fn press_window(&mut self, window: &windows::Window) {
-        let its = windows::Match::titled(&window.app_id, &window.title);
-        if self.screen.active.as_ref() == Some(window) {
-            windows::minimize(its);
-        } else {
-            windows::bring_forward(its);
+    fn press_window(&mut self, task: &Task) {
+        let its = windows::Match::titled(&task.window.app_id, &task.window.title);
+        match (task.front, task.id) {
+            (true, Some(id)) => _ = toplevel::ask(id, Action::Minimize),
+            (true, None) => windows::minimize(its),
+            (false, Some(id)) => _ = toplevel::ask(id, Action::Focus),
+            (false, None) => windows::bring_forward(its),
+        }
+    }
+
+    /// The cross on a window's button, or the middle button on it: as the
+    /// one in its title bar, but a game is ended, as from its tile.
+    fn close_window(&mut self, task: &Task) {
+        match task.id {
+            Some(id) if task.window.steam_game().is_none() => _ = toplevel::ask(id, Action::Close),
+            _ => windows::stop(windows::Match::titled(&task.window.app_id, &task.window.title)),
         }
     }
 
@@ -416,6 +499,25 @@ impl Render for Behind {
     }
 }
 
+/// A window with a button on the bar.
+#[derive(Clone, Debug, PartialEq)]
+struct Task {
+    window: windows::Window,
+    /// Which one it is, of those with its title.
+    id: Option<u64>,
+    front: bool,
+}
+
+/// The buttons, oldest window first.
+fn tasks(screen: &windows::Snapshot) -> Vec<Task> {
+    let task = |(n, window): (usize, &windows::Window)| {
+        let id = screen.ids.get(n).copied();
+        let front = if id.is_some() { screen.active_id == id } else { screen.active.as_ref() == Some(window) };
+        Task { window: window.clone(), id, front }
+    };
+    screen.windows.iter().enumerate().filter(|(_, window)| on_bar(window)).map(task).collect()
+}
+
 struct Bar {
     home: Entity<Home>,
 }
@@ -445,28 +547,57 @@ impl Render for Bar {
         let home = self.home.read(cx);
         let Some(desktop) = &home.desktop else { return div() };
         let (icon, words) = sound_words(desktop.sound);
-        let active = home.screen.active.clone();
-        let open: Vec<(windows::Window, Option<PathBuf>)> = home
-            .screen
-            .windows
-            .iter()
-            .filter(|window| on_bar(window))
-            .map(|window| {
-                let icon = match window.app_id.as_str() {
+        let open: Vec<(Task, Option<PathBuf>)> = tasks(&home.screen)
+            .into_iter()
+            .map(|task| {
+                let icon = match task.window.app_id.as_str() {
                     crate::youtube::APP_ID => desktop.icons.0.clone(),
                     crate::discord::APP_ID => desktop.icons.1.clone(),
                     app_id => app_of(&desktop.apps, app_id).and_then(|app| app.icon.clone()),
                 };
-                (window.clone(), icon)
+                (task, icon)
             })
             .collect();
         let link = corner::link_view(&home.status.link, k, false);
         let menu_up = desktop.menu.is_some();
-        let tasks = open.into_iter().enumerate().map(|(n, (window, icon))| {
-            let front = active.as_ref() == Some(&window);
-            let name = if window.title.is_empty() { window.app_id.clone() } else { window.title.clone() };
+        let opening = desktop.opening.as_ref().filter(|opening| opening.still(&home.screen.ids)).map(|opening| {
+            div()
+                .h(u(BAR - 12.))
+                .max_w(u(290.))
+                .px(u(12.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .text_size(u(22.))
+                .text_color(rgb(OVERLAY))
+                .child(div().opacity(0.5).child(picture_of(opening.app.icon.as_ref(), &opening.app.name, u(30.))))
+                .child(div().min_w_0().truncate().child(format!("Opening {}", opening.app.name)))
+        });
+        let tasks = open.into_iter().enumerate().map(|(n, (task, icon))| {
+            let front = task.front;
+            let name = if task.window.title.is_empty() { task.window.app_id.clone() } else { task.window.title.clone() };
+            let (group, its) = (SharedString::from(format!("window {n}")), task.clone());
+            let cross = div()
+                .id(("close", n))
+                .size(u(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(u(8.))
+                .invisible()
+                .group_hover(group.clone(), |style| style.visible())
+                .hover(|style| style.bg(hsla(0., 0., 1., 0.2)))
+                .child(icons::icon(icons::Icon::Cross, u(22.), rgb(TEXT)))
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    let task = its.clone();
+                    later(&view.home, cx, move |home, _| home.close_window(&task))
+                }));
+            let its = task.clone();
             div()
                 .id(("window", n))
+                .group(group)
                 .h(u(BAR - 12.))
                 .max_w(u(290.))
                 .min_w(u(60.))
@@ -481,10 +612,15 @@ impl Render for Bar {
                 .text_size(u(22.))
                 .text_color(rgb(if front { TEXT } else { SUBTEXT }))
                 .child(picture_of(icon.as_ref(), &name, u(30.)))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(cross)
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |view, _, _, cx| {
+                    let task = its.clone();
+                    later(&view.home, cx, move |home, _| home.close_window(&task))
+                }))
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    let window = window.clone();
-                    later(&view.home, cx, move |home, _| home.press_window(&window))
+                    let task = task.clone();
+                    later(&view.home, cx, move |home, _| home.press_window(&task))
                 }))
         });
         div()
@@ -497,6 +633,14 @@ impl Render for Bar {
             .border_t_1()
             .border_color(hsla(0., 0., 1., 0.12))
             .font_family("Patrick Hand")
+            // GPUI takes the pointer to be where it last was over this
+            // window: the button it left by would stay lit.
+            .on_mouse_exit(|_, window, cx| {
+                window.defer(cx, |window, cx| {
+                    let away = MouseMoveEvent { position: point(px(-1.), px(-1.)), pressed_button: None, modifiers: Modifiers::default() };
+                    window.dispatch_event(PlatformInput::MouseMove(away), cx);
+                });
+            })
             .child(
                 Self::button("tv", k)
                     .child(icons::icon(icons::Icon::Tv, u(28.), rgb(LAVENDER)))
@@ -511,7 +655,7 @@ impl Render for Bar {
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| later(&view.home, cx, Home::toggle_menu))),
             )
             .child(div().w(u(2.)).h(u(30.)).flex_none().bg(hsla(0., 0., 1., 0.12)))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(u(6.)).children(tasks))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(u(6.)).children(tasks).children(opening))
             .child(
                 Self::button("keyboard", k)
                     .child(icons::icon(icons::Icon::Keyboard, u(28.), rgb(TEXT)))
@@ -540,14 +684,14 @@ struct Menu {
     typed: String,
     at: usize,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl Menu {
-    fn start(&mut self, command: String, cx: &mut Context<Self>) {
+    fn start(&mut self, app: App, cx: &mut Context<Self>) {
         later(&self.home, cx, move |home, cx| {
             home.close_menu(cx);
-            sound::play(Sound::Select);
-            super::apps::launch_on_desktop(&command);
+            home.start_on_desktop(app);
         });
     }
 
@@ -558,8 +702,7 @@ impl Menu {
             "escape" => return later(&self.home, cx, Home::close_menu),
             "enter" => {
                 if let Some(app) = matching(&self.apps, &self.typed).get(self.at) {
-                    let command = app.command.clone();
-                    self.start(command, cx);
+                    self.start((*app).clone(), cx);
                 }
                 return;
             }
@@ -579,6 +722,7 @@ impl Menu {
                 self.at = 0;
             }
         }
+        self.scroll.scroll_to_item(self.at);
         cx.notify();
     }
 }
@@ -591,7 +735,7 @@ impl Render for Menu {
         let found: Vec<App> = matching(&self.apps, &self.typed).into_iter().cloned().collect();
         let none = found.is_empty();
         let tiles = found.into_iter().enumerate().map(|(n, app)| {
-            let command = app.command.clone();
+            let its = app.clone();
             div()
                 .id(("app", n))
                 .w(u(cell))
@@ -605,8 +749,8 @@ impl Render for Menu {
                 .when(n == self.at, |tile| tile.bg(hsla(0., 0., 1., 0.08)))
                 .hover(|style| style.bg(hsla(0., 0., 1., 0.14)))
                 .child(picture_of(app.icon.as_ref(), &app.name, u(64.)))
-                .child(div().w_full().text_center().text_size(u(21.)).line_height(u(24.)).line_clamp(2).child(app.name))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.start(command.clone(), cx)))
+                .child(div().w_full().text_center().text_size(u(21.)).line_height(u(24.)).line_clamp(2).text_ellipsis().child(app.name))
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.start(its.clone(), cx)))
         });
         let field = match self.typed.is_empty() {
             true => div().text_color(rgb(OVERLAY)).child("Type to find an app"),
@@ -653,7 +797,7 @@ impl Render for Menu {
                     )
                     .child(match none {
                         true => div().p(u(12.)).text_size(u(26.)).text_color(rgb(SUBTEXT)).child("No app by that name").into_any_element(),
-                        false => div().id("apps").flex_1().min_h_0().overflow_y_scroll().flex().flex_wrap().content_start().children(tiles).into_any_element(),
+                        false => div().id("apps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_wrap().content_start().children(tiles).into_any_element(),
                     }),
             )
     }
@@ -684,9 +828,28 @@ mod tests {
         let window = |app_id: &str, title: &str| windows::Window { app_id: app_id.into(), title: title.into(), game: None };
         assert!(opens_up(&window("google-chrome", "New Tab")) && opens_up(&window("molcajete-discord", "Discord")));
         assert!(!opens_up(&window("steamwebhelper", "Steam Big Picture Mode")) && !opens_up(&window("Minecraft 1.8.9", "Minecraft 1.8.9")));
+        assert!(goes_under(&window("steamwebhelper", "Steam Big Picture Mode")) && !goes_under(&window("google-chrome", "New Tab")) && !goes_under(&window("molcajete", "molcajete")));
         assert!(!opens_up(&window("molcajete", "molcajete")) && !on_bar(&window("molcajete", "molcajete")));
         assert!(on_bar(&window("steamwebhelper", "Steam Big Picture Mode")) && on_bar(&window("molcajete-youtube", "YouTube")));
         assert!(on_bar(&window("mpv", "Frieren - mpv")) && !on_bar(&window("mpv", "No file - mpv")));
+    }
+
+    #[test]
+    fn two_windows_with_one_title_are_two_buttons() {
+        let window = |app_id: &str| windows::Window { app_id: app_id.into(), title: "Files".into(), game: None };
+        let list = vec![window("thunar"), window("molcajete"), window("thunar")];
+        let screen = windows::Snapshot { windows: list.clone(), ids: vec![4, 1, 7], active: Some(window("thunar")), active_id: Some(7), ..Default::default() };
+        let shown = |screen: &windows::Snapshot| tasks(screen).iter().map(|task| (task.id, task.front)).collect::<Vec<_>>();
+        assert_eq!(shown(&screen), [(Some(4), false), (Some(7), true)]);
+        // Without their numbers there is only the title to go by.
+        assert_eq!(shown(&windows::Snapshot { ids: vec![], active_id: None, ..screen }), [(None, true), (None, true)]);
+    }
+
+    #[test]
+    fn an_app_is_opening_until_a_window_is_new() {
+        let opening = |ago: u64| Opening { app: app("Files", "thunar"), at: Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), before: vec![1, 4] };
+        assert!(opening(3).still(&[1, 4]) && opening(3).still(&[4]));
+        assert!(!opening(3).still(&[1, 4, 9]) && !opening(60).still(&[1, 4]));
     }
 
     #[test]

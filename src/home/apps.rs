@@ -594,15 +594,6 @@ pub(super) fn launch(command: &str) {
     }
 }
 
-/// `launch`, for the desktop: with the pointer the desktop shows, which the
-/// TV's apps are started without (the session says where its theme is).
-pub(super) fn launch_on_desktop(command: &str) {
-    match std::env::var("MOLCAJETE_CURSORS") {
-        Ok(path) if !path.contains('\'') => launch(&format!("export XCURSOR_PATH='{path}' XCURSOR_THEME=arrow XCURSOR_SIZE=48; {command}")),
-        _ => launch(command),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

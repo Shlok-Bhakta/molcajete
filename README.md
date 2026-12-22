@@ -1066,15 +1066,18 @@ game; a mouse and keyboard work as on any desktop. The bar has:
 
 - **TV**, back to the home screen, as Select + Start and the home button are;
 - **Apps**, every app on the machine, terminals and settings panels included:
-  type to find one, Enter or a click to start it;
+  type to find one, Enter or a click to start it. The bar says it is opening
+  until its window shows, and a notice says so if it never started;
 - a button for each open window: a click brings it forward, or puts it away
-  if it is in front;
+  if it is in front; the cross on it, or a click with the middle button,
+  closes it;
 - the on-screen keyboard, whose keys can be clicked; the volume (a click
   mutes, scrolling changes it); the network and the clock.
 
 Behind the windows is `~/.config/molcajete/wallpaper.jpg` (or `.png`,
-`.webp`), else the last tile's picture, dimmed. Games and Big Picture stay
-full screen there. Back on the TV, apps are full screen again and lose their
+`.webp`), else the picture of what was last watched or played, dimmed. Games,
+videos and Big Picture stay full screen there, put away until their button
+on the bar is clicked. Back on the TV, apps are full screen again and lose their
 title bars.
 
 The windows are the compositor's own: the session's `console-mode tv` and
