@@ -16,7 +16,7 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{Sender, channel},
+        mpsc::{RecvTimeoutError, Sender, channel},
     },
     time::{Duration, Instant},
 };
@@ -133,6 +133,8 @@ fn send(sound: Sound) {
                 let mut output = Output::open(watch.known());
                 watch.opened(&output);
                 let mut tried = Instant::now();
+                // Whether the stream was let go for want of sounds.
+                let mut resting = false;
                 // When the stream last finished opening again: sounds sent
                 // before that waited behind it.
                 let mut reopened: Option<Instant> = None;
@@ -141,7 +143,19 @@ fn send(sound: Sound) {
                     .iter()
                     .map(|&sound| (sound, (0..tunings(sound).len()).map(|tuning| render(sound, tuning)).collect(), 0))
                     .collect();
-                for (sound, sent) in receive {
+                loop {
+                    let (sound, sent) = match receive.recv_timeout(LET_GO) {
+                        Ok(next) => next,
+                        // Nobody has pressed anything for a while: silence is
+                        // work too, for PipeWire and the TV's sound output.
+                        Err(RecvTimeoutError::Timeout) => {
+                            if output.take().is_some() {
+                                resting = true;
+                            }
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
                     // A PipeWire that has restarted since the stream was
                     // opened (or was not up yet) plays nothing through it,
                     // and says nothing about it: a new stream is opened.
@@ -152,9 +166,10 @@ fn send(sound: Sound) {
                         // restart was lost).
                         Some(output) => output.process.is_some_and(|process| !process.alive()) || watch.restarted_since(output.server),
                         // Opening can take a second or two: not on every sound.
-                        None => tried.elapsed() >= CHECK_EVERY,
+                        None => resting || tried.elapsed() >= CHECK_EVERY,
                     };
                     if stale {
+                        resting = false;
                         // The old one goes first.
                         drop(output.take());
                         output = Output::open(watch.known());
@@ -183,6 +198,10 @@ fn send(sound: Sound) {
         let _ = player.send((sound, Instant::now()));
     }
 }
+
+/// The output stream is closed after this long without a sound, and opened
+/// again by the next one.
+const LET_GO: Duration = Duration::from_secs(5 * 60);
 
 /// A sound that could not start for this long is left out.
 const TOO_LATE: Duration = Duration::from_millis(300);

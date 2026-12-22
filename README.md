@@ -93,7 +93,9 @@ machine. Everything under "Planned" is not written yet.
   Discord call. Whatever wakes it does nothing else: the press is not the
   game's. "Rest the screen" in Settings > Picture turns it off.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
-  `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound.
+  `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound. After
+  five minutes without one the sound output is let go of, so PipeWire and the
+  TV's end of the cable can rest; the next one opens it again (15 ms).
 - Shows, beside the clock in the top right, how the machine is on the
   network (Wi-Fi bars, "Wired" or "Offline"), the charge of each wireless
   controller that reports one, and the sleep timer while it runs. The
@@ -317,7 +319,8 @@ to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
 kind of subtitles, and subtitles turned off stay off, also after a restart
 (`~/.local/state/molcajete/tracks.json`). Tracks are matched by language and
-name, so files that number them differently still get the right one. The
+name, so files that number them differently still get the right one. While the
+controls are up the subtitles sit above them. The
 timeline shows the time left and when the video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
 up for a few seconds: A skips it, B dismisses it. When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),

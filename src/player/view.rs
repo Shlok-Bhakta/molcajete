@@ -167,7 +167,7 @@ impl PlayerView {
             .size_full()
             // Shade top and bottom so the controls read over any picture.
             .child(div().absolute().top_0().left_0().w_full().h(u(420.)).child(shade(180., 1., 0.5, 0.35)).child(shade(180., 0.8, 0.6, 0.)))
-            .child(div().absolute().bottom_0().left_0().w_full().h(u(500.)).child(shade(0., 1., 0.6, 0.35)).child(shade(0., 0.88, 0.7, 0.)))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(440.)).child(shade(0., 1., 0.6, 0.45)).child(shade(0., 0.88, 0.7, 0.)))
             .child(
                 div()
                     .absolute()
