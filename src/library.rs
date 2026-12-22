@@ -510,6 +510,9 @@ pub fn running_game(window: &crate::windows::Window, name: impl Fn(&str) -> Opti
 /// A tile for an open window that none on the row stands for: its app's, as
 /// under All apps, or one named after the window. Reads the installed apps.
 pub fn open_window(window: &crate::windows::Window) -> Item {
+    if crate::windows::is_minecraft(window) {
+        return minecraft_window(window, crate::prism::playing());
+    }
     let known = installed_apps().into_iter().map(|(_, item)| item);
     let known = known.into_iter().find(|item| item.window.as_ref().is_some_and(|find| find.app_id.eq_ignore_ascii_case(&window.app_id)));
     let find = Some(Match::app(&window.app_id));
@@ -519,8 +522,23 @@ pub fn open_window(window: &crate::windows::Window) -> Item {
     }
 }
 
-/// A tile for a window whose app no desktop file names, by its title:
-/// Minecraft's says "Minecraft* 1.21.1", with a star when it has mods.
+/// Minecraft's tile while it runs: the modpack Prism Launcher started, with
+/// its pictures, or the window by its title without what is not its name:
+/// "Minecraft: NeoForge Loading...", "Minecraft* 1.21.1 - Singleplayer" (the
+/// star is for mods).
+fn minecraft_window(window: &crate::windows::Window, playing: Option<(String, crate::prism::Instance)>) -> Item {
+    let title = window.title.split([':', '-']).next().unwrap_or_default().replace('*', "").trim().to_string();
+    let title = if title.starts_with("Minecraft") { title } else { "Minecraft".into() };
+    let item = unknown_window(&crate::windows::Window { title, ..window.clone() }, None);
+    let Some((folder, instance)) = playing else { return item };
+    let id: String = folder.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    let tile = instance.hero.as_deref().zip(instance.logo.as_deref()).and_then(|(hero, logo)| made_tile(&format!("prism-{id}"), hero, logo));
+    let (from, to) = colours_for(&instance.name);
+    let brand = tile.is_none().then_some(Brand { icon: instance.icon, from, to });
+    Item { title: instance.name, line: item.title.clone(), tile, hero: instance.hero, brand, ..item }
+}
+
+/// A tile for a window whose app no desktop file names, by its title.
 fn unknown_window(window: &crate::windows::Window, icon: Option<PathBuf>) -> Item {
     let title = if window.title.trim().is_empty() { &window.app_id } else { &window.title };
     let title = title.replace('*', "");
@@ -1019,6 +1037,20 @@ fn icon_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_minecraft_goes_by_its_modpack() {
+        let window = |title: &str| crate::windows::Window { app_id: "Minecraft: NeoForge Loading...".into(), title: title.into(), game: None };
+        let named = |title: &str| minecraft_window(&window(title), None).title;
+        assert_eq!(named("Minecraft: NeoForge Loading..."), "Minecraft");
+        assert_eq!(named("Minecraft* 1.21.1 - Singleplayer"), "Minecraft 1.21.1");
+        assert_eq!(named("Minecraft 1.8.9"), "Minecraft 1.8.9");
+        assert_eq!(named(""), "Minecraft");
+        let pack = crate::prism::Instance { name: "Better Create".into(), hero: Some("/none/hero.png".into()), ..Default::default() };
+        let tile = minecraft_window(&window("Minecraft* 1.21.1"), Some(("Better Create/1".into(), pack)));
+        assert_eq!((tile.title.as_str(), tile.window), ("Better Create", Some(Match::app("Minecraft: NeoForge Loading..."))));
+        assert!(tile.hero.is_some() && tile.tile.is_none() && tile.brand.is_some());
+    }
 
     /// Runs a launch command with `steam`, `pgrep` and `wlrctl` replaced by
     /// stubs, and returns what `steam` was asked to do.

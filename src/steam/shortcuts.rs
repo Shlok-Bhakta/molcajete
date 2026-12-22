@@ -235,6 +235,7 @@ mod tests {
         assert_eq!(found.minecraft.as_deref(), Some("MyPack"));
         assert_eq!((found.game.last_played, found.game.minutes), (0, 0));
         let known = crate::prism::Instance {
+            name: "Better Create Aeronautics".into(),
             last_played: 1797649964,
             minutes: 384,
             icon: Some("pack.png".into()),
