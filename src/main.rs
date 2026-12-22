@@ -33,6 +33,7 @@ mod settings;
 mod sound;
 mod status;
 mod steam;
+mod text;
 mod timing;
 mod tools;
 mod toplevel;

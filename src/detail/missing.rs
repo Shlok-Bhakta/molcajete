@@ -252,6 +252,7 @@ impl MidSentence for String {
         match self.as_str() {
             "Today" => "today".into(),
             "Tomorrow" => "tomorrow".into(),
+            "Yesterday" => "yesterday".into(),
             other => format!("on {other}"),
         }
     }

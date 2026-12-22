@@ -12,6 +12,7 @@ use super::{GREEN, Home, LAVENDER, MOVE_TIME, OVERLAY, TEXT};
 use crate::{
     library::Item,
     motion::{self, Curve, Tween},
+    text::Tails,
 };
 
 /// How far a shelf's row moves as it comes in or goes, in 1080p units.
@@ -321,6 +322,7 @@ impl Home {
                         .overflow_hidden()
                         .line_height(gpui::relative(1.05))
                         .text_size(u(banner_size(&item.title, on)))
+                        .tails(u(banner_size(&item.title, on)))
                         // One word can only wrap by breaking it: it stays on
                         // its line, cut short if it still does not fit.
                         .when(!item.title.contains(char::is_whitespace), |name| name.whitespace_nowrap().text_ellipsis())
@@ -431,6 +433,7 @@ fn banner_size(title: &str, on: bool) -> f32 {
 /// long.
 fn name_face(title: &str, k: f32) -> AnyElement {
     let u = |x: f32| px(x * k);
+    let size = u(if super::view::text_width(title) > 16 { 30. } else { 40. });
     div()
         .size_full()
         .flex()
@@ -448,7 +451,8 @@ fn name_face(title: &str, k: f32) -> AnyElement {
                 .line_clamp(2)
                 .text_ellipsis()
                 .line_height(gpui::relative(1.05))
-                .text_size(u(if super::view::text_width(title) > 16 { 30. } else { 40. }))
+                .text_size(size)
+                .tails(size)
                 .text_color(rgb(TEXT))
                 .child(title.to_string()),
         )

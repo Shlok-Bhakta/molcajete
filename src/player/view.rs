@@ -2,6 +2,7 @@
 //! the next episode card, the starting card and the tracks panel.
 
 use super::*;
+use crate::text::Tails;
 
 /// How wide the video's title may be, in 1080p pixels.
 const TITLE_WIDTH: f32 = 940.;
@@ -66,11 +67,20 @@ fn ring(diameter: f32, fraction: f32, k: f32) -> impl IntoElement {
     arc_ring(diameter, 4., 0., fraction, TEXT, k)
 }
 
+/// Black over one end of its parent, `height` of it: `dark` from the edge
+/// (180 degrees for the top one, 0 for the bottom) until `held` of the way,
+/// and fading out from there. Two of them, one shorter, are dark behind the
+/// words and leave no line where the shade starts.
+fn shade(from: f32, height: f32, dark: f32, held: f32) -> gpui::Div {
+    let band = div().absolute().left_0().w_full().h(gpui::relative(height));
+    let band = if from == 0. { band.bottom_0() } else { band.top_0() };
+    band.bg(linear_gradient(from, linear_color_stop(hsla(0., 0., 0., dark), held), linear_color_stop(hsla(0., 0., 0., 0.), 1.)))
+}
+
 impl PlayerView {
     fn controls(&self, k: f32, now: Instant) -> AnyElement {
         let u = |x: f32| px(x * k);
         let black = hsla(0., 0., 0., 1.);
-        let clear = hsla(0., 0., 0., 0.);
         let shown = self.scrub.unwrap_or(self.position);
         let length = self.length();
         let fraction = |at: f64| if length > 0. { (at / length).clamp(0., 1.) as f32 } else { 0. };
@@ -156,16 +166,8 @@ impl PlayerView {
             .left_0()
             .size_full()
             // Shade top and bottom so the controls read over any picture.
-            .child(div().absolute().top_0().left_0().w_full().h(u(260.)).bg(linear_gradient(
-                180.,
-                linear_color_stop(hsla(0., 0., 0., 0.75), 0.),
-                linear_color_stop(clear, 1.),
-            )))
-            .child(div().absolute().bottom_0().left_0().w_full().h(u(440.)).bg(linear_gradient(
-                0.,
-                linear_color_stop(hsla(0., 0., 0., 0.88), 0.),
-                linear_color_stop(clear, 1.),
-            )))
+            .child(div().absolute().top_0().left_0().w_full().h(u(420.)).child(shade(180., 1., 0.5, 0.35)).child(shade(180., 0.8, 0.6, 0.)))
+            .child(div().absolute().bottom_0().left_0().w_full().h(u(500.)).child(shade(0., 1., 0.6, 0.35)).child(shade(0., 0.88, 0.7, 0.)))
             .child(
                 div()
                     .absolute()
@@ -182,6 +184,7 @@ impl PlayerView {
                             .line_height(u(76.))
                             .text_color(rgb(TEXT))
                             .line_clamp(2)
+                            .tails(u(60.))
                             .text_ellipsis()
                             .child(self.media.title.clone()),
                     )

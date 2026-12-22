@@ -9,6 +9,7 @@ use super::{
     view::{SUBTEXT, TEXT, color},
     *,
 };
+use crate::text::Tails;
 
 impl Requests {
     pub(super) fn quality_popup_nav(&mut self, nav: Nav) -> Outcome {
@@ -44,7 +45,7 @@ impl Requests {
         let u = |x: f32| px(x * k);
         let how = if stream { "Stream" } else { "Download" };
         let rows = QUALITIES.iter().map(|(name, about, _)| (name.to_string(), about.to_string())).chain([("Cancel".to_string(), String::new())]);
-        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).child(format!("{how} {}", details.title)))
+        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).tails(u(52.)).child(format!("{how} {}", details.title)))
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child("In which size?"))
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(rows.enumerate().map(|(index, (name, about))| {
                 let focused = index == choice;

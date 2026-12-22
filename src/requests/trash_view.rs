@@ -7,6 +7,7 @@ use super::{
     view::{OVERLAY, RED, Right, SUBTEXT, TEXT, color, message, row},
 };
 use crate::trash::{self, Entry, Kind};
+use crate::text::Tails;
 
 /// Things in the trash on screen at once, under the "Empty" row.
 const SHOWN: usize = 4;
@@ -90,7 +91,7 @@ impl Requests {
             },
         };
         let choices = what.choices();
-        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).child(heading))
+        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).tails(u(52.)).child(heading))
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(about))
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(choices.iter().enumerate().map(|(index, label)| {
                 let focused = index == choice;
