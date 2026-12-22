@@ -20,6 +20,10 @@ pub struct Media {
     /// changes when the picture does.
     #[serde(default)]
     pub still_tag: Option<String>,
+    /// Its title's logo, an episode's or season's its show's: whose it is,
+    /// and its tag.
+    #[serde(default)]
+    pub logo: Option<(String, String)>,
     /// The file on this machine, when Jellyfin knows it; played directly.
     pub path: Option<String>,
     pub resume_ticks: u64,
@@ -246,6 +250,10 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
     // picture (a poster, for movies) is cut down to 16:9 as a last resort.
     let still_tag = own("Primary");
     let primary = still_tag.clone().map(|own| (id.clone(), "Primary", Some(own)));
+    let logo = match own("Logo") {
+        Some(own) => Some((id.clone(), own)),
+        None => item["ParentLogoItemId"].as_str().map(String::from).zip(tag(&item["ParentLogoImageTag"])),
+    };
     let art = Art { tile: thumb.or_else(|| backdrop.clone()).or(primary), hero: backdrop };
     let tile = art.tile.as_ref().and_then(|picture| tile(picture, token, download));
     let hero = art.hero.as_ref().and_then(|(owner, kind, tag)| self::picture(owner, kind, tag.as_deref(), 1920, token, download));
@@ -285,6 +293,7 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         tile,
         hero,
         still_tag,
+        logo: logo.filter(|(owner, _)| safe_id(owner)),
         path: item["Path"].as_str().map(String::from),
         resume_ticks,
         progress,
@@ -301,6 +310,12 @@ pub(super) fn tile((owner, kind, tag): &ImageRef, token: Option<&str>, download:
 /// Downloads a tile picture left out when the item was read.
 pub fn fetch_tile(session: &Session, media: &Media) -> Option<PathBuf> {
     tile(media.art.tile.as_ref()?, Some(&session.token), true)
+}
+
+/// The logo `logo` names (`Media::logo`), as a details page has it:
+/// downloaded if it is not kept yet and there is a `token` to ask with.
+pub fn fetch_logo((owner, tag): &(String, String), token: Option<&str>) -> Option<PathBuf> {
+    picture(owner, "Logo", Some(tag), 800, token, token.is_some())
 }
 
 /// Downloads a background picture left out when the item was read.

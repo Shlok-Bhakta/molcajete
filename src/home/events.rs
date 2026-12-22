@@ -78,15 +78,19 @@ impl Home {
                     self.set_media_shelves(media, false);
                     // A remembered tile had no way to fetch its background.
                     self.want_hero();
+                    self.want_logos();
                 }
             }
             Event::Library(media) => {
                 crate::timing::note(|| "libraries in".into());
                 self.set_media_shelves(media, true);
                 self.want_hero();
+                self.want_logos();
                 self.on_libraries(cx);
             }
             Event::Pictures(pictures) => self.apply_pictures(pictures),
+            // Drawn again with it.
+            Event::Logo => {}
             Event::Found(asked, result) => self.on_found(asked, result),
             Event::FoundMore(asked, found) => self.on_found_more(asked, found),
             Event::MorePictures(asked, pictures) => self.on_more_pictures(asked, pictures),

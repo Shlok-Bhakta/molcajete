@@ -51,7 +51,7 @@ impl Home {
                     .overflow_hidden()
                     .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
                     .children((!notice.detail.is_empty()).then(|| {
-                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).truncate().child(format!("{}{hint}", notice.detail))
+                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).line_height(gpui::relative(1.25)).line_clamp(2).text_ellipsis().child(format!("{}{hint}", notice.detail))
                     })),
             );
         Some(card.top(u(top)).right(u(right)).into_any_element())
@@ -161,11 +161,11 @@ impl Render for Home {
         let leaving = self.ribbon.leaving(now);
         // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
         // focused one in the middle.
-        // A game's logo or a title on two lines stands taller than one line
+        // A logo or a title on two lines stands taller than one line
         // of title: a name fewer, so the last is not under it.
         let tall = {
             let focused = self.focused();
-            focused.game.as_ref().is_some_and(|game| logo::shown(&game.id).is_some()) || text_width(&focused.title) > 22
+            logo::of(focused).is_some() || text_width(&focused.title) > 22
         };
         let room = if tall { NAMES_SHOWN - 1 } else { NAMES_SHOWN };
         let shown = room.min(self.shelves.len());
@@ -251,11 +251,11 @@ impl Render for Home {
                 .child(other.name.clone())
         }));
 
-        // A game shows its own logo, when it has one that reads. Long
+        // A game, show or movie shows its own logo, when it has one that reads. Long
         // titles wrap onto two smaller lines rather than running across
         // the picture.
         let long_title = text_width(&focused.title) > 22;
-        let title = match focused.game.as_ref().and_then(|game| logo::shown(&game.id)) {
+        let title = match logo::of(focused) {
             Some(logo) => logo.view(k),
             // Two lines at most, cut short past that: a title of hundreds
             // of letters would otherwise fill the screen over the shelves.

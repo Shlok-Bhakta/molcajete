@@ -384,6 +384,7 @@ impl Home {
             tile: None,
             hero: None,
             still_tag: None,
+            logo: None,
             path: None,
             resume_ticks: 0,
             progress: None,

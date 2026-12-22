@@ -1,5 +1,5 @@
-//! A Steam game's own title logo, shown over its picture in place of its
-//! name, the way Steam's own library does.
+//! A Steam game's own title logo, or a show's or movie's from Jellyfin, shown
+//! over its picture in place of its name, the way Steam's own library does.
 //!
 //! Each logo is made ready once, off the interface thread: the empty border
 //! Steam's logos often have is cut away (so the logo lines up with the line
@@ -9,13 +9,18 @@
 //! the Jellyfin details page.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        mpsc::{self, Sender},
+    },
 };
 
+use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, ObjectFit, div, img, prelude::*, px};
 
+use super::{Event, Home};
 use crate::{jellyfin, library};
 
 /// The largest a logo is drawn, in the screen's 1920 by 1080 units. A wide
@@ -66,21 +71,31 @@ impl Logo {
     }
 }
 
-/// What is known about each game's logo: where it came from (so a new one
-/// from Steam is noticed), and the logo, or none.
-type Known = HashMap<String, ((PathBuf, u64), Option<Logo>)>;
+/// What is known about each logo, by its game's or show's id: where it came
+/// from and its version (so a new one is noticed), and the logo, or none.
+type Known = HashMap<String, ((PathBuf, String), Option<Logo>)>;
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 
-/// Game `id`'s logo, if it has been made ready. Never touches the disk, so
-/// it is fine to call while drawing.
+/// The logo of game, show or movie `id`, if it has been made ready. Never
+/// touches the disk, so it is fine to call while drawing.
 pub(super) fn shown(id: &str) -> Option<Logo> {
     KNOWN.lock().ok()?.as_ref()?.get(id)?.1.clone()
+}
+
+/// The logo to show for `item`, if it has one ready.
+pub(super) fn of(item: &library::Item) -> Option<Logo> {
+    let show = || item.media.as_ref()?.logo.as_ref().map(|(owner, _)| owner);
+    shown(item.game.as_ref().map(|game| &game.id).or_else(show)?)
 }
 
 /// Makes game `id`'s logo ready from `source`, or notes it has none it can
 /// use. True when that changed. Call it off the interface thread.
 pub(super) fn prepare(id: &str, source: Option<PathBuf>) -> bool {
-    let source = source.and_then(|path| Some((path.clone(), age(&path)?)));
+    prepare_version(id, source.and_then(|path| Some((path.clone(), age(&path)?.to_string()))))
+}
+
+/// `prepare`, from a picture and what tells it from an earlier one.
+fn prepare_version(id: &str, source: Option<(PathBuf, String)>) -> bool {
     let known = || KNOWN.lock().ok().and_then(|known| known.as_ref()?.get(id).cloned());
     let before = known();
     let Some(source) = source else {
@@ -91,12 +106,69 @@ pub(super) fn prepare(id: &str, source: Option<PathBuf>) -> bool {
     if before.as_ref().is_some_and(|(seen, _)| *seen == source) {
         return false;
     }
-    let logo = make(id, &source.0, source.1);
+    let logo = make(id, &source.0, &source.1);
     let changed = before.is_none_or(|(_, old)| old != logo);
     if let Ok(mut known) = KNOWN.lock() {
         known.get_or_insert_with(HashMap::new).insert(id.to_string(), (source, logo));
     }
     changed
+}
+
+/// The logos of shows and movies wanted now, first ones first, and the
+/// sign-in to download them with.
+pub(super) type Wanted = (Vec<(String, String)>, Option<String>);
+
+/// Starts the thread that makes the logos of shows and movies ready, as focus
+/// comes near them. Only the newest list matters: focus has moved on from an
+/// older one. `Event::Logo` says when there is a new one to show.
+pub(super) fn follow(events: UnboundedSender<Event>) -> Sender<Wanted> {
+    let (want, wanted) = mpsc::channel::<Wanted>();
+    let started = std::thread::Builder::new().name("logos".into()).spawn(move || {
+        while let Ok(mut now) = wanted.recv() {
+            while let Ok(newer) = wanted.try_recv() {
+                now = newer;
+            }
+            let mut left: VecDeque<(String, String)> = now.0.into();
+            while let Some(logo) = left.pop_front() {
+                if let Some(path) = jellyfin::fetch_logo(&logo, now.1.as_deref())
+                    && prepare_version(&logo.0, Some((path, logo.1)))
+                    && events.unbounded_send(Event::Logo).is_err()
+                {
+                    return;
+                }
+                while let Ok(newer) = wanted.try_recv() {
+                    (left, now.1) = (newer.0.into(), newer.1);
+                }
+            }
+        }
+    });
+    if let Err(error) = started {
+        eprintln!("molcajete: no logos of shows and movies: {error}");
+    }
+    want
+}
+
+impl Home {
+    /// Asks for the logos of what has focus and of what is next to it, so
+    /// they are ready as focus gets there.
+    pub(super) fn want_logos(&self) {
+        let near = |shelf: usize, from: usize, to: usize| {
+            let items = self.shelves.get(shelf).map(|shelf| shelf.items.as_slice()).unwrap_or(&[]);
+            items.iter().take(to).skip(from)
+        };
+        let at = self.item[self.shelf];
+        let here = near(self.shelf, at, at + 4).chain(near(self.shelf, at.saturating_sub(2), at));
+        let beside = [self.shelf + 1, self.shelf.wrapping_sub(1)].into_iter().filter_map(|shelf| Some((shelf, *self.item.get(shelf)?)));
+        let mut logos: Vec<(String, String)> = Vec::new();
+        for item in here.chain(beside.flat_map(|(shelf, at)| near(shelf, at, at + 1))) {
+            if let Some(logo) = item.media.as_ref().and_then(|media| media.logo.clone()).filter(|logo| !logos.contains(logo)) {
+                logos.push(logo);
+            }
+        }
+        if !logos.is_empty() {
+            let _ = self.logos.send((logos, self.jellyfin.as_ref().map(|session| session.token.clone())));
+        }
+    }
 }
 
 fn age(path: &Path) -> Option<u64> {
@@ -105,7 +177,7 @@ fn age(path: &Path) -> Option<u64> {
 
 /// Reads the logo at `source`, and makes (or finds, from an earlier
 /// run) the shadowed copy.
-fn make(id: &str, source: &Path, age: u64) -> Option<Logo> {
+fn make(id: &str, source: &Path, version: &str) -> Option<Logo> {
     let picture = image::ImageReader::open(source).ok()?.with_guessed_format().ok()?.decode().ok()?;
     if !jellyfin::is_light_logo(&picture) {
         return None;
@@ -120,7 +192,9 @@ fn make(id: &str, source: &Path, age: u64) -> Option<Logo> {
 
     let dir = PathBuf::from(std::env::var_os("HOME")?).join(".cache/molcajete/logos");
     // The number after "logo" changes with the look, so old ones are not reused.
-    let path = dir.join(format!("logo1-{id}-{age}.png"));
+    // Jellyfin's tags are letters and digits; nothing else goes in a name.
+    let version: String = version.chars().filter(char::is_ascii_alphanumeric).take(64).collect();
+    let path = dir.join(format!("logo1-{id}-{version}.png"));
     if !path.exists() {
         use image::{GrayImage, Luma, Rgba, RgbaImage, imageops};
         let logo = imageops::crop_imm(&picture, left, top, width, height).to_image();
