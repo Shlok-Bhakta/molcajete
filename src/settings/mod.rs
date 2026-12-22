@@ -241,6 +241,12 @@ impl Settings {
         matches!(self.popup, Some(Popup::Text { .. }))
     }
 
+    /// Whether a picture is being tried: its question stays until it is
+    /// answered or runs out.
+    pub fn trying_picture(&self) -> bool {
+        matches!(self.popup, Some(Popup::Trial { .. }))
+    }
+
     /// Whether the page should repaint often (about 15 times a second,
     /// from the home screen's timer): the graphs scroll, and a picture
     /// trial counts down.
@@ -268,10 +274,17 @@ impl Settings {
     fn close(&mut self) -> Outcome {
         if self.closing.is_none() {
             sound::play(Sound::Back);
+            self.leave();
+        }
+        Outcome::Close
+    }
+
+    /// Fades away, from wherever on it, with no sound of its own.
+    pub fn leave(&mut self) {
+        if self.closing.is_none() {
             self.closing = Some(Instant::now());
             self.stop();
         }
-        Outcome::Close
     }
 
     /// Something every so often: a picture trial that ran out goes back.

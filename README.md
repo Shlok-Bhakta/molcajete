@@ -821,7 +821,7 @@ a dry one, so none of them can act on the TV's own copy.
 | A, Enter | Open |
 | B, Escape | Back |
 | Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
-| Select + Start together | Back here from anywhere, Steam included; things keep running |
+| Select + Start together | Back here from anywhere, Steam included; things keep running. Here already: out of any page, to the start of the Home row |
 | X on a running tile | Close that game or app |
 | X on a show, movie or episode | Mark it watched or not, or start it over next time |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |

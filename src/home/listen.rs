@@ -152,7 +152,11 @@ impl Home {
                 None => self.toggle_quick(cx),
             }
         } else if go_home {
+            let home_already = self.home_in_front() && !self.video_takes_presses(cx);
             self.come_home(cx);
+            if home_already {
+                self.back_to_start(cx);
+            }
         } else {
             let video = self.video_takes_presses(cx);
             let front = Front {
@@ -168,6 +172,42 @@ impl Home {
                 PressFor::Nobody => {}
             }
         }
+    }
+
+    /// Home asked for with the home screen already in front: out of whatever
+    /// pages are open on it, to the start of the Home row.
+    fn back_to_start(&mut self, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
+        if self.snooze(cx) || self.settings.as_ref().is_some_and(crate::settings::Settings::trying_picture) {
+            return;
+        }
+        let open = self.quick_in_front() || self.settings.is_some() || self.requests.is_some() || self.detail.is_some() || self.search.is_some();
+        if self.quick_in_front() {
+            self.put_quick_away();
+        }
+        if let Some(page) = self.settings.as_mut() {
+            page.leave();
+        }
+        if let Some(page) = self.requests.as_mut() {
+            page.leave();
+        }
+        if let Some(page) = self.detail.as_mut() {
+            page.close_now();
+        }
+        // The keyboard goes with it.
+        self.put_search_away(cx);
+        let before = (self.shelf, self.item[self.shelf]);
+        (self.shelf, self.item[0]) = (0, 0);
+        let moved = before != (0, 0);
+        if moved {
+            self.focus_moved(before, cx);
+        }
+        if open {
+            sound::play(Sound::Back);
+        } else if moved {
+            sound::play(if before.0 != 0 { Sound::Shelf } else { Sound::Move });
+        }
+        cx.notify();
     }
 
     /// Brings the home screen forward over whatever is in front, which goes

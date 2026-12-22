@@ -226,11 +226,7 @@ impl Home {
         let after = (self.shelf, self.item[self.shelf]);
         if after != before {
             sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
-            self.previous = Some(before);
-            self.moved_at = Instant::now();
-            self.want_hero();
-            self.want_logos();
-            self.read_ahead_later(cx);
+            self.focus_moved(before, cx);
         } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) {
             sound::play(Sound::Bump);
         }
@@ -240,5 +236,15 @@ impl Home {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The focus went from `before` to where it is now: glides there, and
+    /// asks for what the tile it is on needs.
+    pub(super) fn focus_moved(&mut self, before: (usize, usize), cx: &mut Context<Self>) {
+        self.previous = Some(before);
+        self.moved_at = Instant::now();
+        self.want_hero();
+        self.want_logos();
+        self.read_ahead_later(cx);
     }
 }
