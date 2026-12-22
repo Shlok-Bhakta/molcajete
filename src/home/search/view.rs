@@ -119,7 +119,7 @@ impl Home {
             .gap(u(40.))
             .child(div().flex_none().text_size(u(56.)).text_color(rgb(TEXT)).child(search.scope.title()))
             .child(field)
-            .child(div().flex_none().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()));
+            .child(div().flex_none().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(crate::clock::now()));
 
         // Each tile is 16:9 inside its 6 padding and 4 ring, like on the home screen.
         let gap = 28.;

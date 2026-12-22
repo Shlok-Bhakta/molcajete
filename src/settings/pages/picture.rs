@@ -46,6 +46,7 @@ impl Settings {
                 .sub("Dims after 10 minutes with nobody there and nothing playing, and later goes black")
                 .icon(Icon::Moon),
         );
+        rows.push(Row::new(Key::FullDay, "24-hour clock", Kind::Toggle(crate::clock::full_day())).icon(Icon::Clock));
         rows.push(
             Row::new(Key::Messages, "Messages from apps", Kind::Toggle(crate::messages::enabled()))
                 .sub("What Discord or the browser has to say, over games too. Never over a video")

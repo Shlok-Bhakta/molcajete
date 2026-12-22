@@ -689,7 +689,7 @@ impl Render for Bar {
                     })),
             )
             .child(div().px(u(8.)).child(link))
-            .child(div().px(u(12.)).text_size(u(28.)).text_color(rgb(TEXT)).child(corner::clock()))
+            .child(div().px(u(12.)).text_size(u(28.)).text_color(rgb(TEXT)).child(crate::clock::now()))
     }
 }
 

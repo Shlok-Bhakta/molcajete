@@ -27,7 +27,7 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, Context, Div, Window, div, hsla, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
-use super::{talking::Show, Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
+use super::{talking::Show, Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, corner, sleep};
 use crate::{
     icons::{self, Button},
     input::Nav,
@@ -915,7 +915,7 @@ impl Home {
                     .justify_between()
                     .items_end()
                     .child(div().text_size(u(52.)).text_color(rgb(TEXT)).child("Quick settings"))
-                    .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock())),
+                    .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(crate::clock::now())),
             )
             .child(
                 div()
@@ -1142,7 +1142,7 @@ impl Home {
                 let sub = self.sleep.left(now).map(|left| {
                     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) + left.as_secs();
                     let what = if tv { "TV off" } else { "Sleeps" };
-                    format!("{what} at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
+                    format!("{what} at {} · {} left", crate::clock::at(unix as i64), sleep::left_words(left))
                 });
                 let after = self.sleep.after_video().then(|| if tv { "The TV goes off when it ends" } else { "Sleeps when it ends" }.to_string());
                 let sub = sub.or(after).or_else(|| tv.then(|| "Turns the TV off after a while".into()));

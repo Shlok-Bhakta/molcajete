@@ -333,6 +333,10 @@ impl Settings {
                 sound::play(Sound::Select);
                 comfort::choose(comfort::size(), !on);
             }
+            Key::FullDay => {
+                sound::play(Sound::Select);
+                prefs::save_full_day(!on);
+            }
             Key::Messages => {
                 sound::play(Sound::Select);
                 prefs::save_messages(!on);

@@ -332,7 +332,7 @@ impl Home {
                         .text_size(px(64. * k))
                         .text_color(rgb(OVERLAY))
                         .opacity(time * 0.6)
-                        .child(corner::clock())
+                        .child(crate::clock::now())
                 }))
                 .into_any_element(),
         )

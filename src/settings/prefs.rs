@@ -31,6 +31,8 @@ pub struct Prefs {
     /// Openings are skipped by themselves, and when the next episode starts.
     pub skip_openings: bool,
     pub next_episode: Next,
+    /// The time is written 19:42, not 7:42.
+    pub full_day: bool,
     /// Other apps' messages are shown (home/told.rs).
     pub messages: bool,
 }
@@ -48,6 +50,7 @@ impl Default for Prefs {
             even_volume: false,
             skip_openings: false,
             next_episode: Next::default(),
+            full_day: false,
             messages: true,
         }
     }
@@ -87,6 +90,7 @@ pub fn apply() {
     crate::home::rest::set_left_alone(prefs.left_alone);
     comfort::set(prefs.subtitle_size, prefs.even_volume);
     comfort::set_episodes(prefs.skip_openings, prefs.next_episode);
+    crate::clock::set_full_day(prefs.full_day);
     crate::messages::set_enabled(prefs.messages);
 }
 
@@ -114,6 +118,11 @@ pub fn save_episodes(skips: bool, next: Next) {
         prefs.skip_openings = skips;
         prefs.next_episode = next;
     });
+}
+
+pub fn save_full_day(on: bool) {
+    crate::clock::set_full_day(on);
+    change(|prefs| prefs.full_day = on);
 }
 
 pub fn save_messages(on: bool) {

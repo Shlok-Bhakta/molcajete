@@ -37,7 +37,7 @@ use std::{
 
 use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
-use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse, clock};
+use super::{Event, Home, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, browse};
 use crate::{
     grab::Dir,
     icons::{self, Button, Part},
