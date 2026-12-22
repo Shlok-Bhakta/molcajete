@@ -1,10 +1,12 @@
 //! The audio and subtitle tracks picked for a show, so its next episode
 //! starts with them too: English audio stays English, subtitles turned off
-//! stay off. Kept per series in `~/.local/state/molcajete/tracks.json`.
+//! stay off. A movie keeps its own, for the evening it is finished on. Kept
+//! by series or movie in `~/.local/state/molcajete/tracks.json`.
 //!
 //! Tracks are matched by language, then by title and whether they are
-//! forced, never by mpv's track number, which can differ between files. A
-//! movie, or a show whose tracks were never touched, is left to mpv.
+//! forced, never by mpv's track number, which can differ between files. One
+//! whose tracks were never touched is left to mpv, but for a dub made for
+//! another country (`jellyfin/dubs.rs`).
 
 use std::{
     collections::HashMap,
@@ -15,7 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jellyfin::Track;
+use crate::jellyfin::{Media, Track};
 
 /// A track as it was picked: what to look for in the next file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,7 +89,7 @@ fn base(code: &str) -> &str {
 
 /// Whether two language codes name the same language: `en`, `eng` and
 /// `ENG` do, and so do `fre` and `fra`, and `pt-BR` and `por`.
-fn same_language(a: &str, b: &str) -> bool {
+pub fn same_language(a: &str, b: &str) -> bool {
     let (a, b) = (base(a), base(b));
     a.eq_ignore_ascii_case(b) || crate::player::language_codes(a).is_some_and(|codes| codes.contains(&b.to_lowercase().as_str()))
 }
@@ -206,7 +208,7 @@ fn save(path: &Path, choices: &HashMap<String, Choice>) -> std::io::Result<()> {
     crate::library::write_atomic(path, |temp| std::fs::write(temp, text))
 }
 
-/// Every show's choices, read from the file the first time they are needed.
+/// Every show's and movie's choices, read from the file the first time they are needed.
 static CHOICES: Mutex<Option<HashMap<String, Choice>>> = Mutex::new(None);
 
 fn with_choices<T>(then: impl FnOnce(&mut HashMap<String, Choice>, Option<&Path>) -> T) -> T {
@@ -216,15 +218,26 @@ fn with_choices<T>(then: impl FnOnce(&mut HashMap<String, Choice>, Option<&Path>
     then(choices, path.as_deref())
 }
 
-/// What was picked for a show, if anything.
-pub fn for_series(series: &str) -> Option<Choice> {
-    with_choices(|choices, _| choices.get(series).cloned())
+/// What a video's picks are kept under: its show, or the movie itself.
+fn kept_under(media: &Media) -> Option<&str> {
+    match media.kind.as_str() {
+        "Episode" => media.series_id.as_deref(),
+        "Movie" => Some(&media.id),
+        _ => None,
+    }
 }
 
-/// Notes a pick from the tracks panel for a show, and saves it.
-pub fn remember(series: &str, pick: &Pick) {
+/// What was picked for a video's show, or for the movie, if anything.
+pub fn made_for(media: &Media) -> Option<Choice> {
+    let key = kept_under(media)?;
+    with_choices(|choices, _| choices.get(key).cloned())
+}
+
+/// Notes a pick from the tracks panel, and saves it.
+pub fn remember(media: &Media, pick: &Pick) {
+    let Some(key) = kept_under(media) else { return };
     with_choices(|choices, path| {
-        pick.apply(choices.entry(series.to_string()).or_default());
+        pick.apply(choices.entry(key.to_string()).or_default());
         if let Some(path) = path
             && let Err(error) = save(path, choices)
         {
@@ -239,6 +252,18 @@ mod tests {
 
     fn track(id: i64, audio: bool, lang: Option<&str>, title: Option<&str>, forced: bool, selected: bool) -> Track {
         Track { id, audio, title: title.map(String::from), lang: lang.map(String::from), channels: None, forced, selected }
+    }
+
+    #[test]
+    fn a_show_shares_its_picks_and_a_movie_keeps_its_own() {
+        let read = |item: serde_json::Value| crate::jellyfin::media(&item, None, false).unwrap();
+        let episode = read(json!({ "Id": "item", "Type": "Episode", "Name": "One", "SeriesId": "show", "SeriesName": "Show" }));
+        assert_eq!(kept_under(&episode), Some("show"));
+        let movie = read(json!({ "Id": "item", "Type": "Movie", "Name": "Film" }));
+        assert_eq!(kept_under(&movie), Some("item"));
+        // A clip is nothing to remember, nor is an episode of nothing.
+        assert_eq!(kept_under(&Media { kind: "Video".into(), ..movie }), None);
+        assert_eq!(kept_under(&Media { series_id: None, ..episode }), None);
     }
 
     fn want(lang: Option<&str>, title: Option<&str>, forced: bool) -> Wanted {

@@ -439,8 +439,16 @@ pub fn play(session: Session, media: Media, on_event: impl Fn(u64, PlayerEvent) 
         // A video read from a network mount is a stream: downloads make way.
         crate::requests::giving_way::playing(playback, &source);
         let start = media.resume_ticks / 10_000_000;
-        // The tracks last picked for this show, if any (choices.rs).
-        let choice = media.series_id.as_deref().filter(|_| media.kind == "Episode").and_then(crate::choices::for_series);
+        // The tracks last picked for this show or movie, if any
+        // (choices.rs). With no sound picked, English rather than a dub
+        // made for another country.
+        let mut choice = crate::choices::made_for(&media);
+        if choice.as_ref().is_none_or(|choice| choice.audio.is_none())
+            && let Some(english) = super::dubs::english_instead(&session, &media)
+        {
+            let subtitles = choice.and_then(|choice| choice.subtitles).or(english.subtitles);
+            choice = Some(crate::choices::Choice { audio: english.audio, subtitles });
+        }
         let picks = choice.as_ref().map(crate::choices::options).unwrap_or_default();
         let options = file_options(start, &media.title, &picks);
         let video = Video { playback, entry: None, start: start as f64, chapters: media.chapters.clone(), choice, reports, on_event: on_event.clone() };
