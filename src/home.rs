@@ -156,6 +156,8 @@ struct Notice {
     /// machine slept can be told from one put up after (`sleep_tick`).
     since_boot: Duration,
     shown: Presence,
+    /// Said while a game or an app was in front: shown over it (over.rs).
+    over: bool,
 }
 
 /// The Quick Connect code as drawn: kept while it fades away.
@@ -501,7 +503,11 @@ impl Home {
         follow(key_moves, cx, Home::keyboard_key);
 
         let (events, event_stream) = unbounded();
-        follow(event_stream, cx, Home::on_event);
+        follow(event_stream, cx, |this, event, cx| {
+            this.on_event(event, cx);
+            // A notice over a game comes up as it is heard.
+            this.sync_over(cx);
+        });
 
         // Downloads slow down while a game runs or a video streams.
         crate::requests::giving_way::start();
@@ -686,16 +692,16 @@ impl Home {
                 (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Presence::entering_at(motion::ENTER, motion::LEAVE, now))
             }
         };
-        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, since_boot: sleep::since_boot(), shown });
+        let over = !self.screen.home_in_front();
+        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, since_boot: sleep::since_boot(), shown, over });
     }
 
     /// The corner's news, and a notice for a controller running low.
     fn on_status(&mut self, status: status::Status, cx: &mut Context<Self>) {
-        // Said only where it can be seen: on the home screen, or in a
-        // video's controls. Over a game, the browser or YouTube it would be
-        // behind them and still count as said; it waits, and is said on
-        // coming back. (Not before the window watcher has looked, either.)
-        let home_shown = self.screen.active.as_ref().is_some_and(|window| window.app_id == windows::HOME_APP_ID);
+        // Said only where it can be seen: on the home screen, over a game or
+        // an app (over.rs), or in a video's controls. (Not before the window
+        // watcher has looked.)
+        let home_shown = self.screen.active.as_ref().is_some_and(|_| !self.screen.player_in_front());
         // A video counts once the compositor says mpv is in front, and while
         // its controls can show the message.
         let (video, card) = self
@@ -736,6 +742,11 @@ impl Home {
         self.status = status;
     }
 
+    /// What the sleep timer does at its end here.
+    fn timer_ends(&self) -> sleep::Ends {
+        sleep::Ends::when(self.sleep_answer.load(Ordering::Relaxed) == quick::SLEEP_OFF, crate::tv::paired())
+    }
+
     /// The sleep timer, a few times a second: the last minute's notice,
     /// then sleep.
     fn sleep_tick(&mut self, cx: &mut Context<Self>) {
@@ -756,9 +767,10 @@ impl Home {
             cx.notify();
         }
         // Set before logind said this machine may not sleep: at its end it
-        // would only stop the video. It is called off as soon as that is known.
-        let refused = self.sleep_answer.load(Ordering::Relaxed) == quick::SLEEP_OFF;
-        if refused && self.sleep.left(Instant::now()).is_some() {
+        // would only stop the video. It is called off as soon as that is
+        // known, unless there is a TV to turn off instead.
+        let ends = self.timer_ends();
+        if ends == sleep::Ends::Nothing && self.sleep.left(Instant::now()).is_some() {
             self.sleep.choose(0, Instant::now());
             self.notify("Sleep timer off", "This machine's settings don't allow sleep", LAVENDER);
             return;
@@ -772,17 +784,18 @@ impl Home {
         match self.sleep.tick(Instant::now()) {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {
-                self.notify("Going to sleep in a minute", "Press any button for 15 more minutes", LAVENDER);
+                let what = if ends == sleep::Ends::TvOff { "The TV goes off in a minute" } else { "Going to sleep in a minute" };
+                self.notify(what, "Press any button for 15 more minutes", LAVENDER);
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
-                        view.say("Going to sleep in a minute · any button for 15 more");
+                        view.say(format!("{what} · any button for 15 more"));
                         view.show();
                         cx.notify();
                     });
                 }
             }
             sleep::Step::Sleep => {
-                self.notify("Going to sleep", "", LAVENDER);
+                self.notify(if ends == sleep::Ends::TvOff { "Turning the TV off" } else { "Going to sleep" }, "", LAVENDER);
                 self.go_to_sleep(cx);
             }
         }
@@ -814,8 +827,9 @@ impl Home {
             return; // Already running this one.
         }
         let version = status.short_version().to_string();
-        if !status.fresh {
-            // Old news: no notice, but a newer installed version still counts.
+        // Old news is not said again, nor any in the middle of a game.
+        if !status.fresh || !self.screen.home_in_front() {
+            // No notice, but a newer installed version still counts.
             self.restart_pending = status.state == State::Ready && running.is_some();
             return;
         }

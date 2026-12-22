@@ -77,9 +77,11 @@ machine. Everything under "Planned" is not written yet.
   controller that reports one, and the sleep timer while it runs. The
   network and batteries are read every 20 seconds. A controller at 15% or
   less gets a notice once, and again at 5%; charging it resets that, and an
-  update's restart does not say it again. It is said where it can be seen:
-  on the home screen, or in a video's controls. Over a game, the browser,
-  Discord or YouTube it waits, and is said at the next read after coming back.
+  update's restart does not say it again.
+- Notices (that, a game that finished downloading, sleep in a minute) come
+  up wherever you are: on the home screen, over a game or an app, or in a
+  video's controls. An update is not news in the middle of a game, and is
+  not said there.
   `MOLCAJETE_PREVIEW_PADS="Xbox Wireless Controller:12,DualSense:80+"` makes
   up controllers for screenshots (`+` means charging).
 
@@ -137,17 +139,18 @@ drawn on a see-through layer that is only open meanwhile.
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
-  more minutes, also in a game or another app, where the notice cannot be
-  seen. When it runs
+  more minutes, also in a game or another app (where the press goes to the game
+  as well). When it runs
   out, a playing video is stopped first, so Jellyfin keeps its place, and
   the machine sleeps. If the machine sleeps another way while the timer
-  runs, the timer is off when it wakes.
+  runs, the timer is off when it wakes. On a machine that may not sleep,
+  the timer turns the TV off instead, once one is connected.
 - **Turn off TV**, once a TV is connected (Settings > TV): the TV goes off
   and this machine stays on. Any button on a controller turns it back on.
 - **All settings** opens the Settings page, and **Sleep now** sleeps after a
   second A. Where the machine's configuration forbids sleep (logind's
-  `CanSuspend` is "no" or "na"), Sleep now and the sleep timer say Off
-  instead and cannot be set; a timer set before that was known is called
+  `CanSuspend` is "no" or "na"), there is no Sleep now, and no sleep timer
+  either without a TV to turn off; one set before that was known is called
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
@@ -705,6 +708,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_KEYS` | *dry*: presses for that keyboard: `right,down,press` |
 | `PREVIEW_OPENING` | *dry*: the tile with this title shown as opening, nothing started |
 | `PREVIEW_CAST` | *dry*: a phone casting this query |
+| `PREVIEW_TV` | *dry*: as though a TV were connected; it is never spoken to |
 | `PREVIEW_SLEEP` | *dry*: the sleep timer running with this many seconds left |
 | `PREVIEW_PANIC` | *dry*: a crash this many seconds in, `0` at once |
 

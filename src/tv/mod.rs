@@ -173,6 +173,8 @@ pub fn start() {
 pub fn ask(ask: Ask) {
     if let Some(asks) = ASKS.get() {
         let _ = asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(ask);
+    } else if crate::dry_launch() && matches!(ask, Ask::TurnOff(_)) {
+        eprintln!("molcajete: would turn the TV off");
     }
 }
 
@@ -202,9 +204,11 @@ pub fn changes() -> u64 {
 }
 
 /// Whether the TV is paired and this machine runs it: its rows show.
+/// A test copy never runs one, but can show what it would be like
+/// (`MOLCAJETE_PREVIEW_TV`).
 pub fn paired() -> bool {
     let status = status();
-    status.running && status.paired.is_some()
+    (status.running && status.paired.is_some()) || (crate::dry_launch() && std::env::var_os("MOLCAJETE_PREVIEW_TV").is_some())
 }
 
 /// Settings' TV section is up and shows the volume: it is read often.

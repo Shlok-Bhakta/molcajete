@@ -25,7 +25,7 @@ use std::{
 };
 
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{AnyElement, Context, Div, Window, div, hsla, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, Window, div, hsla, linear_color_stop, linear_gradient, prelude::*, px, rgb};
 
 use super::{Event, Home, Item, LAVENDER, MOVE_TIME, OVERLAY, RED, SUBTEXT, TEXT, clock, clock_at, corner, sleep};
 use crate::{
@@ -56,6 +56,8 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// heading and over its last line. More scroll.
 const ROWS_HEIGHT: f32 = 648.;
 const ROW_GAP: f32 = 10.;
+/// How tall the fade is where rows are scrolled out.
+const FADE: f32 = 56.;
 /// The panel untouched for this long has been left open, not left in use.
 const LEFT_OPEN: Duration = Duration::from_secs(10 * 60);
 
@@ -196,7 +198,12 @@ impl Quick {
         if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
             rows.push(Row::HeadsetMic);
         }
-        rows.push(Row::Timer);
+        // A machine whose settings don't allow sleep has no use for either
+        // row, but its timer can turn the TV off instead.
+        let sleeps = self.sleep.load(Ordering::Relaxed) != SLEEP_OFF;
+        if sleeps || self.tv {
+            rows.push(Row::Timer);
+        }
         if let Some(over) = &self.over {
             if !over.types {
                 rows.push(Row::Keyboard);
@@ -215,7 +222,9 @@ impl Quick {
         if self.tv {
             rows.push(Row::TurnOffTv);
         }
-        rows.push(Row::SleepNow);
+        if sleeps {
+            rows.push(Row::SleepNow);
+        }
         rows
     }
 
@@ -653,11 +662,6 @@ impl Home {
                         // A goes round; left and right stop at the ends.
                         // A and a fresh press go round; a held one stops at the end.
                         let next = crate::input::cycle(current as usize, count as usize, nav != Nav::Left, self.repeating && nav != Nav::Select) as i32;
-                        // On a machine that may not sleep, a timer would only
-                        // stop the video and then fail: any press turns a
-                        // running one off, and none turns one on.
-                        let sleep_off = quick.sleep.load(Ordering::Relaxed) == SLEEP_OFF;
-                        let next = if sleep_off { 0 } else { next };
                         if next == current {
                             sound::play(Sound::Bump);
                         } else {
@@ -872,9 +876,17 @@ impl Home {
                     // Wider than the rows on the left, so the focus mark
                     // beside them is not cut off with what scrolls out.
                     .child(
-                        div().h(u(ROWS_HEIGHT)).ml(u(-48.)).pl(u(48.)).overflow_hidden().child(
-                            div().relative().top(u(-scroll)).flex().flex_col().gap(u(ROW_GAP)).children(row_views),
-                        ),
+                        div()
+                            .relative()
+                            .h(u(ROWS_HEIGHT))
+                            .ml(u(-48.))
+                            .pl(u(48.))
+                            .overflow_hidden()
+                            .child(div().relative().top(u(-scroll)).flex().flex_col().gap(u(ROW_GAP)).children(row_views))
+                            // More rows above or below fade out rather than
+                            // being cut through.
+                            .children((scroll > 0.).then(|| fade(180., k).top_0()))
+                            .children((scroll < rows_tall(&heights) - ROWS_HEIGHT).then(|| fade(0., k).bottom_0())),
                     ),
             )
             .child(icons::line([Button::B.into(), "or".into(), Button::Home.into(), "to close".into()], u(26.), rgb(OVERLAY)));
@@ -895,7 +907,6 @@ impl Home {
     fn quick_row(&self, row: Row, focused: bool, moved: f32, k: f32) -> (Div, f32) {
         let u = |x: f32| px(x * k);
         let quick = self.quick.as_ref().expect("the panel is open");
-        let sleep_off = quick.sleep.load(Ordering::Relaxed) == SLEEP_OFF;
         let hue = LAVENDER;
         let words = if focused { rgb(TEXT) } else { rgb(TEXT).opacity(0.66) };
         let tone = if focused { rgb(hue) } else { rgb(TEXT).opacity(0.6) };
@@ -1050,15 +1061,15 @@ impl Home {
                 };
                 ("Headset mic".into(), Some(sub.into()), switch(on, hue, k))
             }
-            Row::Timer if sleep_off && self.sleep.choice() == 0 => {
-                ("Sleep timer".into(), Some("This machine's settings don't allow sleep".to_string()), text("Off".into()))
-            }
             Row::Timer => {
                 let now = Instant::now();
+                let tv = self.timer_ends() == sleep::Ends::TvOff;
                 let sub = self.sleep.left(now).map(|left| {
                     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) + left.as_secs();
-                    format!("Sleeps at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
+                    let what = if tv { "TV off" } else { "Sleeps" };
+                    format!("{what} at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
                 });
+                let sub = sub.or_else(|| tv.then(|| "Turns the TV off after a while".into()));
                 ("Sleep timer".into(), sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
             }
             Row::Keyboard => ("Keyboard".into(), Some("Or Select + Y".into()), more()),
@@ -1074,12 +1085,7 @@ impl Home {
             }
             Row::Settings => ("All settings".into(), None, more()),
             Row::TurnOffTv => ("Turn off TV".into(), None, more()),
-            Row::SleepNow if sleep_off => {
-                ("Sleep now".into(), Some("This machine's settings don't allow it".to_string()), text("Off".into()))
-            }
             Row::SleepNow => {
-                // A press before logind answered may have started the
-                // confirmation: with sleep off it is not shown.
                 confirming = quick.confirming(Row::SleepNow);
                 if confirming {
                     hint = Some(["Press".into(), Button::A.into(), "again to sleep".into()]);
@@ -1120,7 +1126,11 @@ impl Home {
 impl Home {
     /// Puts the machine to sleep, off the interface thread. If it cannot
     /// (this machine's configuration can forbid sleep), a notice says so.
+    /// Where it is known not to sleep, the TV goes off instead.
     pub(super) fn suspend(&self) {
+        if self.timer_ends() == sleep::Ends::TvOff {
+            return crate::tv::ask(crate::tv::Ask::TurnOff(None));
+        }
         let events = self.events.clone();
         std::thread::spawn(move || {
             if let Err(error) = power::sleep() {
@@ -1199,20 +1209,39 @@ fn switch(on: bool, hue: u32, k: f32) -> Div {
         .child(div().absolute().top(u(7.)).left(u(if on { 38. } else { 8. })).size(u(22.)).rounded_full().bg(tone))
 }
 
+/// Black fading to clear over the rows' edge, from the side at `angle`.
+fn fade(angle: f32, k: f32) -> Div {
+    let black = hsla(0., 0., 0., 1.);
+    div()
+        .absolute()
+        .left_0()
+        .w_full()
+        .h(px(FADE * k))
+        .bg(linear_gradient(angle, linear_color_stop(black, 0.), linear_color_stop(black.opacity(0.), 1.)))
+}
+
+/// How tall rows of `heights` are together, with `ROW_GAP` between.
+fn rows_tall(heights: &[f32]) -> f32 {
+    heights.iter().sum::<f32>() + ROW_GAP * heights.len().saturating_sub(1) as f32
+}
+
 /// How far to scroll rows `heights` tall (with `ROW_GAP` between), from
 /// `scroll`, so the one `at` is all in view: as little as that takes.
 fn scroll_to(scroll: f32, heights: &[f32], at: usize) -> f32 {
-    let total = heights.iter().sum::<f32>() + ROW_GAP * heights.len().saturating_sub(1) as f32;
+    let total = rows_tall(heights);
     let top: f32 = heights.iter().take(at).map(|height| height + ROW_GAP).sum();
     let bottom = top + heights.get(at).copied().unwrap_or(0.);
-    let scroll = scroll.clamp(0., (total - ROWS_HEIGHT).max(0.));
-    if top < scroll {
-        top
-    } else if bottom > scroll + ROWS_HEIGHT {
-        bottom - ROWS_HEIGHT
+    let most = (total - ROWS_HEIGHT).max(0.);
+    let scroll = scroll.clamp(0., most);
+    // Clear of the fade at either edge, unless it is the last there.
+    let to = if top - FADE < scroll {
+        top - FADE
+    } else if bottom + FADE > scroll + ROWS_HEIGHT {
+        bottom + FADE - ROWS_HEIGHT
     } else {
         scroll
-    }
+    };
+    to.clamp(0., most)
 }
 
 /// Sets the latest level wanted (`set`) until the panel closes.

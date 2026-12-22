@@ -94,7 +94,7 @@ impl Home {
         let now = Instant::now();
         let timer = self.sleep.left(now).map(|left| {
             let tone = if self.sleep.warning() { YELLOW } else { SUBTEXT };
-            div().text_size(u(28.)).text_color(rgb(tone)).child(format!("Sleep in {}", sleep::left_words(left)))
+            div().text_size(u(28.)).text_color(rgb(tone)).child(format!("{} in {}", if self.timer_ends() == sleep::Ends::TvOff { "TV off" } else { "Sleep" }, sleep::left_words(left)))
         });
         div()
             .flex()

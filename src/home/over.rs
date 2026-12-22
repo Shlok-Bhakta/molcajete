@@ -1,6 +1,7 @@
 //! What the home screen shows over a game or an app: quick settings
-//! (Select + Home) and the volume as it changes (Select with up or down).
-//! Both are drawn in one see-through layer above every window, open only
+//! (Select + Home), the volume as it changes (Select with up or down), and
+//! notices (a controller running low, a game downloaded, sleep in a
+//! minute). All are drawn in one see-through layer above every window, open only
 //! while there is something on it, that never takes the keyboard and lets
 //! every click through. The controllers are the panel's while it is up
 //! (`sync_pads`), so nothing pressed there reaches the game.
@@ -57,11 +58,12 @@ pub(super) struct OverView {
 impl Render for OverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
-        let (quick, level) = self.home.update(cx, |home, _| {
+        let (quick, level, notice) = self.home.update(cx, |home, _| {
             let quick = if home.quick_over() { home.quick_view(window, k, 0., 0.) } else { None };
-            (quick, home.level_view(window, k))
+            let notice = if home.notice_over() { home.notice_view(window, k, 0., 0.) } else { None };
+            (quick, home.level_view(window, k), notice)
         });
-        if quick.is_none() && level.is_none() {
+        if quick.is_none() && level.is_none() && notice.is_none() {
             // Faded away: the layer goes, unless something came meanwhile.
             let home = self.home.clone();
             window.defer(cx, move |window, cx| {
@@ -71,7 +73,7 @@ impl Render for OverView {
                 }
             });
         }
-        div().size_full().font_family("Patrick Hand").children(quick).children(level)
+        div().size_full().font_family("Patrick Hand").children(quick).children(notice).children(level)
     }
 }
 
@@ -82,8 +84,15 @@ impl Home {
         self.quick.as_ref().is_some_and(Quick::is_over)
     }
 
+    /// Whether a notice is up over a game or an app. Not over a video of
+    /// ours, whose controls say what matters, nor one said on the home
+    /// screen just before something opened.
+    pub(super) fn notice_over(&self) -> bool {
+        self.notice.as_ref().is_some_and(|notice| notice.over) && !self.screen.home_in_front() && !self.screen.player_in_front()
+    }
+
     fn over_wanted(&self) -> bool {
-        self.quick_over() || self.level.is_some()
+        self.quick_over() || self.level.is_some() || self.notice_over()
     }
 
     /// Opens the layer if there is something to show on it. It closes
