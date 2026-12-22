@@ -98,6 +98,9 @@ fn stage(alone: Duration, minute: Duration, sound: bool, game: bool) -> Stage {
     }
 }
 
+/// A key this soon after the screen came back is the one that woke it.
+const WOKE: Duration = Duration::from_millis(400);
+
 /// The shelves dim by themselves, and turn over pictures nobody sees after
 /// this many minutes: black then, whatever can be heard.
 const SHELVES: u32 = 60;
@@ -136,11 +139,13 @@ pub(super) struct Rest {
     left: Option<Instant>,
     /// Nothing can be drawn over apps here.
     broken: bool,
+    /// When the screen last came back.
+    woken: Option<Instant>,
 }
 
 impl Default for Rest {
     fn default() -> Self {
-        Rest { stage: Stage::Awake, shade: Tween::new(0., WAKE), seat: None, sound: None, asking: false, tv_off: None, left: None, broken: false }
+        Rest { stage: Stage::Awake, shade: Tween::new(0., WAKE), seat: None, sound: None, asking: false, tv_off: None, left: None, broken: false, woken: None }
     }
 }
 
@@ -180,6 +185,9 @@ impl Home {
     pub(super) fn on_seat(&mut self, idle: bool, cx: &mut Context<Self>) {
         self.rest.seat = idle.then(Instant::now);
         if !idle {
+            if self.shelves_woken() {
+                self.rest.woken = Some(Instant::now());
+            }
             if self.shelves_in_front() {
                 self.last_input = Instant::now();
                 cx.notify();
@@ -199,10 +207,23 @@ impl Home {
             // The shelves come back from their own dimming as well: the
             // press that woke the screen went no further than input.rs.
             self.last_input = Instant::now();
+            self.rest.woken = Some(Instant::now());
             self.rest.set(Stage::Awake, Instant::now());
             self.sync_pads();
             cx.notify();
         }
+    }
+
+    /// Whether a keyboard's key only wakes the screen, or the shelves, as a
+    /// button does. The compositor may have said just before that someone is
+    /// there again.
+    pub(super) fn key_wakes(&mut self, cx: &mut Context<Self>) -> bool {
+        self.touched(cx);
+        if self.shelves_woken() {
+            self.rest.woken = Some(Instant::now());
+            cx.notify();
+        }
+        self.rest.woken.is_some_and(|at| at.elapsed() < WOKE)
     }
 
     pub(super) fn on_sounding(&mut self, sound: bool) {

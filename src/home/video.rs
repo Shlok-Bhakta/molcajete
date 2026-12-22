@@ -2,11 +2,37 @@
 //! the picture, the presses while it plays, the made-up playback for
 //! screenshots, and what changes when it stops.
 
+use std::sync::Mutex;
+
 use super::*;
 
 /// With nothing pressed for this many minutes, the next episode waits to be
 /// asked for: someone fell asleep, or left.
 const STILL_WATCHING: u32 = 180;
+
+/// A timeline's picture: of which video, and where.
+type Scene = (String, jellyfin::Trickplay, f64);
+
+/// The one asked for last, and whether somebody is at one.
+#[derive(Default)]
+pub(super) struct Scenes(Mutex<(Option<Scene>, bool)>);
+
+impl Scenes {
+    /// Whether nobody is at one: whoever asks is then to be, until there is
+    /// no `next`.
+    fn ask(&self, scene: Scene) -> bool {
+        let mut inner = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.0 = Some(scene);
+        !std::mem::replace(&mut inner.1, true)
+    }
+
+    fn next(&self) -> Option<Scene> {
+        let mut inner = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let next = inner.0.take();
+        inner.1 = next.is_some();
+        next
+    }
+}
 
 impl Home {
     /// Starts playing, with the controls window over the picture.
@@ -48,7 +74,7 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
-        self.video_asked = self.launches;
+        self.video_asked = Some(self.launches);
         self.aside = None;
         self.sleep.playing(&media.kind);
         let then = self.after_video_words();
@@ -231,7 +257,7 @@ impl Home {
         match *pointed {
             // The second click of the two that started it.
             player::Pointed::Pause if handle.read(cx).is_ok_and(PlayerView::just_started) => {}
-            player::Pointed::Pause => jellyfin::player_command(serde_json::json!(["cycle", "pause"])),
+            player::Pointed::Pause => self.pause_video(cx),
             player::Pointed::To(at) => {
                 jellyfin::player_command(serde_json::json!(["seek", at, "absolute+exact"]));
                 let _ = handle.update(cx, |view, _, cx| {
@@ -256,8 +282,12 @@ impl Home {
     pub(super) fn video_key(&mut self, key: jellyfin::VideoKey, held: bool, cx: &mut Context<Self>) {
         match key {
             // What the on-screen keyboard types is text, not commands.
-            _ if self.keyboard.is_some() => {}
-            jellyfin::VideoKey::Press(nav) => self.on_pad(nav, held, cx),
+            _ if self.keyboard.is_some() || self.key_wakes(cx) => {}
+            jellyfin::VideoKey::Press(nav) => {
+                // Not the buttons, which are the mouse's then.
+                self.set_mouse(false, cx);
+                self.on_pad(nav, held, cx);
+            }
             jellyfin::VideoKey::Pause => self.pause_video(cx),
         }
     }
@@ -265,16 +295,25 @@ impl Home {
     /// A key that does nothing but pause, or play on: not "Skip opening",
     /// whatever A would do. Quick settings over the video stays up.
     pub(super) fn pause_video(&mut self, cx: &mut Context<Self>) {
-        self.on_pointed(&player::Pointed::Pause, cx);
+        self.last_input = Instant::now();
+        let starting = self.player.is_none_or(|handle| handle.read(cx).map_or(true, |view| view.starting()));
+        if !self.snooze(cx) && !starting {
+            jellyfin::player_command(serde_json::json!(["cycle", "pause"]));
+        }
     }
 
-    /// Asks for the picture there, for the timeline.
+    /// Asks for the picture there, for the timeline. One at a time, and then
+    /// the last one asked for: dragged along a film it asks for dozens a
+    /// second, each on a sheet of a hundred to be fetched and cut up.
     fn picture_at(&self, media: &jellyfin::Media, at: f64) {
-        if let (Some(session), Some(trickplay)) = (self.jellyfin.clone(), media.trickplay.clone()) {
-            let (id, events) = (media.id.clone(), self.events.clone());
+        let (Some(session), Some(trickplay)) = (self.jellyfin.clone(), media.trickplay.clone()) else { return };
+        let (scenes, events) = (self.scenes.clone(), self.events.clone());
+        if scenes.ask((media.id.clone(), trickplay, at)) {
             std::thread::spawn(move || {
-                if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
-                    let _ = events.unbounded_send(Event::Preview(id, at, path));
+                while let Some((id, trickplay, at)) = scenes.next() {
+                    if let Some(path) = jellyfin::preview(&session, &id, &trickplay, at) {
+                        let _ = events.unbounded_send(Event::Preview(id, at, path));
+                    }
                 }
             });
         }
@@ -644,5 +683,24 @@ fn player_window_options(screen: Size<Pixels>) -> WindowOptions {
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_the_pictures_asked_for_only_the_last_is_made() {
+        let trickplay = jellyfin::Trickplay { width: 320, tile_width: 320, tile_height: 180, columns: 10, rows: 10, count: 700, interval: 10. };
+        let scenes = Scenes::default();
+        let ask = |at: f64| scenes.ask(("film".into(), trickplay.clone(), at));
+        assert_eq!([ask(10.), ask(20.), ask(30.)], [true, false, false]);
+        assert_eq!(scenes.next().map(|(.., at)| at), Some(30.));
+        // Asked for while that one is made, and nobody else is to start.
+        assert!(!ask(40.));
+        assert_eq!(scenes.next().map(|(.., at)| at), Some(40.));
+        assert!(scenes.next().is_none());
+        assert!(ask(50.));
     }
 }

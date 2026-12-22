@@ -4,7 +4,7 @@
 //! Nothing is done here but to the controls; the rest is said to the home
 //! screen (home/video.rs).
 
-use gpui::{EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point};
+use gpui::{EventEmitter, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point};
 
 use super::*;
 
@@ -95,6 +95,8 @@ impl PlayerView {
             view.show();
             cx.notify();
         }))
+        // Back in the window it is somewhere else, which is not moving it.
+        .on_mouse_exit(cx.listener(|view, _: &MouseExitEvent, _, _| view.mouse.at = None))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|view, _: &MouseUpEvent, _, cx| {

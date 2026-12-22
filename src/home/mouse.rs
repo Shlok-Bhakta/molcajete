@@ -7,7 +7,7 @@
 //! The TV's session draws no pointer. While one of those that are a mouse
 //! moves (plugged.rs) it is told to (`sync_pointer`), whatever is in front.
 
-use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent};
+use gpui::{MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent};
 
 use super::*;
 use crate::{
@@ -110,6 +110,8 @@ impl Home {
     pub(super) fn mouse(home: Entity<Home>) -> impl IntoElement + use<> {
         let told = move |window: &mut Window| {
             listen(window, &home, |home, event: &MouseMoveEvent, _, cx| home.mouse_moved(event, cx));
+            // Back in the window it is somewhere else, which is not moving it.
+            listen(window, &home, |home, _: &MouseExitEvent, _, _| home.pointed.at = None);
             listen(window, &home, |home, event: &MouseDownEvent, _, cx| {
                 let spot = spot::under(event.position);
                 match event.button {
@@ -145,6 +147,12 @@ impl Home {
     /// A mouse plugged in has moved, or a key of a keyboard's that means the
     /// same over anything was pressed.
     pub(super) fn on_plugged(&mut self, done: Plugged, cx: &mut Context<Self>) {
+        if matches!(done, Plugged::Home | Plugged::Play) && self.key_wakes(cx) {
+            return;
+        }
+        if done == Plugged::Home && self.keyboard.is_some() {
+            self.close_keyboard(cx);
+        }
         match done {
             Plugged::Moved => self.mouse_used(),
             // The apps menu, as on any desktop.
@@ -243,10 +251,11 @@ impl Home {
         }
     }
 
-    /// Which page or panel is in front.
-    fn shown(&self) -> [bool; 6] {
+    /// Which page or panel is in front, and whether a second press is asked
+    /// for: two clicks close together are not both of those.
+    fn shown(&self) -> [bool; 8] {
         let page = self.detail.as_ref().is_some_and(Detail::is_open);
-        [self.quick_in_front(), self.settings_in_front(), self.requests_in_front(), page, self.search_in_front(), self.panel_in_front()]
+        [self.quick_in_front(), self.settings_in_front(), self.requests_in_front(), page, self.search_in_front(), self.panel_in_front(), self.quick_asks(), self.closing_asked.is_some()]
     }
 
     fn clicked(&mut self, spot: Option<Spot>, cx: &mut Context<Self>) {

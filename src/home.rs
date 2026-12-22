@@ -376,8 +376,11 @@ pub struct Home {
     /// start only undoes the latest.
     launches: u64,
     /// `launches` as the video was asked for: with none since, a window that
-    /// opens over it was asked for before (aside.rs).
-    video_asked: u64,
+    /// opens over it was asked for before (aside.rs). None after a phone's
+    /// cast, which is for in front.
+    video_asked: Option<u64>,
+    /// The timeline's pictures (video.rs).
+    scenes: Arc<video::Scenes>,
     /// A Steam game's start waiting on its last run (apps.rs).
     steam: apps::SteamPending,
     /// Whether the press being handled came from a keyboard; whether Enter
@@ -603,7 +606,10 @@ impl Home {
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
         follow(crate::seat::watch(rest::seat_after()), cx, Home::on_seat);
-        follow(crate::plugged::watch(), cx, Home::on_plugged);
+        // Not by a copy being tried out: the TV's hears the same keys.
+        if !crate::test_copy() {
+            follow(crate::plugged::watch(), cx, Home::on_plugged);
+        }
         follow(update::watch(), cx, Home::on_update);
 
         // Repaint twice a second (a few times while the idle pan runs):
@@ -720,7 +726,8 @@ impl Home {
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
-            video_asked: 0,
+            video_asked: None,
+            scenes: Arc::default(),
             steam: Default::default(),
             from_keys: false,
             enter_down: false,

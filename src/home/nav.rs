@@ -23,6 +23,11 @@ impl Home {
         // `dispatch_key_event`). So whether Enter was already down is
         // told here, and its key-up (view.rs) clears it.
         self.enter_held = nav == Nav::Select && std::mem::replace(&mut self.enter_down, true);
+        // The on-screen keyboard types with the pads: what wakes the screen
+        // never got as far as this.
+        if self.keyboard.is_none() && self.key_wakes(cx) {
+            return;
+        }
         // Enter (Start on the keyboard) finishes a Settings text box.
         if self.keyboard.is_some() && self.settings_typing() && nav == Nav::Select {
             return self.settings_nav(nav, cx);
