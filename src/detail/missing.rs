@@ -194,6 +194,12 @@ fn fill(schedule: &Schedule, series: &str, list: &mut Vec<Episode>) {
             && let Some(name) = schedule.name_of(season, number)
         {
             episode.name = name.to_string();
+            // And over the video while it plays.
+            let code = format!("S{season}:E{number}");
+            if let Some(rest) = episode.media.line.strip_prefix(&code) {
+                let rest = rest.strip_prefix(&format!("  ·  Episode {number}")).unwrap_or(rest);
+                episode.media.line = format!("{code}  ·  {name}{rest}");
+            }
         }
         if episode.overview.is_empty()
             && let Some(planned) = schedule.episodes.iter().find(|planned| planned.season == season && planned.number == number)
@@ -287,6 +293,7 @@ mod tests {
             row,
             [(8, "Hemp and Folk Religion", false), (9, "Problems Accumulate", true), (10, "The Western Capital", false), (11, "The Banquet", true), (12, "Episode 12", true)]
         );
+        assert_eq!(list[0].media.line, "S3:E8  ·  Hemp and Folk Religion");
         assert_eq!(list[0].overview, "Maomao goes west.");
         assert!(is_missing(&list[1].media.id) && !is_missing(&list[0].media.id));
         assert_eq!(list[3].missing.unwrap().sonarr, 89);

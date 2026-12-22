@@ -468,8 +468,9 @@ impl PlayerView {
         if lacks && !on {
             hints.push((&[crate::icons::Button::Y][..], "English when it's out"));
         }
-        // At most this many rows show; the list scrolls to keep the focus in view.
-        let fits = 9;
+        // At most this many rows show, so the panel ends above the bottom of
+        // the screen; the list scrolls to keep the focus in view.
+        let fits = if lacks { 8 } else { 9 };
         let column = |index: usize, heading: &str| {
             let rows = self.column(index);
             let count = rows.len();
@@ -517,7 +518,7 @@ impl PlayerView {
                         )
                 }))
                 .children((count > first + fits).then(|| {
-                    div().px(u(52.)).text_size(u(24.)).text_color(rgb(OVERLAY)).child("…")
+                    div().px(u(52.)).text_size(u(24.)).text_color(rgb(SUBTEXT)).child(format!("{} more", count - first - fits))
                 }))
         };
         Some(

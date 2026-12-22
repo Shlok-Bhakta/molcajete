@@ -318,7 +318,9 @@ no English sound says so in the tracks panel, and Y there switches its show
 to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
 kind of subtitles, and subtitles turned off stay off, also after a restart
-(`~/.local/state/molcajete/tracks.json`). A film keeps its own. With nothing
+(`~/.local/state/molcajete/tracks.json`). An episode that does not have the
+sound picked (a new one, before its dub) has subtitles in that language even
+if they were turned off. A film keeps its own picks. With nothing
 picked, a file made for another country (a SpongeBob that starts in German, an
 American film in Italian) starts in English if it has it, without the dub's
 subtitles; Japanese, and whatever else a title was made in, is left as it is

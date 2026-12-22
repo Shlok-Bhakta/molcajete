@@ -930,5 +930,11 @@ mod tests {
         assert_eq!(track_label(&track(false, Some("eng"), Some("English [Forced]"), None, true)), "English [Forced]");
         assert_eq!(track_label(&track(false, Some("und"), None, None, false)), "Track 3");
         assert_eq!(track_label(&track(false, Some("tlh"), None, None, false)), "TLH");
+        // Tags with a region, as the streaming services' files have.
+        assert_eq!(track_label(&track(true, Some("ja-JP"), None, Some(2), false)), "Japanese  ·  Stereo");
+        assert_eq!(track_label(&track(false, Some("en-US"), Some("English (CC)"), None, false)), "English (CC)");
+        assert_eq!(track_label(&track(false, Some("pt-BR"), None, None, false)), "Portuguese  ·  Brazil");
+        // Whoever made the file is not a kind of English.
+        assert_eq!(track_label(&track(true, Some("eng"), Some("GalaxyTV - small excellence!"), Some(6), false)), "English  ·  5.1");
     }
 }

@@ -184,6 +184,17 @@ pub(super) fn list(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
 }
 
+/// Which episode an item is: "S1:E7  ·  Its Name". Without the name where
+/// Jellyfin has only the file's, before the episode's own details arrive.
+fn episode_line(item: &Value, name: &str) -> String {
+    let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
+        (Some(season), Some(number)) => format!("S{season}:E{number}"),
+        (None, Some(number)) => format!("E{number}"),
+        _ => return name.to_string(),
+    };
+    if name.is_empty() || looks_like_a_file(name) { code } else { format!("{code}  ·  {name}") }
+}
+
 /// Reads one item. With `download` false, pictures not yet in the cache are
 /// left out (and can be fetched later from `Media::art`), so long lists read
 /// quickly.
@@ -197,11 +208,7 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         // the same S1:E7 form as the details page.
         "Episode" => (
             item["SeriesName"].as_str().unwrap_or(&name).to_string(),
-            match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
-                (Some(season), Some(number)) => format!("S{season}:E{number}  ·  {name}"),
-                (None, Some(number)) => format!("E{number}  ·  {name}"),
-                _ => name.clone(),
-            },
+            episode_line(item, &name),
         ),
         "Series" => (
             name.clone(),
@@ -519,12 +526,7 @@ pub fn search(session: &Session, term: &str, library: Option<&str>) -> Result<Ve
                     found.tile = tile(&still, token, false);
                     found.art.tile = Some(still);
                 }
-                let code = match (item["ParentIndexNumber"].as_u64(), item["IndexNumber"].as_u64()) {
-                    (Some(season), Some(number)) => format!("S{season}:E{number}  ·  "),
-                    (None, Some(number)) => format!("E{number}  ·  "),
-                    _ => String::new(),
-                };
-                found.line = format!("{code}{}", item["Name"].as_str().unwrap_or(""));
+                found.line = episode_line(item, item["Name"].as_str().unwrap_or(""));
             }
             Some(found)
         })
@@ -698,6 +700,9 @@ mod tests {
         let episode = media(&item, None, false).unwrap();
         assert_eq!(episode.title, "Frieren");
         assert_eq!(episode.line, "S1:E6  ·  The Hero of the Village");
+        // Not its file's name, which is all there is at first.
+        let item = json!({"Id": "e7", "Type": "Episode", "Name": "The.Apothecary.Diaries.S03E11.The.Banquet", "SeriesName": "The Apothecary Diaries", "ParentIndexNumber": 3, "IndexNumber": 11});
+        assert_eq!(media(&item, None, false).unwrap().line, "S3:E11");
         let series = media(&json!({"Id": "s", "Type": "Series", "Name": "Frieren", "ProductionYear": 2023}), None, false).unwrap();
         assert_eq!((series.title.as_str(), series.line.as_str()), ("Frieren", "Series  ·  2023"));
         assert!(media(&json!({"Type": "Movie"}), None, false).is_none(), "no id, no tile");
