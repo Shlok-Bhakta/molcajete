@@ -21,11 +21,14 @@ pub struct Prefs {
     pub talking: Show,
     /// The screen dims with nobody there (home/rest.rs).
     pub rest: bool,
+    /// Minutes with nobody there before it goes off (home/rest.rs); 0 is
+    /// never.
+    pub left_alone: u32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true }
+        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true, left_alone: 0 }
     }
 }
 
@@ -60,6 +63,7 @@ pub fn apply() {
     crate::sound::set_enabled(prefs.sounds);
     crate::tv::set_choices(prefs.tv_wake, prefs.tv_with_sleep);
     crate::home::rest::set_enabled(prefs.rest);
+    crate::home::rest::set_left_alone(prefs.left_alone);
 }
 
 /// Changes one choice and keeps the others as saved.
@@ -90,6 +94,11 @@ pub fn save_rest(on: bool) {
     change(|prefs| prefs.rest = on);
 }
 
+pub fn save_left_alone(minutes: u32) {
+    crate::home::rest::set_left_alone(minutes);
+    change(|prefs| prefs.left_alone = minutes);
+}
+
 pub fn save_talking(show: Show) {
     change(|prefs| prefs.talking = show);
 }
@@ -106,7 +115,7 @@ mod tests {
         assert_eq!(parse(r#"{"sounds": false, "later": 3}"#), Prefs { sounds: false, ..Prefs::default() });
         // Kept from before the TV's choices: they start on.
         let old = parse(r#"{"sounds": false}"#);
-        assert!(old.tv_wake && old.tv_with_sleep && old.rest);
+        assert!(old.tv_wake && old.tv_with_sleep && old.rest && old.left_alone == 0);
         assert_eq!(parse(r#"{"talking": "everyone"}"#), Prefs { talking: Show::Everyone, ..Prefs::default() });
         assert_eq!(parse(r#"{"tv_wake": false}"#), Prefs { tv_wake: false, ..Prefs::default() });
     }

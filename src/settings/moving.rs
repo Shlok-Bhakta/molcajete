@@ -163,6 +163,7 @@ impl Settings {
                     power::set_charge_limit(&file, limit)
                 });
             }
+            Key::LeftAlone => prefs::save_left_alone(crate::home::rest::LEFT_CHOICES.get(to).copied().unwrap_or(0)),
             Key::Performance => {
                 let Some(mode) = power.performance_modes.get(to).cloned() else { return };
                 let words = power::performance_words(&mode);

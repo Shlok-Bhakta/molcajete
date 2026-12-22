@@ -86,6 +86,7 @@ impl Detail {
         let (Some(schedule), Some(series)) = (&self.schedule, self.series_id()) else { return };
         let Some(details) = self.details.as_mut() else { return };
         let focused = details.seasons.get(self.season).map(|season| season.id.clone());
+        let counted = jellyfin::seasons_fact(&details.seasons);
         details.seasons.retain(|season| !is_sonarr_season(&season.id));
         let here: Vec<u64> = details.seasons.iter().filter_map(|season| season_number(&season.name)).collect();
         let mut numbers: Vec<u64> = schedule.episodes.iter().map(|planned| planned.season).filter(|season| !here.contains(season)).collect();
@@ -97,6 +98,10 @@ impl Detail {
             details.seasons.insert(at, jellyfin::Season { id: id.clone(), name: format!("Season {number}") });
             let list: Vec<Episode> = schedule.missing(number, &[]).into_iter().filter_map(|planned| episode_for(&series, planned)).collect();
             self.episodes.insert(id, list);
+        }
+        // As many in the facts as there are tabs.
+        if let Some(fact) = details.facts.iter_mut().find(|fact| **fact == counted) {
+            *fact = jellyfin::seasons_fact(&details.seasons);
         }
         if let Some(at) = focused.and_then(|id| details.seasons.iter().position(|season| season.id == id)) {
             self.season = at;

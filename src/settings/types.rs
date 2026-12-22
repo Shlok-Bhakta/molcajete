@@ -119,6 +119,7 @@ pub enum Key {
     Battery,
     ChargeLimit,
     Performance,
+    LeftAlone,
     Sleep,
     Restart,
     TurnOff,

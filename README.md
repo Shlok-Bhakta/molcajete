@@ -81,7 +81,8 @@ machine. Everything under "Planned" is not written yet.
 - Left alone on the home screen, the picture starts a very slow pan and zoom
   after two minutes; after five the screen dims and the picture turns over
   to other shows' and games' pictures every minute and a half. Any input
-  brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
+  brings it all back. After an hour it goes black but for the time, as below.
+  `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
   With the TV off it is drawn only every ten seconds, so the machine rests
   too.
 - Anything else left up rests too: Big Picture, a page in the browser, the
@@ -92,6 +93,11 @@ machine. Everything under "Planned" is not written yet.
   video, or anything else that can be heard, is left alone, and so is a
   Discord call. Whatever wakes it does nothing else: the press is not the
   game's. "Rest the screen" in Settings > Picture turns it off.
+- "With nobody here" in Settings > Power turns it off after one, two or four
+  hours like that: the machine sleeps, or where it may not, the TV goes off.
+  A notice a minute before says so, and any button calls it off. Not over a
+  video, music or a Discord call. It starts out as "Stay on", because the
+  machine cannot tell whether the TV is showing something else by then.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
   `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound. After
   five minutes without one the sound output is let go of, so PipeWire and the
@@ -238,7 +244,8 @@ a device's battery stand quieter on the right.
   sleep timer and Turn off take the TV with them), Turn off the TV, and
   Forget this TV. Both switches start on. See [The TV](#the-tv).
 - **Power:** the battery, where charging stops, the laptop's performance
-  mode (MSI's msi-ec driver), sleep, restart and turn off (each asks first),
+  mode (MSI's msi-ec driver), going off with nobody here, sleep, restart and
+  turn off (each asks first),
   and restarting the home screen. The charge limit row says when the battery
   is not keeping to it: "Not working" if it is still charging above the
   limit, and, if it was fuller before the limit was set, that it stays there
@@ -698,9 +705,10 @@ TV a controller turned on with nothing more pressed for five minutes
 after goes off again (kept across a restart of the home screen, and tried
 until it is off), so a controller waking in a drawer, or a button held
 down in a bag, does not leave it on all night.
-Otherwise the TV is never turned off for being left alone: this machine
-cannot tell which input the TV shows, and it may be showing another
-box.
+Otherwise the TV is not turned off for being left alone unless "With
+nobody here" says so: this machine cannot tell which input the TV shows,
+and it may be showing another box. A TV turned on with its own remote
+counts as someone there.
 
 The pairing is kept in `~/.local/state/molcajete/tv.json`, readable only
 by this user. A test copy leaves the TV alone unless `MOLCAJETE_TEST_TV=1`

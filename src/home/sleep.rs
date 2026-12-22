@@ -58,12 +58,16 @@ pub struct SleepTimer {
     warned_at: Option<Instant>,
     /// When it last looked for a sleep (see `woke`), on both clocks.
     looked: Option<(Instant, Duration)>,
+    /// Started because nobody was there (rest.rs), not by anyone: a press
+    /// calls it off.
+    alone: bool,
 }
 
 impl SleepTimer {
     /// Starts the timer at `CHOICES[choice]` from `now`, or turns it off.
     pub fn choose(&mut self, choice: usize, now: Instant) {
         self.choice = choice.min(CHOICES.len() - 1);
+        self.alone = false;
         self.warned = false;
         self.warned_at = None;
         // A sleep before this does not count against it.
@@ -81,6 +85,18 @@ impl SleepTimer {
         self.warned_at = None;
         self.looked = None;
         self.ends = Some(now + left);
+    }
+
+    /// Nobody has been there for long enough: the last minute, now.
+    pub fn leave(&mut self, now: Instant) {
+        self.choose(0, now);
+        self.ends = Some(now + WARN);
+        self.alone = true;
+    }
+
+    /// Whether it runs because nobody was there.
+    pub fn left_alone(&self) -> bool {
+        self.ends.is_some() && self.alone
     }
 
     pub fn choice(&self) -> usize {
@@ -103,13 +119,14 @@ impl SleepTimer {
         self.warning() && self.warned_at.zip(pressed).is_some_and(|(warned, pressed)| pressed > warned)
     }
 
-    /// A button pressed in the last minute: a quarter of an hour more.
-    /// True when it did that, so the press does nothing else.
+    /// A button pressed in the last minute: a quarter of an hour more, or
+    /// off again where it ran because nobody was there. True when it did
+    /// that, so the press does nothing else.
     pub fn snooze(&mut self, now: Instant) -> bool {
         if !self.warning() {
             return false;
         }
-        self.ends = Some(now + SNOOZE);
+        self.ends = (!self.alone).then_some(now + SNOOZE);
         self.warned = false;
         self.warned_at = None;
         true
@@ -336,5 +353,23 @@ mod tests {
         assert_eq!(left_words(secs(120 * 60)), "2 h");
         assert_eq!(choice_words(0), "Off");
         assert_eq!(choice_words(5), "1 h 30 min");
+    }
+
+    #[test]
+    fn a_press_calls_it_off_when_it_ran_because_nobody_was_there() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::default();
+        timer.leave(start);
+        assert!(timer.left_alone() && timer.choice() == 0);
+        assert_eq!(timer.tick(start), Step::Warn);
+        assert!(timer.snooze(start + secs(5)));
+        assert_eq!((timer.left(start + secs(5)), timer.left_alone()), (None, false));
+        // Nobody there: it goes off. One set by hand after is its own.
+        timer.leave(start);
+        assert_eq!(timer.tick(start + secs(60)), Step::Sleep);
+        timer.choose(1, start);
+        assert!(!timer.left_alone());
+        assert!(timer.tick(start + secs(850)) == Step::Warn && timer.snooze(start + secs(850)));
+        assert_eq!(timer.left(start + secs(850)), Some(SNOOZE));
     }
 }

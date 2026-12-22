@@ -61,16 +61,37 @@ impl Settings {
         if !rows.is_empty() {
             rows.push(Row::new(Key::Heading("Turn off"), "Sleep, restart and turn off", Kind::Heading));
         }
+        let sleeps = !matches!(power.can_sleep.as_str(), "no" | "na");
         rows.push(
-            match power.can_sleep.as_str() {
-                "no" | "na" => Row::new(Key::Sleep, "Sleep", Kind::Info("Off".into())).sub("Turned off in this machine's configuration"),
-                _ => Row::new(Key::Sleep, "Sleep now", Kind::Action).sub("Any button wakes it"),
+            if sleeps {
+                Row::new(Key::Sleep, "Sleep now", Kind::Action).sub("Any button wakes it")
+            } else {
+                Row::new(Key::Sleep, "Sleep", Kind::Info("Off".into())).sub("Turned off in this machine's configuration")
             }
             .icon(Icon::Moon),
         );
         rows.push(Row::new(Key::Restart, "Restart", Kind::Action).icon(Icon::Restart));
         rows.push(Row::new(Key::TurnOff, "Turn off", Kind::Action).icon(Icon::Power));
         rows.push(Row::new(Key::RestartHome, "Restart the home screen", Kind::Action).sub("Games and apps keep running").icon(Icon::House));
+        if sleeps || crate::tv::paired() {
+            let choices = crate::home::rest::LEFT_CHOICES;
+            let options = choices.iter().map(|minutes| left_words(*minutes)).collect();
+            let at = choices.iter().position(|minutes| *minutes == crate::home::rest::left_alone()).unwrap_or(0);
+            rows.push(
+                Row::new(Key::LeftAlone, "With nobody here", Kind::Choose { options, at })
+                    .sub(if sleeps { "With nothing playing, it goes to sleep" } else { "With nothing playing, the TV goes off, whatever it shows" })
+                    .icon(if sleeps { Icon::Moon } else { Icon::Tv }),
+            );
+        }
         rows
+    }
+}
+
+/// What a choice of `rest::LEFT_CHOICES` does, in words.
+fn left_words(minutes: u32) -> String {
+    match minutes / 60 {
+        0 => "Stay on".into(),
+        1 => "Off after an hour".into(),
+        hours => format!("Off after {hours} hours"),
     }
 }
