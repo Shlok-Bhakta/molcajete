@@ -309,7 +309,9 @@ show at once as they were last time, kept per user in
 `~/.cache/molcajete/shelves-*.json`, and the server's answer replaces them.
 Until the server answers (Jellyfin still starting after a boot, say),
 choosing a tile on one of them, or Start there for its search, says
-Jellyfin isn't answering yet and asks it again at once.
+Jellyfin isn't answering yet and asks it again at once. A details page, a
+search or a page of the Add grid that could not be read says so and is read
+again every five seconds while it is up.
 Pictures are downloaded once into `~/.cache/molcajete/jellyfin`, each under
 the tag Jellyfin gives it, which changes with the picture: one changed on
 the server (a new episode's real still, another poster) is downloaded again.

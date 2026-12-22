@@ -154,8 +154,8 @@ pub(super) fn queue(service: Service, server: &servers::Server) -> Result<Vec<Do
 pub(super) fn sabnzbd(server: &servers::Server, mode: &str) -> Result<serde_json::Value, String> {
     let url = format!("{}/api?mode={mode}&output=json&limit=50&apikey={}", server.url, api::encode(&server.key));
     let response = api::agent().get(&url).call();
-    // A fixed message: the error could quote the address, key and all.
-    let mut response = response.map_err(|_| format!("Could not reach {}", server.url))?;
+    // A fixed error: the real one could quote the address, key and all.
+    let mut response = response.map_err(|_| api::no_answer(server, ureq::Error::ConnectionFailed))?;
     let status = response.status().as_u16();
     let body: serde_json::Value = response.body_mut().read_json().unwrap_or_default();
     // Fixed messages: SABnzbd's own could quote the address.
@@ -249,7 +249,7 @@ mod tests {
         // never the key.
         let url = answering(None);
         let error = sabnzbd_at(url.clone()).unwrap_err();
-        assert_eq!(error, format!("Could not reach {url}"));
+        assert_eq!(error, format!("No answer from {}", url.trim_start_matches("http://")));
         assert!(!error.contains(KEY));
     }
 }

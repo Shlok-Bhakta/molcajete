@@ -396,6 +396,8 @@ enum Event {
     /// Shows and movies for that question that are not in the library
     /// (Jellyseerr), and later their pictures by TMDB id.
     FoundMore(u64, Vec<crate::requests::api::Found>),
+    /// Time to ask question number so and so again: it failed.
+    SearchAgain(u64),
     MorePictures(u64, Vec<(u64, std::path::PathBuf)>),
     Failed(String),
     /// The server stopped accepting the sign-in while signed in.

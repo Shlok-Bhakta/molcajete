@@ -369,6 +369,16 @@ mod unreachable_tests {
     }
 }
 
+/// No answer from `server`, in words for the TV: which it was is said
+/// around it, where it should be is what may need putting right.
+pub fn no_answer(server: &Server, error: ureq::Error) -> String {
+    let at = server.url.split_once("://").map_or(server.url.as_str(), |(_, at)| at).trim_end_matches('/');
+    match error {
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => format!("No answer from {at}"),
+        other => redact(&format!("Could not ask {at}: {other}"), &server.key),
+    }
+}
+
 /// Calls the service with its key in the `X-Api-Key` header.
 pub fn call(server: &Server, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
     call_within(server, method, path, body, Duration::from_secs(8))
@@ -388,7 +398,7 @@ pub fn call_within(server: &Server, method: &str, path: &str, body: Option<Value
         ("DELETE", _) => agent.delete(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).call(),
         _ => agent.get(&url).config().timeout_global(Some(limit)).build().header("X-Api-Key", &server.key).header("Accept", "application/json").call(),
     };
-    let mut response = response.map_err(|error| redact(&format!("Could not reach {}: {error}", server.url), &server.key))?;
+    let mut response = response.map_err(|error| no_answer(server, error))?;
     let status = response.status().as_u16();
     let body: Value = response.body_mut().read_json().unwrap_or(Value::Null);
     if (200..300).contains(&status) { Ok(body) } else { Err(failure(server, status, &body)) }

@@ -20,6 +20,8 @@ pub const EPISODES_ACROSS: usize = 5;
 /// How often Jellyseerr is asked to look at Jellyfin again while a title's
 /// page waits for it to arrive.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// How long after a page that could not be read it is read again.
+const AGAIN: Duration = Duration::from_secs(5);
 /// Title pages open over one another (a similar title's, then one like
 /// that): past this many the oldest goes.
 const DEEPEST: usize = 12;
@@ -336,12 +338,13 @@ impl Requests {
         if self.pages.len() > DEEPEST {
             self.pages.remove(0);
         }
-        self.read_title(id, key, true);
+        self.read_title(id, key, true, Duration::ZERO);
     }
 
-    fn read_title(&mut self, id: u64, (kind, tmdb_id): Key, similar: bool) {
+    fn read_title(&mut self, id: u64, (kind, tmdb_id): Key, similar: bool, after: Duration) {
         let (server, send) = (self.jellyseerr(), self.send.clone());
         std::thread::spawn(move || {
+            std::thread::sleep(after);
             send(Update::Info(id, discover::info(&server, kind, tmdb_id).map(Box::new)));
             if similar && let Ok(list) = discover::similar(&server, kind, tmdb_id) {
                 send(Update::Similar(id, list));
@@ -353,7 +356,7 @@ impl Requests {
     pub(super) fn refresh_title(&mut self, key: Key) {
         let pages: Vec<u64> = self.pages.iter().filter(|page| page.key() == key && page.closing.is_none()).map(|page| page.id).collect();
         for id in pages {
-            self.read_title(id, key, false);
+            self.read_title(id, key, false, Duration::ZERO);
         }
     }
 
@@ -374,7 +377,7 @@ impl Requests {
             let server = self.jellyseerr();
             std::thread::spawn(move || discover::look_again(&server));
         }
-        self.read_title(id, key, false);
+        self.read_title(id, key, false, Duration::ZERO);
     }
 
     pub(super) fn on_info(&mut self, id: u64, result: Result<Box<Info>, String>) {
@@ -385,6 +388,9 @@ impl Requests {
                 // A page that has been read keeps what it shows.
                 if self.pages[at].info.is_none() {
                     self.pages[at].failed = Some(error);
+                    // For as long as the page is there with nothing on it.
+                    let key = self.pages[at].key();
+                    self.read_title(id, key, true, AGAIN);
                 }
                 return;
             }
