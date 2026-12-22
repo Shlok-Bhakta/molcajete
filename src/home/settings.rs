@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{AnyElement, Context, KeyDownEvent, Window};
 
-use super::{Event, Home, clock};
+use super::{Event, Home};
 use crate::{
     input::Nav,
     settings::{Outcome, Settings, Update},
@@ -124,7 +124,7 @@ impl Home {
 
     pub(super) fn settings_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
         let page = self.settings.as_mut()?;
-        let view = page.view(window, k, dx, dy, clock());
+        let view = page.view(window, k, dx, dy, crate::clock::now());
         if view.is_none() {
             self.settings = None;
         }

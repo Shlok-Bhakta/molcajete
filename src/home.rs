@@ -41,7 +41,6 @@ mod watching;
 
 pub(crate) use connect::qr_view;
 pub(crate) use corner::clock_over_art;
-use corner::{clock, clock_at};
 
 use std::{
     sync::{
@@ -1044,23 +1043,6 @@ mod clock_tests {
         assert_eq!(next_shelf(2, 5, true, true), 1);
         assert_eq!(next_shelf(2, 5, false, false), 3);
         assert_eq!(next_shelf(0, 1, true, true), 0);
-    }
-
-    #[test]
-    fn follows_daylight_saving() {
-        // US Pacific as a rule, so no zone files are needed. No other test
-        // reads the zone.
-        unsafe { std::env::set_var("TZ", "PST8PDT,M3.2.0,M11.1.0") };
-        // 2026-03-08 09:59 UTC is 1:59 standard time; a minute later the
-        // clocks have gone forward to 3:00.
-        assert_eq!(super::clock_at(1_772_963_940), "1:59");
-        assert_eq!(super::clock_at(1_772_964_000), "3:00");
-        // 2026-11-01 08:59 UTC is 1:59 daylight time; then back to 1:00.
-        assert_eq!(super::clock_at(1_793_523_540), "1:59");
-        assert_eq!(super::clock_at(1_793_523_600), "1:00");
-        // Noon and midnight read 12.
-        assert_eq!(super::clock_at(1_793_563_200), "12:00");
-        assert_eq!(super::clock_at(1_793_606_400 - 60), "11:59");
     }
 }
 

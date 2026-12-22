@@ -120,6 +120,7 @@ pub enum Key {
     EvenVolume,
     SubtitleSize,
     RestScreen,
+    FullDay,
     Messages,
     Screen,
     Resolution,

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, KeyDownEvent, Window};
 
-use super::{Event, GREEN, Home, RED, clock};
+use super::{Event, GREEN, Home, RED};
 use crate::{
     input::Nav,
     jellyfin,
@@ -150,7 +150,7 @@ impl Home {
 
     pub(super) fn requests_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<(AnyElement, f32)> {
         let page = self.requests.as_mut()?;
-        let view = page.view(window, k, dx, dy, clock());
+        let view = page.view(window, k, dx, dy, crate::clock::now());
         if view.is_none() {
             self.requests = None;
         }

@@ -13,21 +13,6 @@ fn clock(seconds: f64) -> String {
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
-/// The local time `from_now` seconds from now, as `10:42 PM`.
-fn wall_clock(from_now: f64) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
-    // A nonsense length from mpv (years) shows no end time rather than
-    // overflowing.
-    let Some(at) = now.checked_add(from_now.max(0.) as i64) else { return String::new() };
-    // SAFETY: localtime_r only writes the `tm` it is given.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
-        return String::new();
-    }
-    let hour = if tm.tm_hour % 12 == 0 { 12 } else { tm.tm_hour % 12 };
-    format!("{hour}:{:02} {}", tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
-}
-
 /// A ring on a dim track: the bright part runs clockwise from `from` (in
 /// turns, 0 at the top) for `share` of a turn, `stroke` thick in 1080p units.
 fn arc_ring(diameter: f32, stroke: f32, from: f32, share: f32, color: u32, k: f32) -> impl IntoElement {
@@ -165,7 +150,7 @@ impl PlayerView {
         // When it ends if played from here without stopping.
         let ends = (length > 0.).then(|| {
             let then = self.then.map(|then| format!(", {then}")).unwrap_or_default();
-            format!("Ends at {}{then}", wall_clock((length - self.position) / comfort::speed()))
+            format!("Ends at {}{then}", crate::clock::after((length - self.position) / comfort::speed()))
         });
         // Out of the way of the preview frame, which reaches up into it.
         let paused = self.pause_sign.value_at(now) * (1. - scrubbing);
@@ -642,17 +627,5 @@ impl Render for PlayerView {
         let fade = 1. - self.panel_shown.value_at(now);
         layer = layer.children(self.skip_pill(k, lift, fade, now, cx)).children(self.next_card(k, lift, fade, now, cx));
         root.child(layer.children(self.tracks_panel(k, now, cx))).children(card)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_nonsense_length_shows_no_end_time() {
-        assert!(!wall_clock(90.).is_empty());
-        assert_eq!(wall_clock(9.223372036854776e18), "");
-        assert_eq!(wall_clock(f64::INFINITY), "");
     }
 }

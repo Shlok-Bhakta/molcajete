@@ -5,6 +5,7 @@
 mod apps;
 mod away;
 mod choices;
+mod clock;
 mod cursor;
 mod detail;
 mod dial;

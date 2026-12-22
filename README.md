@@ -255,8 +255,8 @@ a device's battery stand quieter on the right.
   knowing, drawn as the controller's own buttons.
 - **Sound:** the output, the volume, mute, and the interface sounds.
 - **Picture:** resolution, refresh rate, scale and variable refresh,
-  whether a screen nobody is at rests, and whether apps' messages are shown
-  (see [Discord](#discord)). Each change to the picture
+  whether a screen nobody is at rests, a 24-hour clock, and whether apps'
+  messages are shown (see [Discord](#discord)). Each change to the picture
   is tried first and goes back by itself after 15 seconds unless A
   keeps it. The session's own display setup applies again when it restarts.
   The HDR row says whether HDR is possible and, if not, what is missing: it
