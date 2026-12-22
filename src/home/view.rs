@@ -338,6 +338,8 @@ impl Render for Home {
                                     .child(title)
                                     .child(if focused_opening {
                                         div().text_size(u(32.)).text_color(rgb(LAVENDER)).child("Opening…")
+                                    } else if self.asked_to_close(focused) {
+                                        icons::line(["Press".into(), Button::X.into(), "again to close it: anything not saved is lost".into()], u(32.), rgb(RED))
                                     } else if focused_running {
                                         let what = match self.waits(focused) {
                                             true if self.video_small() => "In the corner  · ",

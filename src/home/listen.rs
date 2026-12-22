@@ -272,6 +272,9 @@ impl Home {
         self.sync_aside(cx);
         self.sleep_tick(cx);
         self.expire_leftover_question();
+        if self.closing_asked.take_if(|(_, at)| at.elapsed() >= quick::CONFIRM_TIME).is_some() {
+            cx.notify();
+        }
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);

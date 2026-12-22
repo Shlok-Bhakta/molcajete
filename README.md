@@ -55,7 +55,8 @@ machine.
   are ended; a game with its window up comes forward instead. A test copy
   never looks.
 - A game or an app that is open has a tile at the front of the Home row,
-  with a green ring: A goes back to it, X closes it. That goes for one
+  with a green ring: A goes back to it, X closes it (a game, which may not
+  have saved, on a second press). That goes for one
   opened from All apps and for the Minecraft a launcher started too, which
   has the name and the pictures of the modpack Prism Launcher started. Coming
   back from it lands on that tile. A game closed with X has four seconds to
