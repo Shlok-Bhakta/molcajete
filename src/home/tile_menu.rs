@@ -12,7 +12,6 @@ use crate::{
 pub(super) struct TileMenu {
     media: Media,
     choice: usize,
-    at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,7 +45,7 @@ impl Home {
             return self.jellyfin_not_yet();
         }
         sound::play(Sound::Open);
-        self.tile_menu = Some(TileMenu { media, choice: 0, at: Instant::now() });
+        self.tile_menu.open(TileMenu { media, choice: 0 });
     }
 
     /// A press while it is up: it takes them all.
@@ -66,7 +65,7 @@ impl Home {
             Nav::Up | Nav::Left | Nav::Down | Nav::Right => sound::play(Sound::Bump),
             Nav::Select => {
                 let (choice, media) = (choices[menu.choice], menu.media.clone());
-                self.tile_menu = None;
+                self.tile_menu.close();
                 match (choice, self.jellyfin.clone()) {
                     (_, None) => self.jellyfin_not_yet(),
                     (Choice::Mark(watched), Some(session)) => {
@@ -81,13 +80,13 @@ impl Home {
                 }
             }
             Nav::Back | Nav::Secondary => {
-                self.tile_menu = None;
+                self.tile_menu.close();
                 sound::play(Sound::Back);
             }
             // Y opens its page from the tile; from here too.
             Nav::Details => {
                 let media = menu.media.clone();
-                self.tile_menu = None;
+                self.tile_menu.close();
                 if let Some(session) = self.jellyfin.clone() {
                     sound::play(Sound::Select);
                     self.open_detail(session, media);
@@ -99,8 +98,12 @@ impl Home {
     }
 
     pub(super) fn tile_menu_view(&self, window: &mut Window, k: f32) -> Option<gpui::AnyElement> {
-        let menu = self.tile_menu.as_ref()?;
-        if menu.at.elapsed() < motion::QUICK {
+        // Under a page, only one on its way out as that opened.
+        if self.tile_menu.is_some() && self.detail.is_some() {
+            return None;
+        }
+        let (menu, shown) = self.tile_menu.drawn()?;
+        if self.tile_menu.moving() {
             window.request_animation_frame();
         }
         let rows = choices(&menu.media)
@@ -114,7 +117,7 @@ impl Home {
                 panel_row(label.into(), Some(sub.to_string()), index == menu.choice, LAVENDER, None, ROW, k)
             })
             .collect();
-        Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.media)), rows, &[(Button::A, "choose"), (Button::B, "back")], ease(menu.at, motion::QUICK), k))
+        Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.media)), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))
     }
 
     /// Tells Jellyfin, on a thread of its own (a long show takes a moment).

@@ -17,7 +17,6 @@ const RED: u32 = 0xf38ba8;
 pub(super) struct Asking {
     pub(super) ask: Ask,
     pub(super) yes: bool,
-    pub(super) at: Instant,
 }
 
 impl Detail {
@@ -52,7 +51,7 @@ impl Detail {
         match ask {
             Some(ask) => {
                 sound::play(Sound::Open);
-                self.asking = Some(Asking { ask, yes: true, at: Instant::now() });
+                self.asking.open(Asking { ask, yes: true });
                 Action::None
             }
             None => {
@@ -73,12 +72,12 @@ impl Detail {
             }
             Nav::Select if asking.yes => {
                 let ask = asking.ask.clone();
-                self.asking = None;
+                self.asking.close();
                 sound::play(Sound::Select);
                 Action::Trash(Box::new(ask))
             }
             Nav::Select | Nav::Back | Nav::Secondary => {
-                self.asking = None;
+                self.asking.close();
                 sound::play(Sound::Back);
                 Action::None
             }
@@ -127,12 +126,12 @@ impl Detail {
     }
 
     pub(super) fn asking_moving(&self) -> bool {
-        self.asking.as_ref().is_some_and(|asking| asking.at.elapsed() < motion::QUICK)
+        self.asking.moving()
     }
 
     /// The question, as a panel like quick settings'.
     pub(super) fn asking_view(&self, k: f32) -> Option<AnyElement> {
-        let asking = self.asking.as_ref()?;
+        let (asking, shown) = self.asking.drawn()?;
         let what = match asking.ask.kind {
             Kind::Show => "The whole show, every episode",
             Kind::Movie => "The movie",
@@ -151,7 +150,7 @@ impl Detail {
             Some(name),
             rows,
             &[(icons::Button::A, "choose"), (icons::Button::B, "back")],
-            ease(asking.at, motion::QUICK),
+            shown,
             k,
         ))
     }

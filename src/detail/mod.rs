@@ -21,7 +21,7 @@ use gpui::{AnyElement, ObjectFit, Window, div, hsla, img, linear_color_stop, lin
 
 use crate::{
     input::Nav,
-    motion::{self, Curve, Highlight, Presence, Tween, ease},
+    motion::{self, Curve, Fading, Highlight, Presence, Tween, ease},
     jellyfin::{self, Details, Episode, Media, Session},
     sound::{self, Sound},
 };
@@ -228,10 +228,10 @@ pub struct Detail {
     tiles_scroll: Tween,
     tabs_scroll: Tween,
     /// "Move it to the trash?", while it is asked.
-    asking: Option<trashing::Asking>,
+    asking: Fading<trashing::Asking>,
     /// X's menu, and the list of other versions, while up.
-    menu: Option<versions::Menu>,
-    versions: Option<versions::Panel>,
+    menu: Fading<versions::Menu>,
+    versions: Fading<versions::Panel>,
     /// Episodes swapped for another version, until it is in (coming.rs);
     /// what the watcher asks about; whether it is running; and whether the
     /// page is still there, for the watcher to stop.
@@ -299,9 +299,9 @@ impl Detail {
             lift: Tween::new(0., motion::SLIDE),
             tiles_scroll: Tween::new(0., motion::SLIDE),
             tabs_scroll: Tween::new(0., motion::SLIDE),
-            asking: None,
-            menu: None,
-            versions: None,
+            asking: Fading::default(),
+            menu: Fading::default(),
+            versions: Fading::default(),
             coming: Vec::new(),
             places: Vec::new(),
             watched: Arc::default(),

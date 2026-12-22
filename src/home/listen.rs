@@ -215,7 +215,7 @@ impl Home {
     /// on behind it.
     pub(super) fn come_home(&mut self, cx: &mut Context<Self>) {
         self.leave_desktop(cx);
-        self.tile_menu = None;
+        self.tile_menu.close();
         // The mouse is no use at home: the controller moves the tiles.
         self.set_mouse(false, cx);
         // A video mpv says is playing counts as in front even
