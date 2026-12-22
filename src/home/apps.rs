@@ -32,11 +32,13 @@ impl Home {
 
     /// The controllers are the home screen's while it (or its video player,
     /// or YouTube, which they drive as a remote) is in front, and everyone
-    /// else's otherwise.
+    /// else's otherwise. Quick settings over anything has them too.
     pub(super) fn sync_pads(&self) {
         let ours = self.screen.home_in_front() || self.screen.player_in_front() || self.screen.youtube_in_front();
         let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
-        self.own_pads.store(ours && !handing, Ordering::Relaxed);
+        // Quick settings over a game has the pads to itself.
+        let panel = self.quick_over() && self.quick_in_front();
+        self.own_pads.store(panel || (ours && !handing), Ordering::Relaxed);
     }
 
     /// Puts the home screen back in front if something else (Steam, mostly)
@@ -298,6 +300,16 @@ impl Home {
         let windows = &self.screen.windows;
         self.opening
             .retain(|(find, _, at)| at.elapsed() < OPENING_WAIT && !windows.iter().any(|window| find.finds(window)));
+    }
+
+    /// Closes the item's app or game, if it is open.
+    pub(super) fn stop_item(&mut self, item: &Item) {
+        if let Some(find) = item.window.as_ref().filter(|_| self.running(item)) {
+            windows::stop(find.clone());
+            if through_steam(item, find) {
+                self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
+            }
+        }
     }
 
     /// Whether the item's app or game has a window open.

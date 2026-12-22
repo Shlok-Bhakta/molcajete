@@ -91,6 +91,14 @@ details page, Settings); the home button or B closes it again. Elsewhere
 the home button still brings you back here first. Up and down pick a row;
 left and right change it.
 
+**Select + the home button** opens the same panel over anything else: a
+game, Big Picture, a video, the browser. The controllers are the panel's
+while it is up, and the game's again once it closes. It then has rows for
+what is under it too: the keyboard, the controller as a mouse, the home
+screen, and closing it (A twice). **Select with up or down** on the d-pad
+changes the volume anywhere, shown for a moment in the corner. Both are
+drawn on a see-through layer that is only open meanwhile.
+
 - **Volume** in steps of 5, and **Mute**. Turning the volume up unmutes.
   A press changes the output whose volume is shown, and only while it is
   still the one in use: when a headset drops and the sound goes back to the
@@ -710,6 +718,8 @@ a dry one, so none of them can act on the TV's own copy.
 | X on a running tile | Close that game or app |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
+| Select + home button | Quick settings over anything: a game, Big Picture, a video |
+| Select + d-pad up / down | The volume, anywhere |
 | Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |
 | Select + B | The controller becomes a mouse over anything on screen, Big Picture included (see below) |
 | Left stick, in the browser, Discord or a launcher | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
@@ -722,8 +732,8 @@ a dry one, so none of them can act on the TV's own copy.
 | Ctrl+Q | Quit |
 
 Over a game or app, holding Select takes the controller for the home screen
-until Select is let go of, so the B, Y or Start of a Select chord never
-reaches the game (a B that closes the inventory, say). Select itself still
+until Select is let go of, so the B, Y, Start, home button, up or down of a
+Select chord never reaches the game (a B that closes the inventory, say). Select itself still
 reaches it, and so does anything else pressed with Select held (Select + X,
 Steam's keyboard) or a stick pushed: the controller is given back at once.
 
@@ -956,8 +966,6 @@ These exist to protect an OLED panel and apply to every screen that gets added:
 
 ## Planned
 
-- A quick menu drawn over a running game (volume, keyboard, sleep, quit).
-  Quick settings has most of it, but only on the home screen so far.
 - Phones as extra controllers, joined by scanning a QR code.
 
 ## Licence

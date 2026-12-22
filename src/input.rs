@@ -60,6 +60,10 @@ pub enum Nav {
     /// Select + B: the controller becomes a mouse over anything on screen,
     /// or stops being one.
     Mouse,
+    /// Select + the home button: quick settings, over anything on screen.
+    Quick,
+    /// Select + up or down on the d-pad: the volume, over anything too.
+    Volume { up: bool },
     /// A pad went away: the mouse ends. Sent in order after any Select + B
     /// still on its way, so one handled late cannot turn it back on.
     MouseOff,
@@ -534,6 +538,23 @@ fn dpad(button: Button) -> Option<Nav> {
     }
 }
 
+/// What a direction does with Select held: up and down are the volume. The
+/// d-pad alone; the stick is the game's.
+fn with_select(nav: Nav, select: bool) -> Nav {
+    match nav {
+        Nav::Up if select => Nav::Volume { up: true },
+        Nav::Down if select => Nav::Volume { up: false },
+        nav => nav,
+    }
+}
+
+/// Whether `button` with Select held is the home screen's (a chord) over an
+/// app, and not the app's.
+fn makes_chord(button: Button) -> bool {
+    use Button::*;
+    matches!(button, East | North | Start | Select | Mode | DPadUp | DPadDown)
+}
+
 /// The controllers, read on a thread of their own.
 pub struct Controllers {
     /// Moves for the home screen and the video player, each with whether it
@@ -817,8 +838,9 @@ fn read_pads(
             let now = Instant::now();
             last_event = now;
             // Select held over an app or game grabs the pad at once, so the
-            // B, Y or Start that makes it a chord (the mouse, the keyboard,
-            // home) reaches only the home screen, not the game as well.
+            // B, Y, Start, home button, up or down that makes it a chord (the
+            // mouse, the keyboard, home, quick settings, the volume) reaches
+            // only the home screen, not the game as well.
             // Anything else pressed with it, or a stick pushed, is the app's:
             // the pad is let go of, and the app shown what it missed. Best
             // effort: a chord button in the very same report as Select, or
@@ -854,7 +876,7 @@ fn read_pads(
                     Ev::Pressed(Button::Select) if !held.contains_key(&pad_id) && !keyboard => {
                         take(path, &pad_files(), &mut held, pad_id);
                     }
-                    Ev::Pressed(button) if theirs && !matches!(button, Button::East | Button::North | Button::Start | Button::Select) => {
+                    Ev::Pressed(button) if theirs && !makes_chord(button) => {
                         let_go(path, &mut held, pad_id, key, &mut echoes);
                     }
                     // Select let go of: the pad is the app's again, whatever
@@ -957,12 +979,14 @@ fn read_pads(
             }
             let nav = match event {
                 Ev::Pressed(button) if dpad(button).is_some() => {
-                    let nav = dpad(button);
+                    let nav = dpad(button).map(|nav| with_select(nav, pad.select));
                     pad.dpad = nav.map(|nav| Held::new(nav, now));
                     nav
                 }
                 Ev::Released(button) if dpad(button).is_some() => {
-                    if pad.dpad.is_some_and(|held| Some(held.what) == dpad(button)) {
+                    // Whichever it was as it went down, with Select or not.
+                    let was = |select| dpad(button).map(|nav| with_select(nav, select));
+                    if pad.dpad.is_some_and(|held| Some(held.what) == was(false) || Some(held.what) == was(true)) {
                         pad.dpad = None;
                     }
                     None
@@ -972,7 +996,7 @@ fn read_pads(
                 Ev::Pressed(Button::North) if pad.select => Some(Nav::Keyboard),
                 Ev::Pressed(Button::North) => Some(Nav::Details),
                 Ev::Pressed(Button::West) => Some(Nav::Secondary),
-                Ev::Pressed(Button::Mode) => Some(Nav::HomeButton),
+                Ev::Pressed(Button::Mode) => Some(if pad.select { Nav::Quick } else { Nav::HomeButton }),
                 Ev::Pressed(button @ (Button::Select | Button::Start)) => {
                     let both_before = pad.select && pad.start;
                     if button == Button::Select { pad.select = true } else { pad.start = true }
@@ -983,6 +1007,8 @@ fn read_pads(
                 }
                 Ev::Released(Button::Select) => {
                     pad.select = false;
+                    // Up or down still held is the app's now, not the volume.
+                    pad.dpad = pad.dpad.filter(|held| !matches!(held.what, Nav::Volume { .. }));
                     None
                 }
                 Ev::Released(Button::Start) => {
@@ -1078,6 +1104,21 @@ mod tests {
         let start = Instant::now();
         let mut held = Held::new((), start);
         (0..=for_ms).filter(|&ms| held.repeat(start + Duration::from_millis(ms)).is_some()).collect()
+    }
+
+    #[test]
+    fn select_makes_chords_over_an_app_of_some_buttons_only() {
+        assert_eq!(with_select(Nav::Up, true), Nav::Volume { up: true });
+        assert_eq!(with_select(Nav::Down, true), Nav::Volume { up: false });
+        assert_eq!(with_select(Nav::Left, true), Nav::Left);
+        assert_eq!(with_select(Nav::Up, false), Nav::Up);
+        for button in [Button::East, Button::North, Button::Start, Button::Mode, Button::DPadUp, Button::DPadDown] {
+            assert!(makes_chord(button), "{button:?}");
+        }
+        // Steam's keyboard (Select + X), and whatever a game does with it.
+        for button in [Button::West, Button::South, Button::DPadLeft, Button::DPadRight, Button::RightTrigger, Button::LeftThumb] {
+            assert!(!makes_chord(button), "{button:?}");
+        }
     }
 
     #[test]

@@ -470,15 +470,19 @@ fn step_button(at: &mut usize, count: usize, forward: bool) {
     *at = to;
 }
 
-/// The buttons a controller has here, for the Controllers section.
-const GUIDE: [(&[Button], &str); 7] = [
+/// The buttons a controller has here, for the Controllers section: the ones
+/// nobody would guess first.
+const GUIDE: [(&[Button], &str); 10] = [
+    (&[Button::Select, Button::Start], "Home, from anywhere"),
+    (&[Button::Select, Button::Home], "Quick settings, over a game too"),
+    (&[Button::Select, Button::UpDown], "The volume, anywhere"),
+    (&[Button::Select, Button::Y], "The on-screen keyboard"),
+    (&[Button::Select, Button::B], "The controller as a mouse"),
+    (&[Button::X], "Close the focused game"),
+    (&[Button::Y], "A show's or movie's details"),
+    (&[Button::Start], "Search"),
     (&[Button::A], "Open, choose"),
     (&[Button::B], "Back"),
-    (&[Button::Y], "A show's or movie's details"),
-    (&[Button::X], "Close the focused game"),
-    (&[Button::Start], "Search"),
-    (&[Button::Select, Button::Start], "Home, from anywhere"),
-    (&[Button::Select, Button::Y], "The on-screen keyboard"),
 ];
 
 /// What a section shows, as `part` bits, so it is read again when it comes

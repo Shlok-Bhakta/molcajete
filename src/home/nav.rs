@@ -156,14 +156,7 @@ impl Home {
                 if self.give_up_opening(&focused) {
                     sound::play(Sound::Back);
                 }
-                if let Some(find) = &self.focused().window
-                    && self.running(self.focused())
-                {
-                    windows::stop(find.clone());
-                    if super::apps::through_steam(&focused, find) {
-                        self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
-                    }
-                }
+                self.stop_item(&focused);
             }
             // B puts away the Quick Connect code, or gives up on one still
             // being asked for.
@@ -206,7 +199,7 @@ impl Home {
                 }
                 None => self.search_not_yet(),
             },
-            Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff => {}
+            Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::Quick | Nav::Volume { .. } => {}
         }
         let after = (self.shelf, self.item[self.shelf]);
         if after != before {
