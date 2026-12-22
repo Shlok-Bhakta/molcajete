@@ -75,10 +75,25 @@ fn first() -> Duration {
 }
 
 /// How long the keyboard and mouse are left alone before the compositor says
-/// so: soon enough for the shelves' own dimming too, which a mouse moved is
-/// to end like anything else.
-pub(super) fn seat_after() -> Duration {
-    first().min(idle::waits().dim)
+/// so. Well before anything dims: only then does it say that they are used
+/// again, which a screen already dark as this copy started (`word_left`) is
+/// to hear of.
+pub(super) const SEAT_AFTER: Duration = Duration::from_secs(3);
+
+/// Where a copy that ends for an update leaves word for the next of when
+/// someone was last there: the screen is not to light up, nor to stay up for
+/// another hour, for that.
+fn word() -> Option<std::path::PathBuf> {
+    crate::instance::beside_display(".molcajete.alone")
+}
+
+/// The word left, once.
+pub(super) fn word_left() -> Option<Instant> {
+    let path = word()?;
+    let at = std::fs::read_to_string(&path).ok()?.trim().parse().ok()?;
+    let _ = std::fs::remove_file(&path);
+    let alone = sleep::since_boot().checked_sub(Duration::from_secs(at))?;
+    Instant::now().checked_sub(alone)
 }
 
 /// How the screen is to be with nobody there for `alone`: `sound` is whether
@@ -128,6 +143,9 @@ pub(super) struct Rest {
     shade: Tween,
     /// Since when the keyboard and mouse have been called untouched.
     seat: Option<Instant>,
+    /// Dark from the start (`word_left`): the home screen's window is black
+    /// itself, before there is a layer over it.
+    black: bool,
     /// Whether something could be heard, and when that was found out.
     sound: Option<(Instant, bool)>,
     asking: bool,
@@ -145,11 +163,27 @@ pub(super) struct Rest {
 
 impl Default for Rest {
     fn default() -> Self {
-        Rest { stage: Stage::Awake, shade: Tween::new(0., WAKE), seat: None, sound: None, asking: false, tv_off: None, left: None, broken: false, woken: None }
+        Rest { stage: Stage::Awake, shade: Tween::new(0., WAKE), seat: None, sound: None, asking: false, black: false, tv_off: None, left: None, broken: false, woken: None }
     }
 }
 
 impl Rest {
+    /// With nobody there since `since`, as the copy before this one knew.
+    pub(super) fn since(since: Option<Instant>) -> Rest {
+        let mut rest = Rest { seat: since, ..Rest::default() };
+        if enabled() && since.is_some_and(|since| shelves_stage(since.elapsed(), minute()) == Stage::Dark) {
+            rest.set(Stage::Dark, Instant::now());
+            rest.shade.jump(1.);
+            rest.black = true;
+        }
+        rest
+    }
+
+    /// Whether the home screen's own window is to be black.
+    pub(super) fn black(&self) -> bool {
+        self.black
+    }
+
     pub(super) fn resting(&self) -> bool {
         self.stage != Stage::Awake
     }
@@ -171,6 +205,7 @@ impl Rest {
 
     fn set(&mut self, stage: Stage, now: Instant) {
         self.stage = stage;
+        self.black = false;
         input::RESTING.store(stage != Stage::Awake, Ordering::Relaxed);
         match stage {
             Stage::Awake => self.shade.glide_at(0., now, WAKE, Curve::EASE_OUT),
@@ -183,7 +218,7 @@ impl Rest {
 impl Home {
     /// The keyboard and mouse have been left alone, or are used again.
     pub(super) fn on_seat(&mut self, idle: bool, cx: &mut Context<Self>) {
-        self.rest.seat = idle.then(Instant::now);
+        self.rest.seat = idle.then(|| self.rest.seat.unwrap_or_else(|| Instant::now() - SEAT_AFTER));
         if !idle {
             if self.shelves_woken() {
                 self.rest.woken = Some(Instant::now());
@@ -233,14 +268,24 @@ impl Home {
 
     /// How long nobody has touched anything.
     fn alone(&self) -> Duration {
-        self.rest.seat.map_or(Duration::ZERO, |seat| (seat_after() + seat.elapsed()).min(self.unpressed()))
+        self.rest.seat.map_or(Duration::ZERO, |seat| seat.elapsed().min(self.unpressed()))
+    }
+
+    /// This copy ends for an update.
+    pub(super) fn leave_word(&self) {
+        let alone = self.alone();
+        if alone >= idle::waits().pan
+            && let Some(path) = word()
+        {
+            let _ = std::fs::write(path, sleep::since_boot().saturating_sub(alone).as_secs().to_string());
+        }
     }
 
     /// How long nobody has pressed anything, the TV's own power button
     /// among it. The mouse and what is typed into apps are not known of
     /// while a video plays, which keeps the compositor from saying.
     pub(super) fn unpressed(&self) -> Duration {
-        let pads = input::last_used().map_or_else(|| self.started.elapsed(), |at| at.elapsed());
+        let pads = input::last_used().map_or(Duration::MAX, |at| at.elapsed());
         let tv = self.rest.tv_off.map_or(Duration::MAX, |at| at.elapsed());
         pads.min(self.last_input.elapsed()).min(tv)
     }

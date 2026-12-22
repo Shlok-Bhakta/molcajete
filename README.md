@@ -96,7 +96,9 @@ machine.
   Discord call. A keyboard left up on the screen is put away first.
   Whatever wakes it does nothing else: the press is not the
   game's, nor the click the page's, and on the dimmed home screen nothing
-  moves or opens. "Rest the screen" in Settings > Picture turns it off.
+  moves or opens. An update that comes meanwhile restarts the home screen
+  without a sound, and it comes back as dark as it was. "Rest the screen" in
+  Settings > Picture turns it off.
 - "With nobody here" in Settings > Power turns it off after one, two or four
   hours like that: the machine sleeps, or where it may not, the TV goes off.
   A notice a minute before says so, and any button calls it off. Not over a

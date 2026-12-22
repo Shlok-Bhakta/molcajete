@@ -352,6 +352,8 @@ impl Home {
             // trash, something streamed starting (update::hold).
             && !crate::update::held()
             && self.last_input.elapsed() >= RESTART_AFTER_IDLE
+            // (Known from before this copy: rest.rs.)
+            && self.started.elapsed() >= RESTART_AFTER_IDLE
             && self.notice.as_ref().is_none_or(|notice| notice.since.elapsed() >= Duration::from_secs(3));
         (every, restart)
     }
