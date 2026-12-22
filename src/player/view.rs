@@ -471,9 +471,10 @@ impl PlayerView {
         if lacks && !on {
             hints.push((&[crate::icons::Button::Y][..], "English when it's out"));
         }
-        // At most this many rows show, so the panel ends above the bottom of
-        // the screen; the list scrolls to keep the focus in view.
-        let fits = if lacks { 8 } else { 9 };
+        // At most this many rows show, so the panel ends above the subtitles
+        // and what is chosen shows on them; the list scrolls to keep the
+        // focus in view.
+        let fits = if lacks { 4 } else { 5 };
         let column = |index: usize, heading: &str| {
             let rows = self.column(index);
             let count = rows.len();
@@ -519,9 +520,31 @@ impl PlayerView {
                                 .child(label.to_string()),
                         )
                 }))
-                .children((count > first + fits).then(|| {
-                    div().px(u(52.)).text_size(u(24.)).text_color(rgb(SUBTEXT)).child(format!("{} more", count - first - fits))
+                // Its place is kept at the end of the list, or the panel
+                // would jump.
+                .children((count > fits).then(|| {
+                    let more = count - first - fits;
+                    div().px(u(52.)).text_size(u(24.)).text_color(rgb(SUBTEXT)).child(if more > 0 { format!("{more} more") } else { "\u{a0}".into() })
                 }))
+                .child({
+                    // What holds for every video, under a line (comfort.rs).
+                    let (name, value) = comfort::row(index);
+                    let focused = panel.ring.value_at((index, count), now);
+                    div().pt(u(12.)).mt(u(8.)).border_t_1().border_color(hsla(0., 0., 1., 0.16)).child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .pl(u(52.))
+                            .pr(u(20.))
+                            .py(u(8.))
+                            .rounded(u(12.))
+                            .border_2()
+                            .border_color(gpui::Hsla::from(rgb(LAVENDER)).opacity(focused))
+                            .text_size(u(28.))
+                            .child(div().text_color(mix(SUBTEXT, TEXT, focused)).child(name))
+                            .child(div().text_color(rgb(TEXT)).child(value)),
+                    )
+                })
         };
         Some(
             div()
@@ -533,7 +556,8 @@ impl PlayerView {
                 .bg(linear_gradient(
                     90.,
                     linear_color_stop(hsla(0., 0., 0., 0.), 0.),
-                    linear_color_stop(hsla(0., 0., 0., 0.9), 0.45),
+                    // The subtitles still read under it.
+                    linear_color_stop(hsla(0., 0., 0., 0.5), 0.45),
                 ))
                 .child(
                     // The quick settings panel's look: true black with a

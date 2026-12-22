@@ -189,6 +189,7 @@ impl Home {
         };
         let session = self.jellyfin.clone();
         let events = self.events.clone();
+        let held = self.repeating;
         let mut play_next = None;
         let mut english = None;
         let mut close = false;
@@ -226,8 +227,9 @@ impl Home {
             }
             // The tracks panel takes every press while it is open.
             if view.tracks_open() {
-                match view.tracks_nav(nav) {
-                    Some(pick) => {
+                match view.tracks_nav(nav, held) {
+                    Some(crate::player::Chosen::Comfort) => sound::play(Sound::Select),
+                    Some(crate::player::Chosen::Track(pick)) => {
                         jellyfin::player_command(pick.command());
                         // The show's next episodes start with it too.
                         if !demo {

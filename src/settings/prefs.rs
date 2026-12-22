@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::home::talking::Show;
+use crate::{home::talking::Show, player::comfort::{self, Size}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,11 +24,15 @@ pub struct Prefs {
     /// Minutes with nobody there before it goes off (home/rest.rs); 0 is
     /// never.
     pub left_alone: u32,
+    /// How big subtitles are, and a video's volume evened out
+    /// (player/comfort.rs).
+    pub subtitle_size: Size,
+    pub even_volume: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true, left_alone: 0 }
+        Prefs { sounds: true, tv_wake: true, tv_with_sleep: true, talking: Show::default(), rest: true, left_alone: 0, subtitle_size: Size::default(), even_volume: false }
     }
 }
 
@@ -64,6 +68,7 @@ pub fn apply() {
     crate::tv::set_choices(prefs.tv_wake, prefs.tv_with_sleep);
     crate::home::rest::set_enabled(prefs.rest);
     crate::home::rest::set_left_alone(prefs.left_alone);
+    comfort::set(prefs.subtitle_size, prefs.even_volume);
 }
 
 /// Changes one choice and keeps the others as saved.
@@ -75,6 +80,13 @@ fn change(edit: impl FnOnce(&mut Prefs)) {
     let mut prefs = load();
     edit(&mut prefs);
     save(&prefs);
+}
+
+pub fn save_watching(size: Size, even: bool) {
+    change(|prefs| {
+        prefs.subtitle_size = size;
+        prefs.even_volume = even;
+    });
 }
 
 pub fn save_sounds(on: bool) {

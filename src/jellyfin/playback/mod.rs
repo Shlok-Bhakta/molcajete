@@ -204,6 +204,10 @@ impl Mpv {
         if !ours {
             return Load::Superseded(video);
         }
+        // How videos are watched, whatever it was when this mpv started.
+        for command in crate::player::comfort::commands() {
+            self.send(&command);
+        }
         let load = json!({ "command": ["loadfile", source, "replace", -1, options], "request_id": video.playback });
         if !self.write(&load) {
             // Not answering: it is closed, and nothing else may be loaded
