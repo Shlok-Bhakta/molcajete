@@ -2,6 +2,7 @@
 //! switches, sliders, choices and pop-ups, and the changes they start.
 
 use super::*;
+use crate::player::comfort;
 
 impl Settings {
     /// A press while the page is in front. `keyboard` says whether the
@@ -154,6 +155,11 @@ impl Settings {
         });
         self.chosen.retain(|(chosen, ..)| chosen != key);
         self.chosen.extend(words.map(|words| (key.clone(), words, Instant::now())));
+        match key {
+            Key::NextEpisode => return prefs::save_episodes(comfort::skips_openings(), comfort::NEXTS.get(to).copied().unwrap_or_default()),
+            Key::SubtitleSize => return comfort::choose(comfort::SIZES.get(to).copied().unwrap_or_default(), comfort::even()),
+            _ => {}
+        }
         let Some(power) = self.state.power.clone() else { return };
         match key {
             Key::ChargeLimit => {
@@ -318,6 +324,14 @@ impl Settings {
             Key::RestScreen => {
                 sound::play(Sound::Select);
                 prefs::save_rest(!on);
+            }
+            Key::SkipOpenings => {
+                sound::play(Sound::Select);
+                prefs::save_episodes(!on, comfort::next());
+            }
+            Key::EvenVolume => {
+                sound::play(Sound::Select);
+                comfort::choose(comfort::size(), !on);
             }
             Key::UiSounds => {
                 sound::set_enabled(!on);

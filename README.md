@@ -264,6 +264,11 @@ a device's battery stand quieter on the right.
   Variable refresh says so when the TV is not offering it: Samsung's can
   leave it out until **Game Mode** is on for that HDMI input, in the TV's
   own settings.
+- **Videos:** how shows and films play. **Skip openings** skips each one as
+  it starts, rather than offering to (going back a chapter plays it), and
+  **Next episode** starts ten seconds into the credits, when this one ends,
+  or only with A on its card. Even volume and the size of subtitles are here
+  too, as under X in a video.
 - **TV:** the TV this machine is plugged into, over the home network (a
   Samsung TV from 2016 on). "Connect to the TV" finds it and asks it to
   allow this machine; the TV asks on its own screen, and Allow is chosen
@@ -390,10 +395,12 @@ that does run dry shows a spinner, and one that takes long to open says so on
 its "Starting" card, which stays until there is a picture (one that opens at
 once only goes through black). The
 timeline shows the time left and when the video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
-up for a few seconds: A skips it, B dismisses it. When an episode's credits
+up for a few seconds: A skips it, B dismisses it (or it is skipped by itself:
+Settings, Videos). When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
 a card shows the next episode and starts it after 10 seconds, or at the end of
-the file; A starts it now, B dismisses it. An episode or film left anywhere
+the file; A starts it now, B dismisses it, and Settings has it wait for the
+end or for A. An episode or film left anywhere
 in its credits (by the card or by B) counts as watched: Jellyfin hears it
 stopped at the end, since it only marks a video played past 90%, and an
 anime's ending can start at 87%. After three hours with no button pressed

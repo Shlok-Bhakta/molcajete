@@ -407,6 +407,11 @@ impl Home {
             if shown {
                 cx.notify();
             }
+            if let Some(to) = view.skip_due() {
+                jellyfin::player_command(serde_json::json!(["seek", to, "absolute+exact"]));
+                view.seeked(to);
+                cx.notify();
+            }
             let due = view.next_due()?;
             if view.demo.is_some() {
                 view.say("The next episode would start now");

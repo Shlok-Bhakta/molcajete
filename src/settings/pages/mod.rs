@@ -12,3 +12,6 @@ mod power;
 mod sound;
 mod storage;
 mod tv;
+mod videos;
+
+pub(super) use videos::video_rows;

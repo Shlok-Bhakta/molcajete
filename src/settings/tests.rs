@@ -788,3 +788,21 @@ fn forgetting_the_tv_asks_first_with_close_chosen() {
     let Some(Popup::Ask { buttons, at, .. }) = &page.popup else { panic!("asks") };
     assert_eq!(buttons[*at].1, Act::Close);
 }
+
+/// The only test that changes these: they are the whole program's.
+#[test]
+fn how_episodes_go_on_is_chosen_under_videos() {
+    use crate::player::comfort::{self, Next};
+    let mut page = page();
+    go_to(&mut page, Section::Videos);
+    press(&mut page, &[Nav::Right]);
+    assert_eq!(focused(&page), Some(Key::SkipOpenings));
+    assert!(!comfort::skips_openings());
+    press(&mut page, &[Nav::Select, Nav::Down, Nav::Right, Nav::Right]);
+    assert!(comfort::skips_openings());
+    assert_eq!(comfort::next(), Next::Asked);
+    let shown = page.rows().into_iter().find(|row| row.key == Key::NextEpisode).map(|row| row.kind);
+    assert!(matches!(shown, Some(Kind::Choose { at: 2, .. })));
+    press(&mut page, &[Nav::Left, Nav::Left, Nav::Up, Nav::Select]);
+    assert!(!comfort::skips_openings() && comfort::next() == Next::Soon);
+}

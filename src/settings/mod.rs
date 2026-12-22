@@ -512,7 +512,7 @@ fn parts_for(section: Section) -> u32 {
         Section::Tv => part::TV,
         Section::Power => part::POWER,
         Section::Storage => part::STORAGE,
-        Section::Activity => 0,
+        Section::Videos | Section::Activity => 0,
         Section::About => part::ABOUT | part::NETWORK,
     }
 }
