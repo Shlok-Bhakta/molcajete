@@ -147,7 +147,7 @@ pub fn made_for_mouse(window: &Window) -> bool {
 
 /// Whether `window` is Minecraft's, whichever launcher started it, Steam's or
 /// not: "Minecraft* 1.21.1", "Minecraft 1.8.9". It opens in a window.
-fn is_minecraft(window: &Window) -> bool {
+pub fn is_minecraft(window: &Window) -> bool {
     window.app_id.starts_with("Minecraft")
 }
 

@@ -16,9 +16,9 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, hsla,
+    Bounds, Context, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    point, prelude::*, px, rgb, size, svg,
+    point, prelude::*, px, rgb, svg,
 };
 
 use crate::{
@@ -115,12 +115,14 @@ impl CursorView {
 /// The overlay window: a see-through layer over everything, that never takes
 /// the keyboard. Its input region is emptied once it is open (`open`), so
 /// every click goes through to the browser.
-pub fn window_options() -> WindowOptions {
-    layer_options("molcajete-cursor")
+pub fn window_options(screen: Size<Pixels>) -> WindowOptions {
+    layer_options("molcajete-cursor", screen)
 }
 
-/// A see-through layer over the whole screen, by this name.
-pub fn layer_options(name: &'static str) -> WindowOptions {
+/// A see-through layer over the whole screen, by this name. `screen` is its
+/// size in layout pixels: a fixed 1920x1080 was half as wide as a 4K TV at
+/// scale 1, in the middle of it.
+pub fn layer_options(name: &'static str, screen: Size<Pixels>) -> WindowOptions {
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -128,7 +130,7 @@ pub fn layer_options(name: &'static str) -> WindowOptions {
         window_background: WindowBackgroundAppearance::Transparent,
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(0.), px(0.)),
-            size: size(px(WIDTH), px(HEIGHT)),
+            size: screen,
         })),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: name.into(),
@@ -143,9 +145,8 @@ pub fn layer_options(name: &'static str) -> WindowOptions {
 
 /// A see-through layer over everything, `size` large and `edge` in from the
 /// top left corner, by this name.
-pub fn corner_options(name: &'static str, size: gpui::Size<Pixels>, edge: Pixels) -> WindowOptions {
-    let mut options = layer_options(name);
-    options.window_bounds = Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size }));
+pub fn corner_options(name: &'static str, size: Size<Pixels>, edge: Pixels) -> WindowOptions {
+    let mut options = layer_options(name, size);
     if let WindowKind::LayerShell(layer) = &mut options.kind {
         layer.anchor = Anchor::TOP | Anchor::LEFT;
         layer.margin = Some((edge, px(0.), px(0.), edge));

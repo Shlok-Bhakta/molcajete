@@ -85,6 +85,8 @@ pub(super) enum Row {
     HeadsetMic,
     /// How much of a Discord call is shown over games (talking.rs).
     Talking,
+    /// The size the game under it draws in (sharp.rs).
+    Sharp,
     /// YouTube's video in the corner, over everything (small.rs).
     Small,
     Timer,
@@ -182,6 +184,8 @@ struct Over {
     app: Option<Item>,
     /// It has a keyboard of its own (Big Picture), so no row for ours.
     types: bool,
+    /// It is a game whose size can be chosen (sharp.rs).
+    sharp: bool,
 }
 
 impl Quick {
@@ -209,6 +213,9 @@ impl Quick {
         }
         if bluetooth.is_some_and(|bluetooth| bluetooth.headset.is_some()) {
             rows.push(Row::HeadsetMic);
+        }
+        if self.over.as_ref().is_some_and(|over| over.sharp) {
+            rows.push(Row::Sharp);
         }
         if self.discord {
             rows.push(Row::Talking);
@@ -306,7 +313,7 @@ impl Home {
         let front = self.screen.active.as_ref().filter(|_| !self.screen.player_in_front());
         // Every open app has a tile on the first shelf (`place_running_games`).
         let its = |item: &&Item| front.is_some_and(|front| item.window.as_ref().is_some_and(|find| find.finds(front)));
-        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front() })
+        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front(), sharp: self.sharp_choice().is_some() })
     }
 
     /// What the panel was opened over has gone: nothing left to close.
@@ -679,6 +686,15 @@ impl Home {
                         } else {
                             self.show_talking(all[next], cx);
                             sound::play(Sound::Move);
+                        }
+                    }
+                    Row::Sharp => {
+                        if let Some((on, _)) = self.sharp_choice() {
+                            let next = crate::input::cycle(on as usize, 2, nav != Nav::Left, self.repeating && nav != Nav::Select) == 1;
+                            sound::play(if next == on { Sound::Bump } else { Sound::Move });
+                            if next != on {
+                                self.set_sharp(next);
+                            }
                         }
                     }
                     Row::Small if self.screen.small => {
@@ -1098,6 +1114,12 @@ impl Home {
             Row::Talking => {
                 let (choice, sub) = self.talking.show.words();
                 ("Discord call".into(), Some(sub.into()), text(arrows(choice.into())))
+            }
+            Row::Sharp => {
+                let (on, sizes) = self.sharp_choice().unwrap_or_default();
+                let [layout, own] = sizes;
+                let sub = if on { "Some games need starting again".to_string() } else { format!("{own} is sharper, and more work") };
+                ("Game's picture".into(), Some(sub), text(arrows(if on { own } else { layout })))
             }
             Row::Small => {
                 let small = self.screen.small;

@@ -25,6 +25,7 @@ pub(crate) mod rest;
 mod ribbon;
 mod search;
 mod settings;
+mod sharp;
 mod sleep;
 mod small;
 pub(crate) mod talking;
@@ -201,6 +202,8 @@ pub struct Home {
     /// window's own size. GPUI's display size is wrong at fractional scales
     /// (a 4K screen at scale 1.5 reads as 1920x1080); see `screen`.
     full_screen: Option<Size<Pixels>>,
+    /// Games in the TV's own size (sharp.rs).
+    sharp: sharp::Sharp,
     /// Set when a newer version is installed; the home screen restarts into
     /// it once it is in front and idle.
     restart_pending: bool,
@@ -423,6 +426,8 @@ enum Event {
     QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
     /// Whether anything but the home screen can be heard (rest.rs).
     Sounding(bool),
+    /// The screen's scale was changed for a game, or back (sharp.rs).
+    Scaled(Result<Option<f64>, String>),
     /// The volume, for the level shown over anything, by its `alive` flag
     /// (over.rs).
     Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
@@ -486,17 +491,7 @@ impl Home {
         .detach();
         // Also between frames: a window that is not drawing (behind a game)
         // still hears that the screen changed (a scale tried in Settings).
-        cx.observe_window_bounds(window, |this, window, _| {
-            let now = window.is_fullscreen().then(|| window.viewport_size());
-            // Logged, so a mode or scale change (a TV that renegotiated its
-            // link, say) can be checked against what the home screen laid
-            // out for.
-            if now != this.full_screen && std::env::var_os("MOLCAJETE_DEBUG").is_some() {
-                eprintln!("molcajete: screen now {now:?} at scale {}", window.scale_factor());
-            }
-            this.full_screen = now;
-        })
-        .detach();
+        cx.observe_window_bounds(window, |this, window, cx| this.on_bounds(window, cx)).detach();
 
         // The compositor focuses every new window. When the home screen
         // starts (after an update, say) while a game or Big Picture is in
@@ -605,6 +600,7 @@ impl Home {
             opening: Vec::new(),
             repeating: false,
             full_screen: None,
+            sharp: sharp::Sharp::load(),
             restart_pending: false,
             keyboard: None,
             home_active: window.is_window_active(),

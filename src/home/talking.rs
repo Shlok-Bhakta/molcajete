@@ -60,7 +60,7 @@ impl Show {
 pub(super) struct Talking {
     pub(super) call: Option<Call>,
     pub(super) show: Show,
-    window: Option<WindowHandle<TalkingView>>,
+    pub(super) window: Option<WindowHandle<TalkingView>>,
     opening: bool,
 }
 

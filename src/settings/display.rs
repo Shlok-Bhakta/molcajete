@@ -299,6 +299,11 @@ pub fn apply(output: &str, setup: &Setup) -> Result<String, String> {
     run::change("wlr-randr", &args, None)
 }
 
+/// Changes the scale alone, the mode staying as it is.
+pub fn set_scale(output: &str, scale: f64) -> Result<(), String> {
+    run::change("wlr-randr", &["--output", output, "--scale", &format!("{scale:.3}")], None).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

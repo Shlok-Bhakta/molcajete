@@ -166,6 +166,16 @@ drawn on a see-through layer that is only open meanwhile.
   keeps the headset on full-quality sound, and calls use the laptop's mic.
   The choice is WirePlumber's own (`bluetooth.autoswitch-to-headset-profile`)
   and is kept. More rows than fit scroll.
+- **Game's picture**, over a game on a TV with a scale above 1: **1080p** or
+  **4K** (or whatever the two sizes are). A 4K TV is laid out like a 1080p
+  one, at scale 2, and games, being X11 programs, are given a screen of that
+  size and stretched, which suits the heavy ones. For a game set to 4K the
+  screen is at scale 1 while the game is in front, so it can draw all of the
+  TV's pixels. An open game is given the new size at once; some only take it
+  when they next start. It is remembered for each game, whoever starts it
+  (`~/.local/state/molcajete/4k-games.json`), and is in place before the
+  window opens when the game is started from here. Big Picture, open behind
+  the game, is drawn at 4K then too, for some 0.6 GB more video memory.
 - **YouTube in the corner**, while YouTube is open: its video small, over
   anything (see [YouTube](#youtube)).
 - **Discord call**, while Discord is open: who is shown in the corner over

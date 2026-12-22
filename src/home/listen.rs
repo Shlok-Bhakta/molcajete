@@ -32,6 +32,7 @@ impl Home {
         }
         self.settle_quick_app();
         self.settle_opening();
+        self.sync_sharp();
         crate::dial::RUNNING.store(self.screen.youtube_open(), Ordering::Relaxed);
         let player_in_front = self.screen.player_in_front();
         // Only a change in what the watcher sees moves the
@@ -205,6 +206,7 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         self.sync_rest(cx);
+        self.sync_sharp();
         self.sync_over(cx);
         self.sync_talking(cx);
         self.sync_desktop(cx);

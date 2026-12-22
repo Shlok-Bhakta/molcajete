@@ -220,6 +220,7 @@ impl Home {
             Event::QuickAudio(panel, audio) => self.on_quick_audio(&panel, audio),
             Event::Level(asked, audio) => self.on_level(&asked, audio),
             Event::Sounding(sound) => self.on_sounding(sound),
+            Event::Scaled(result) => self.on_scaled(result, cx),
             Event::NoDesktop => self.no_desktop(cx),
             Event::DesktopSound(of, volume, muted) => self.on_desktop_sound((of, volume, muted)),
             Event::Voice(call) => self.on_voice(call, cx),

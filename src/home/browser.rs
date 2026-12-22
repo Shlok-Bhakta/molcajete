@@ -30,7 +30,8 @@ impl Home {
             // it waits for the browser rather than come up over Discord.
             let hint = self.screen.browser_in_front() && cursor::take_hint();
             let (x, y) = (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.);
-            match cx.open_window(cursor::window_options(), |window, cx| {
+            let options = cursor::window_options(self.screen(cx));
+            match cx.open_window(options, |window, cx| {
                 cursor::click_through(window);
                 cx.new(|_| CursorView::new(x, y, hint))
             }) {

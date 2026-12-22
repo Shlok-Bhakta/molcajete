@@ -73,7 +73,7 @@ impl Render for Home {
         self.pictures.update(cx, |pictures, cx| pictures.trim(window, cx));
         // Everything is laid out for 1920x1080 and scaled to the real screen.
         let view = window.viewport_size();
-        self.full_screen = window.is_fullscreen().then_some(view);
+        self.measured(window);
         let k = f32::from(view.width) / 1920.0;
         let u = |x: f32| px(x * k);
 
