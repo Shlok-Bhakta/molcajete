@@ -607,6 +607,9 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         "--load-positioning=no",
         "--load-context-menu=no",
         "--load-auto-profiles=no",
+        // Nor its logo and "Drop files or URLs to play here" while it has
+        // nothing open, as between one episode and the next.
+        "--script-opts-append=osc-idlescreen=no",
     ]
     .into_iter()
     .map(String::from)
