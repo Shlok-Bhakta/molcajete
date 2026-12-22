@@ -287,12 +287,17 @@ fn end_panics_at_once() {
         // so it is stopped here), and grabbed controllers and the virtual
         // keyboard go with its open files.
         if main {
-            use std::io::Write;
-            crate::settings::bluetooth::stop_scan_now();
-            let _ = std::io::stdout().flush();
-            unsafe { libc::_exit(101) };
+            leave(101);
         }
     }));
+}
+
+/// Ends the process here and now, with nothing dropped or torn down.
+pub fn leave(code: i32) -> ! {
+    use std::io::Write;
+    crate::settings::bluetooth::stop_scan_now();
+    let _ = std::io::stdout().flush();
+    unsafe { libc::_exit(code) }
 }
 
 /// Quitting on purpose (an update's restart, Settings' restart): not a

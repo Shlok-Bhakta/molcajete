@@ -127,8 +127,8 @@ left and right change it.
 **Select + the home button** opens the same panel over anything else: a
 game, Big Picture, a video, the browser. The controllers are the panel's
 while it is up, and the game's again once it closes. It then has rows for
-what is under it too: the keyboard, the controller as a mouse, the home
-screen, and closing it (A twice). **Select with up or down** on the d-pad
+what is under it too: the keyboard and the controller as a mouse (not over a
+video), the home screen, and closing it (A twice). **Select with up or down** on the d-pad
 changes the volume anywhere, shown for a moment in the corner. Both are
 drawn on a see-through layer that is only open meanwhile.
 
@@ -184,7 +184,10 @@ drawn on a see-through layer that is only open meanwhile.
 - **Discord call**, while Discord is open: who is shown in the corner over
   games and videos: nobody, people **as they talk**, or **everyone** in the
   call (see Discord below).
-- **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours. The row says
+- **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours, and while a
+  show or movie plays also **After this episode** (or movie): nothing plays
+  after it, and its last minute, below, starts when it is over. The video's
+  controls say so beside when it ends. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
   more minutes, also in a game or another app (where the press goes to the game

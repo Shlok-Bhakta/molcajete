@@ -49,7 +49,38 @@ pub fn change_within(program: &str, args: &[&str], limit: Duration) -> Result<St
 
 /// What a command given up on after its time limit says.
 pub fn did_not_answer(program: &str) -> String {
-    format!("{program} did not answer")
+    format!("{} did not answer", service(program).unwrap_or(program))
+}
+
+/// What a tool talks to, by a name for the TV.
+fn service(program: &str) -> Option<&'static str> {
+    match program {
+        "nmcli" => Some("The network service"),
+        "bluetoothctl" => Some("Bluetooth"),
+        "wpctl" | "pw-dump" | "pw-cli" => Some("The sound service"),
+        _ => None,
+    }
+}
+
+/// The first line of what a failed tool said, in its own words; not the
+/// library's, when the service it talks to is not there to be asked
+/// ("dbus[241]: arguments to dbus_connection_get_object_path_data()...").
+fn failure(program: &str, said: Option<&str>) -> String {
+    const NOBODY: [&str; 8] = [
+        "dbus[",
+        "NMClient",
+        "NetworkManager is not running",
+        "D-Bus",
+        "DBus",
+        "connect to PipeWire",
+        "can't connect",
+        "system bus",
+    ];
+    match (said, service(program)) {
+        (Some(said), Some(service)) if NOBODY.iter().any(|sign| said.contains(sign)) => format!("{service} is not running"),
+        (Some(said), _) => clean_error(said),
+        (None, _) => format!("{program} failed"),
+    }
 }
 
 /// Runs a change and returns everything it printed, whether or not it says
@@ -103,7 +134,7 @@ fn output(program: &str, args: &[&str], input: Option<&str>, limit: Duration) ->
     } else {
         let stderr = strip_ansi(&String::from_utf8_lossy(&out.stderr));
         let said = stderr.lines().chain(stdout.lines()).map(str::trim).find(|line| !line.is_empty());
-        Err(said.map(clean_error).unwrap_or_else(|| format!("{program} failed")))
+        Err(failure(program, said))
     }
 }
 
@@ -174,6 +205,24 @@ mod tests {
             "Connection activation failed: Secrets were required, but not provided"
         );
         assert_eq!(clean_error("Failed (not really) to x"), "Failed (not really) to x");
+    }
+
+    #[test]
+    fn a_service_that_is_not_there_is_named() {
+        for (program, said, words) in [
+            ("bluetoothctl", "dbus[241]: arguments to dbus_connection_get_object_path_data() were incorrect", "Bluetooth is not running"),
+            ("nmcli", "Error: Could not create NMClient object: Could not connect: No such file or directory.", "The network service is not running"),
+            ("nmcli", "Error: NetworkManager is not running.", "The network service is not running"),
+            ("wpctl", "Could not connect to PipeWire", "The sound service is not running"),
+            ("pw-dump", "E 13:04:24.1397 mod.rt ../src/modules/module-rt.c:215:pw_rtkit_bus_get: Failed to connect to system bus: Failed", "The sound service is not running"),
+            // What it says of the thing asked for stays.
+            ("nmcli", "Error: No network with SSID 'Home' found.", "No network with SSID 'Home' found"),
+            ("df", "df: /x: No such file or directory", "df: /x: No such file or directory"),
+        ] {
+            assert_eq!(failure(program, Some(said)), words);
+        }
+        assert_eq!(failure("df", None), "df failed");
+        assert_eq!(did_not_answer("bluetoothctl"), "Bluetooth did not answer");
     }
 
     #[test]

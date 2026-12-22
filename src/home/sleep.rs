@@ -1,7 +1,8 @@
 //! The sleep timer: after a set time the video stops (so Jellyfin keeps its
 //! place) and the machine goes to sleep, which takes the TV's picture with
 //! it. A minute before, a notice says so; any button then gives it
-//! another quarter of an hour. A machine whose settings don't allow sleep
+//! another quarter of an hour. While a video plays it can end with that
+//! instead: nothing plays after it, and the last minute starts. A machine whose settings don't allow sleep
 //! (one that is always on, serving Jellyfin) turns the TV off instead, if it
 //! runs one (tv.rs).
 
@@ -61,13 +62,73 @@ pub struct SleepTimer {
     /// Started because nobody was there (rest.rs), not by anyone: a press
     /// calls it off.
     alone: bool,
+    /// The video playing, by what it is called ("episode").
+    video: Option<&'static str>,
+    /// It ends with that video, not at a time.
+    after: bool,
 }
 
 impl SleepTimer {
+    /// A video of this kind (Jellyfin's) starts, or goes on to the next.
+    pub fn playing(&mut self, kind: &str) {
+        self.video = Some(match kind {
+            "Episode" => "episode",
+            "Movie" => "movie",
+            _ => "video",
+        });
+    }
+
+    /// The video is closed: nothing to wait for any more.
+    pub fn closed(&mut self) {
+        self.video = None;
+        self.after = false;
+    }
+
+    /// Whether it ends with the video playing.
+    pub fn after_video(&self) -> bool {
+        self.after && self.video.is_some()
+    }
+
+    /// How many choices the row has: off, the end of the video while one
+    /// plays, then the times.
+    pub fn count(&self) -> usize {
+        CHOICES.len() + usize::from(self.video.is_some())
+    }
+
+    /// Which of them is picked.
+    pub fn at(&self) -> usize {
+        match (self.video.is_some(), self.choice()) {
+            _ if self.after_video() => 1,
+            (true, choice) if choice > 0 => choice + 1,
+            (_, choice) => choice,
+        }
+    }
+
+    /// Picks the one at `at`.
+    pub fn pick(&mut self, at: usize, now: Instant) {
+        match (self.video.is_some(), at) {
+            (true, 1) => {
+                self.choose(0, now);
+                self.after = true;
+            }
+            (true, at) => self.choose(at.saturating_sub(1), now),
+            (false, at) => self.choose(at, now),
+        }
+    }
+
+    /// The words for the one picked: "Off", "After this episode", "15 min".
+    pub fn words(&self) -> String {
+        match self.video.filter(|_| self.after) {
+            Some(video) => format!("After this {video}"),
+            None => choice_words(self.choice()),
+        }
+    }
+
     /// Starts the timer at `CHOICES[choice]` from `now`, or turns it off.
     pub fn choose(&mut self, choice: usize, now: Instant) {
         self.choice = choice.min(CHOICES.len() - 1);
         self.alone = false;
+        self.after = false;
         self.warned = false;
         self.warned_at = None;
         // A sleep before this does not count against it.
@@ -87,7 +148,8 @@ impl SleepTimer {
         self.ends = Some(now + left);
     }
 
-    /// Nobody has been there for long enough: the last minute, now.
+    /// Nobody has been there for long enough, or the video it was to end
+    /// with has: the last minute, now.
     pub fn leave(&mut self, now: Instant) {
         self.choose(0, now);
         self.ends = Some(now + WARN);
@@ -145,6 +207,7 @@ impl SleepTimer {
             return None;
         }
         self.ends = None;
+        self.after = false;
         self.warned = false;
         self.warned_at = None;
         Some(boot_then)
@@ -353,6 +416,44 @@ mod tests {
         assert_eq!(left_words(secs(120 * 60)), "2 h");
         assert_eq!(choice_words(0), "Off");
         assert_eq!(choice_words(5), "1 h 30 min");
+    }
+
+    #[test]
+    fn it_can_end_with_the_video_playing() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::default();
+        // Nothing playing: the times alone.
+        assert_eq!((timer.count(), timer.at()), (CHOICES.len(), 0));
+        timer.pick(1, start);
+        assert_eq!((timer.words().as_str(), timer.at(), timer.after_video()), ("15 min", 1, false));
+        // An episode: its end comes first, and what was picked stays.
+        timer.playing("Episode");
+        assert_eq!((timer.count(), timer.at(), timer.words().as_str()), (CHOICES.len() + 1, 2, "15 min"));
+        timer.pick(1, start);
+        assert_eq!((timer.words().as_str(), timer.at(), timer.after_video()), ("After this episode", 1, true));
+        assert_eq!((timer.left(start), timer.tick(start + secs(9000))), (None, Step::Nothing));
+        // Another started by hand is what it ends with then.
+        timer.playing("Movie");
+        assert!(timer.after_video() && timer.words() == "After this movie");
+        for (at, minutes) in CHOICES.iter().enumerate().skip(1) {
+            timer.pick(at + 1, start);
+            assert_eq!((timer.left(start), timer.at(), timer.after_video()), (Some(secs(u64::from(*minutes) * 60)), at + 1, false));
+        }
+        timer.pick(0, start);
+        assert_eq!((timer.left(start), timer.at(), timer.words().as_str()), (None, 0, "Off"));
+        // Closed by hand: called off, and not on again with the next one.
+        timer.pick(1, start);
+        timer.closed();
+        assert!(!timer.after_video() && timer.at() == 0);
+        timer.playing("Episode");
+        assert!(!timer.after_video());
+        // Over: the last minute, which a press calls off.
+        timer.pick(1, start);
+        timer.closed();
+        timer.leave(start);
+        assert_eq!(timer.tick(start), Step::Warn);
+        assert!(timer.snooze(start + secs(9)));
+        assert_eq!(timer.left(start + secs(9)), None);
     }
 
     #[test]

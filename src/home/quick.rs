@@ -184,6 +184,8 @@ struct Over {
     app: Option<Item>,
     /// It has a keyboard of its own (Big Picture), so no row for ours.
     types: bool,
+    /// It is a video: nothing to type into or point at.
+    video: bool,
     /// It is a game whose size can be chosen (sharp.rs).
     sharp: bool,
 }
@@ -230,10 +232,12 @@ impl Quick {
             rows.push(Row::Timer);
         }
         if let Some(over) = &self.over {
-            if !over.types {
+            if !over.types && !over.video {
                 rows.push(Row::Keyboard);
             }
-            rows.push(Row::Mouse);
+            if !over.video {
+                rows.push(Row::Mouse);
+            }
             rows.push(Row::GoHome);
             if over.app.is_some() {
                 rows.push(Row::CloseApp);
@@ -313,7 +317,7 @@ impl Home {
         let front = self.screen.active.as_ref().filter(|_| !self.screen.player_in_front());
         // Every open app has a tile on the first shelf (`place_running_games`).
         let its = |item: &&Item| front.is_some_and(|front| item.window.as_ref().is_some_and(|find| find.finds(front)));
-        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front(), sharp: self.sharp_choice().is_some() })
+        Some(Over { app: self.shelves[0].items.iter().find(its).cloned(), types: self.screen.steam_ui_in_front(), video: self.screen.player_in_front(), sharp: self.sharp_choice().is_some() })
     }
 
     /// What the panel was opened over has gone: nothing left to close.
@@ -665,15 +669,14 @@ impl Home {
                         }
                     }
                     Row::Timer => {
-                        let count = sleep::CHOICES.len() as i32;
-                        let current = self.sleep.choice() as i32;
+                        let current = self.sleep.at();
                         // A goes round; left and right stop at the ends.
                         // A and a fresh press go round; a held one stops at the end.
-                        let next = crate::input::cycle(current as usize, count as usize, nav != Nav::Left, self.repeating && nav != Nav::Select) as i32;
+                        let next = crate::input::cycle(current, self.sleep.count(), nav != Nav::Left, self.repeating && nav != Nav::Select);
                         if next == current {
                             sound::play(Sound::Bump);
                         } else {
-                            self.sleep.choose(next as usize, now);
+                            self.sleep.pick(next, now);
                             sound::play(Sound::Move);
                         }
                     }
@@ -1108,8 +1111,9 @@ impl Home {
                     let what = if tv { "TV off" } else { "Sleeps" };
                     format!("{what} at {} · {} left", clock_at(unix as i64), sleep::left_words(left))
                 });
-                let sub = sub.or_else(|| tv.then(|| "Turns the TV off after a while".into()));
-                ("Sleep timer".into(), sub, text(arrows(sleep::choice_words(self.sleep.choice()))))
+                let after = self.sleep.after_video().then(|| if tv { "The TV goes off when it ends" } else { "Sleeps when it ends" }.to_string());
+                let sub = sub.or(after).or_else(|| tv.then(|| "Turns the TV off after a while".into()));
+                ("Sleep timer".into(), sub, text(arrows(self.sleep.words())))
             }
             Row::Talking => {
                 let (choice, sub) = self.talking.show.words();

@@ -114,7 +114,10 @@ impl Home {
                 // A file played to its end goes on to the next episode,
                 // unless its card was dismissed, in the same mpv window.
                 let finished = ended == Ended::Finished;
-                let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished)));
+                // With the sleep timer set to end with it, nothing plays
+                // after it. (Closed by hand is not its end.)
+                let last = self.sleep.after_video() && ended != Ended::Stopped;
+                let next = self.player.and_then(|handle| handle.read(cx).ok().and_then(|view| view.next_after_end(finished && !last)));
                 // One cut off (the network, Jellyfin or the disk) or never
                 // opened says so rather than just closing.
                 if let Some((title, detail)) = ended_notice(ended) {
@@ -129,6 +132,9 @@ impl Home {
                         jellyfin::stop_player();
                         self.close_player(cx);
                     }
+                }
+                if last {
+                    self.sleep.leave(Instant::now());
                 }
             }
             Event::Player(_, PlayerEvent::Tracks(tracks)) => {

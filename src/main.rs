@@ -134,6 +134,12 @@ fn main() {
             health::stopped();
             cx.quit()
         });
+        // Quitting, or the session gone, ends here. Dropped as usual, the
+        // window and the GPU's driver go after the display does: at the end
+        // of every session the driver closed its connection to an Xwayland
+        // no longer there, which exits from inside the unloading and
+        // aborts (a crash report, and a slower log out).
+        cx.on_app_quit(|_| -> std::future::Ready<()> { health::leave(0) }).detach();
 
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
         let options = WindowOptions {
