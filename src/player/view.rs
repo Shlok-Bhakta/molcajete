@@ -154,6 +154,9 @@ impl PlayerView {
             vec![(&[Button::A][..], if self.paused { "play" } else { "pause" })]
         };
         items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], "chapters"), (&[Button::X], "audio and subtitles")]);
+        if self.shrinks {
+            items.push((&[Button::Y][..], "in the corner"));
+        }
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
         // Nothing, not "−0:00", until the video has said how long it is.
         let remaining = (length > 0.).then(|| format!("−{}", clock((length - shown).max(0.))));

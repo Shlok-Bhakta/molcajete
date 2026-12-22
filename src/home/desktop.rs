@@ -74,9 +74,18 @@ fn switch(to: &'static str, done: impl FnOnce(bool) + Send + 'static) {
     });
 }
 
-/// Whether `window` has a button on the bar: any but the home screen's own.
+/// Has the session move the home screen's own video: `to` is a word of
+/// `console-mode`'s (small_video.rs).
+pub(super) fn place_video(to: &'static str, done: impl FnOnce(bool) + Send + 'static) {
+    switch(to, done);
+}
+
+/// Whether `window` has a button on the bar: any but the home screen's own,
+/// which the player that waits for the next video is one of (it has no file
+/// open, and would only be black).
 fn on_bar(window: &windows::Window) -> bool {
-    !window.app_id.is_empty() && window.app_id != windows::HOME_APP_ID
+    let waiting = window.app_id == crate::jellyfin::PLAYER_APP_ID && window.title.starts_with("No file");
+    !window.app_id.is_empty() && window.app_id != windows::HOME_APP_ID && !waiting
 }
 
 /// Whether `window` leaves full screen as the desktop starts: any but a
@@ -677,6 +686,7 @@ mod tests {
         assert!(!opens_up(&window("steamwebhelper", "Steam Big Picture Mode")) && !opens_up(&window("Minecraft 1.8.9", "Minecraft 1.8.9")));
         assert!(!opens_up(&window("molcajete", "molcajete")) && !on_bar(&window("molcajete", "molcajete")));
         assert!(on_bar(&window("steamwebhelper", "Steam Big Picture Mode")) && on_bar(&window("molcajete-youtube", "YouTube")));
+        assert!(on_bar(&window("mpv", "Frieren - mpv")) && !on_bar(&window("mpv", "No file - mpv")));
     }
 
     #[test]

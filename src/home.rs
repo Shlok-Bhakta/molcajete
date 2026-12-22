@@ -29,6 +29,7 @@ mod settings;
 mod sharp;
 pub mod sleep;
 mod small;
+mod small_video;
 pub(crate) mod talking;
 mod tile_menu;
 mod trashing;
@@ -312,6 +313,10 @@ pub struct Home {
     hidden: Option<(u64, bool)>,
     /// The video that was left for something else, paused (aside.rs).
     aside: Option<aside::Aside>,
+    /// It is in the corner, or on its way there or back (small_video.rs).
+    corner: Option<small_video::Corner>,
+    /// The session can put it there, as far as is known.
+    corner_here: bool,
     /// When B last stopped a video (see `LEFT_VIDEO_FOR`, `BACK_GUARD`).
     left_video: Option<Instant>,
     /// The number of the newest short-list read applied.
@@ -443,6 +448,9 @@ enum Event {
     /// The volume, for the level shown over anything, by its `alive` flag
     /// (over.rs).
     Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
+    /// The session has put the video in the corner, or back, if it could
+    /// (small_video.rs).
+    VideoPlaced { small: bool, worked: bool },
     /// The session would not switch to the desktop (desktop.rs).
     NoDesktop,
     /// The volume and mute, for the desktop's bar (desktop.rs).
@@ -663,6 +671,8 @@ impl Home {
             playback: None,
             hidden: None,
             aside: None,
+            corner: None,
+            corner_here: desktop::offered(),
             left_video: None,
             shelves_asked: 0,
             search: None,

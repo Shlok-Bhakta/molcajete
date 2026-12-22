@@ -64,13 +64,15 @@ impl Home {
     }
 
     /// Y in YouTube, and the row in quick settings.
-    pub(super) fn shrink_youtube(&mut self) {
+    pub(super) fn shrink_youtube(&mut self, cx: &mut Context<Self>) {
         if self.screen.small || self.small.asked.is_some() || !self.can_shrink_youtube() {
             return;
         }
         match ask(Ask::Small) {
             Ok(()) => {
                 sound::play(Sound::Select);
+                // There is one corner.
+                self.grow_video(false, cx);
                 self.small.asked = Some((Instant::now(), self.screen.youtube_in_front()));
             }
             Err(error) => {
@@ -96,7 +98,7 @@ impl Home {
             Step::Back => self.grow_youtube(),
         }
         // Over the picture, which is over the home screen.
-        if self.screen.small && self.quick.as_mut().is_some_and(|quick| !std::mem::replace(&mut quick.raised, true)) {
+        if (self.screen.small || self.screen.small_video) && self.quick.as_mut().is_some_and(|quick| !std::mem::replace(&mut quick.raised, true)) {
             self.sync_over(cx);
         }
     }

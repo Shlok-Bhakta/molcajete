@@ -14,7 +14,7 @@ const WAITS: Duration = Duration::from_secs(10 * 60);
 pub(super) struct Aside {
     playback: u64,
     media: jellyfin::Media,
-    since: Instant,
+    pub(super) since: Instant,
     /// It plays on once it is back: it was paused here, not by hand before.
     paused: bool,
 }
@@ -31,11 +31,13 @@ enum Step {
 
 /// What to do about the video now. `aside` is for how long it has been left,
 /// `in_front` whether it is what is seen, and `elsewhere` whether something
-/// else is: for a moment, as windows change over, neither may be.
-fn step(aside: Option<Duration>, starting: bool, in_front: bool, elsewhere: bool) -> Step {
+/// else is: for a moment, as windows change over, neither may be. `small`: it
+/// plays on in the corner (small_video.rs), or is on its way there or back.
+fn step(aside: Option<Duration>, starting: bool, in_front: bool, elsewhere: bool, small: bool) -> Step {
     match aside {
-        None if !starting && !in_front && elsewhere => Step::Leave,
         Some(_) if in_front => Step::Back,
+        _ if small => Step::Nothing,
+        None if !starting && !in_front && elsewhere => Step::Leave,
         Some(since) if since >= WAITS => Step::Close,
         _ => Step::Nothing,
     }
@@ -52,7 +54,7 @@ impl Home {
         self.aside.take_if(|aside| aside.playback != playback);
         let Ok((starting, in_front)) = handle.read(cx).map(|view| (view.starting(), view.in_front)) else { return };
         let elsewhere = !self.screen.player_in_front() && (self.screen.active.is_some() || windows::DESKTOP.load(Ordering::Relaxed));
-        match step(self.aside.as_ref().map(|aside| aside.since.elapsed()), starting, in_front, elsewhere) {
+        match step(self.aside.as_ref().map(|aside| aside.since.elapsed()), starting, in_front, elsewhere, self.corner.is_some()) {
             Step::Nothing => {}
             Step::Leave => self.put_aside(cx),
             Step::Back => {
@@ -65,8 +67,16 @@ impl Home {
         }
     }
 
-    /// Something else is in front of the video, or is about to be: it waits.
+    /// Something else is in front of the video, or is about to be: it waits,
+    /// or plays on in the corner.
     pub(super) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        let small = self.corner.is_some();
+        // One that waited plays on in the corner.
+        if small && self.aside.is_some() {
+            pause(false);
+            self.place_running_games(!self.screen.home_in_front());
+            return cx.notify();
+        }
         let Some((playback, handle)) = self.playback.zip(self.player).filter(|_| self.aside.is_none()) else { return };
         let Ok((mut media, position, duration, was_paused)) = handle.read(cx).map(|view| (view.media.clone(), view.position, view.duration, view.paused)) else {
             return;
@@ -74,12 +84,21 @@ impl Home {
         if duration > 0. {
             media.progress = Some((position / duration).clamp(0., 1.) as f32);
         }
-        if !was_paused {
-            pause(true);
+        if was_paused == small {
+            pause(!small);
         }
-        self.aside = Some(Aside { playback, media, since: Instant::now(), paused: !was_paused });
+        self.aside = Some(Aside { playback, media, since: Instant::now(), paused: !was_paused && !small });
         self.place_running_games(!self.screen.home_in_front());
         cx.notify();
+    }
+
+    /// Out of the corner, to wait as one left for something else does.
+    pub(super) fn wait_from_now(&mut self) {
+        if let Some(aside) = &mut self.aside {
+            pause(true);
+            aside.paused = true;
+            aside.since = Instant::now();
+        }
     }
 
     /// The tile for the video that waits.
@@ -110,6 +129,9 @@ impl Home {
             aside.paused = true;
         }
         self.stay_home = None;
+        if self.corner.is_some() {
+            return self.grow_video(true, cx);
+        }
         windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
     }
 
@@ -133,20 +155,27 @@ mod tests {
     #[test]
     fn a_video_waits_while_something_else_is_in_front() {
         // Playing, seen; and starting, with the home screen still up.
-        assert_eq!(step(None, false, true, false), Step::Nothing);
-        assert_eq!(step(None, true, false, true), Step::Nothing);
+        assert_eq!(step(None, false, true, false, false), Step::Nothing);
+        assert_eq!(step(None, true, false, true, false), Step::Nothing);
         // No window in front for a moment is nobody leaving.
-        assert_eq!(step(None, false, false, false), Step::Nothing);
-        assert_eq!(step(None, false, false, true), Step::Leave);
+        assert_eq!(step(None, false, false, false, false), Step::Nothing);
+        assert_eq!(step(None, false, false, true, false), Step::Leave);
         // Left once, not again and again, until it is back.
         let left = Some(Duration::from_secs(5));
-        assert_eq!(step(left, false, false, true), Step::Nothing);
-        assert_eq!(step(left, false, true, false), Step::Back);
+        assert_eq!(step(left, false, false, true, false), Step::Nothing);
+        assert_eq!(step(left, false, true, false, false), Step::Back);
     }
 
     #[test]
     fn a_video_nobody_goes_back_to_closes() {
-        assert_eq!(step(Some(WAITS), false, false, true), Step::Close);
-        assert_eq!(step(Some(WAITS), false, true, false), Step::Back, "just in time");
+        assert_eq!(step(Some(WAITS), false, false, true, false), Step::Close);
+        assert_eq!(step(Some(WAITS), false, true, false, false), Step::Back, "just in time");
+    }
+
+    #[test]
+    fn one_in_the_corner_plays_on_until_it_is_gone_back_to() {
+        assert_eq!(step(Some(WAITS), false, false, true, true), Step::Nothing);
+        assert_eq!(step(None, false, false, true, true), Step::Nothing);
+        assert_eq!(step(Some(WAITS), false, true, false, false), Step::Back);
     }
 }

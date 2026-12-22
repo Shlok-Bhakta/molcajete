@@ -89,6 +89,8 @@ pub(super) enum Row {
     Sharp,
     /// YouTube's video in the corner, over everything (small.rs).
     Small,
+    /// The home screen's own there (small_video.rs).
+    SmallVideo,
     Timer,
     /// Over a game or an app: Select + Y, for those who don't know it...
     Keyboard,
@@ -117,6 +119,7 @@ impl Row {
             "headsetmic" => Row::HeadsetMic,
             "talking" => Row::Talking,
             "youtube" => Row::Small,
+            "video" => Row::SmallVideo,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
             "tv" => Row::TurnOffTv,
@@ -172,6 +175,8 @@ pub(super) struct Quick {
     discord: bool,
     /// YouTube is, in a session that can put it in the corner.
     youtube: bool,
+    /// A video is open that can go to the corner.
+    video: bool,
     /// Drawn over every window, on the home screen too (`quick_layered`).
     pub(super) raised: bool,
     /// Opened over something other than the home screen (over.rs).
@@ -224,6 +229,9 @@ impl Quick {
         }
         if self.youtube {
             rows.push(Row::Small);
+        }
+        if self.video {
+            rows.push(Row::SmallVideo);
         }
         // A machine whose settings don't allow sleep has no use for either
         // row, but its timer can turn the TV off instead.
@@ -401,7 +409,8 @@ impl Home {
             over_settings: self.settings.is_some(),
             discord: self.discord_open(),
             youtube: self.can_shrink_youtube(),
-            raised: self.screen.small,
+            video: self.can_shrink_video(cx),
+            raised: self.screen.small || self.screen.small_video,
             over: self.what_is_under(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
@@ -709,7 +718,18 @@ impl Home {
                         if self.screen.youtube_in_front() {
                             self.put_quick_away();
                         }
-                        self.shrink_youtube();
+                        self.shrink_youtube(cx);
+                    }
+                    Row::SmallVideo if self.corner.is_some_and(super::small_video::Corner::small) => {
+                        self.grow_video(false, cx);
+                        sound::play(Sound::Move);
+                    }
+                    Row::SmallVideo => {
+                        // The panel over the video itself goes with it.
+                        if self.screen.player_in_front() {
+                            self.put_quick_away();
+                        }
+                        self.shrink_video(cx);
                     }
                     Row::Keyboard if nav == Nav::Select => {
                         self.put_quick_away();
@@ -1136,6 +1156,11 @@ impl Home {
                 let small = self.screen.small;
                 let sub = if small { "It goes back to YouTube, which plays on" } else { "Its video, over anything; or Y in YouTube" };
                 ("YouTube in the corner".into(), Some(sub.into()), switch(small, hue, k))
+            }
+            Row::SmallVideo => {
+                let small = self.video_small();
+                let sub = if small { "Turned off, it waits on the Home row" } else { "Over anything; or Y while it plays" };
+                ("Video in the corner".into(), Some(sub.into()), switch(small, hue, k))
             }
             Row::Keyboard => ("Keyboard".into(), Some("Or Select + Y".into()), more()),
             Row::Mouse => ("Controller as a mouse".into(), Some("Or Select + B, which also ends it".into()), more()),
