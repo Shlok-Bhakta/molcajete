@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::toplevel::Action;
+use crate::{steam::own_window, toplevel::Action};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,14 +61,14 @@ impl Snapshot {
     pub fn steam_in_front(&self) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|window| window.app_id == "steamwebhelper" || window.steam_game().is_some())
+            .is_some_and(|window| own_window(&window.app_id) || window.steam_game().is_some())
     }
 
     /// True when Steam's own interface (Big Picture, or one of its windows)
     /// has the focus, as opposed to a game it started. It has an on-screen
     /// keyboard of its own that types there.
     pub fn steam_ui_in_front(&self) -> bool {
-        self.active.as_ref().is_some_and(|window| window.app_id == "steamwebhelper")
+        self.active.as_ref().is_some_and(|window| own_window(&window.app_id))
     }
 
     /// True when the web browser has the focus.
@@ -255,7 +255,7 @@ pub struct Match {
 fn same_app(a: &str, b: &str) -> bool {
     let full = |id: &str| id.split('.').count() >= 3 && !id.contains(char::is_whitespace);
     let last = |id: &str| id.rsplit('.').next().unwrap_or(id).to_lowercase();
-    a == b || (full(a) != full(b) && last(a) == last(b))
+    a == b || (own_window(a) && own_window(b)) || (full(a) != full(b) && last(a) == last(b))
 }
 
 impl Match {
@@ -306,14 +306,12 @@ impl Match {
         ))
     }
 
-    /// Arguments for `wlrctl toplevel <action>` that pick this window.
+    /// The `wlrctl toplevel <action>` that picks this window. Steam's are
+    /// tried by one name, then the other.
     pub fn wlrctl(&self, action: &str) -> String {
-        let mut command = format!("wlrctl toplevel {action} {}", quote(&format!("app_id:{}", self.app_id)));
-        if let Some(title) = &self.title {
-            command.push(' ');
-            command.push_str(&quote(&format!("title:{title}")));
-        }
-        command
+        let title = self.title.as_ref().map(|title| format!(" {}", quote(&format!("title:{title}")))).unwrap_or_default();
+        let by = |app_id: &str| format!("wlrctl toplevel {action} {}{title}", quote(&format!("app_id:{app_id}")));
+        if own_window(&self.app_id) { crate::steam::WINDOWS.map(by).join(" || ") } else { by(&self.app_id) }
     }
 }
 
@@ -673,12 +671,11 @@ fn is_steam_clutter(window: &Window) -> bool {
 /// one with no name to find it by.
 pub fn someones_app(window: &Window) -> bool {
     let ours = [HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID, crate::youtube::APP_ID, crate::discord::APP_ID];
-    let steams = ["steamwebhelper", "steam"];
-    !window.app_id.is_empty() && window.steam_game().is_none() && !ours.contains(&window.app_id.as_str()) && !steams.contains(&window.app_id.as_str())
+    !window.app_id.is_empty() && window.steam_game().is_none() && !ours.contains(&window.app_id.as_str()) && !own_window(&window.app_id)
 }
 
 fn steam_clutter(app_id: &str, title: &str) -> bool {
-    app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&title)
+    own_window(app_id) && STEAM_CLUTTER.contains(&title)
 }
 
 /// What to note about the front from one look at the screen: something else
@@ -785,7 +782,8 @@ fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, fill: &[String]
 fn known(app_id: &str) -> bool {
     app_id.starts_with("steam_app_")
         || app_id.starts_with(HOME_APP_ID)
-        || [crate::jellyfin::PLAYER_APP_ID, "steamwebhelper", "steam"].contains(&app_id)
+        || own_window(app_id)
+        || app_id == crate::jellyfin::PLAYER_APP_ID
         || KEEP_FULLSCREEN.contains(&app_id)
 }
 
@@ -1237,9 +1235,22 @@ mod tests {
     fn wlrctl_picks_by_app_id_and_title_quoted() {
         assert_eq!(Match::app("mpv").wlrctl("focus"), "wlrctl toplevel focus 'app_id:mpv'");
         assert_eq!(
-            Match::titled("steamwebhelper", "Steam's \"Launching\"").wlrctl("minimize"),
-            "wlrctl toplevel minimize 'app_id:steamwebhelper' 'title:Steam'\\''s \"Launching\"'"
+            Match::titled("foot", "Someone's \"shell\"").wlrctl("minimize"),
+            "wlrctl toplevel minimize 'app_id:foot' 'title:Someone'\\''s \"shell\"'"
         );
+        // Steam's by either name.
+        assert_eq!(
+            Match::titled("steamwebhelper", "Steam").wlrctl("find"),
+            "wlrctl toplevel find 'app_id:steam' 'title:Steam' || wlrctl toplevel find 'app_id:steamwebhelper' 'title:Steam'"
+        );
+    }
+
+    #[test]
+    fn steams_windows_are_found_by_either_name() {
+        let big_picture = Match::titled("steam", "Steam Big Picture Mode");
+        let window = |app_id: &str, title: &str| Window { app_id: app_id.into(), title: title.into(), game: None };
+        assert!(big_picture.finds(&window("steam", "Steam Big Picture Mode")) && big_picture.finds(&window("steamwebhelper", "Steam Big Picture Mode")));
+        assert!(!big_picture.finds(&window("steam", "Steam")) && !big_picture.finds(&window("steam_app_10", "Steam Big Picture Mode")));
     }
 
     #[test]
@@ -1296,8 +1307,11 @@ mod tests {
     #[test]
     fn a_steam_game_in_front_is_steam_but_not_steams_own_interface() {
         let front = |app_id: &str, game: Option<&str>| super::Snapshot { active: Some(window(app_id, "", game)), ..Default::default() };
-        let big_picture = front("steamwebhelper", None);
-        assert!(big_picture.steam_in_front() && big_picture.steam_ui_in_front());
+        // By its name since December 2026, and the one before.
+        for name in ["steam", "steamwebhelper"] {
+            let big_picture = front(name, None);
+            assert!(big_picture.steam_in_front() && big_picture.steam_ui_in_front());
+        }
         // A Proton game, and a native one found through its program.
         for game in [front("steam_app_1478500", None), front("Terraria.bin.x86_64", Some("steam_app_105600"))] {
             assert!(game.steam_in_front() && !game.steam_ui_in_front());
@@ -1311,9 +1325,9 @@ mod tests {
         let window = |app_id: &str, title: &str| Window { app_id: app_id.into(), title: title.into(), game: None };
         let home = window(HOME_APP_ID, "");
         assert!(only_home_left(&[home.clone(), window("mpv", "")]));
-        assert!(only_home_left(&[home.clone(), window("steamwebhelper", "Steam"), window("steamwebhelper", "Special Offers")]));
+        assert!(only_home_left(&[home.clone(), window("steam", "Steam"), window("steamwebhelper", "Special Offers")]));
         // Big Picture, a game or an app still open is not the home screen alone.
-        assert!(!only_home_left(&[home.clone(), window("steamwebhelper", "Steam Big Picture Mode")]));
+        assert!(!only_home_left(&[home.clone(), window("steam", "Steam Big Picture Mode")]));
         assert!(!only_home_left(&[home.clone(), window("steam_app_123", "Game")]));
         assert!(!only_home_left(&[home, window(BROWSER_APP_ID, "")]));
     }

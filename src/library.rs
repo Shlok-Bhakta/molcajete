@@ -291,7 +291,7 @@ fn apps() -> Vec<Item> {
             "Steam",
             "Games, store and friends, in Big Picture",
             &steam_command("steam://open/bigpicture"),
-            Match::titled("steamwebhelper", "Steam Big Picture Mode"),
+            big_picture(),
             icon_path("steam"),
             0x171a21,
             0x1b2838,
@@ -357,6 +357,11 @@ fn browser_command() -> String {
     )
 }
 
+/// Big Picture's window.
+fn big_picture() -> Match {
+    Match::titled(steam::WINDOWS[0], "Steam Big Picture Mode")
+}
+
 /// A shell command that opens a `steam://` link in Big Picture.
 ///
 /// Steam started at login (`-silent`) or by a link runs in its desktop mode,
@@ -371,7 +376,7 @@ fn browser_command() -> String {
 /// come within 20 seconds of asking, Steam is shut down and started again
 /// in Big Picture with the link, unless a game is running.
 fn steam_command(url: &str) -> String {
-    let big_picture = "wlrctl toplevel find app_id:steamwebhelper 'title:Steam Big Picture Mode'";
+    let big_picture = format!("{{ {}; }}", big_picture().wlrctl("find"));
     // The brackets keep pgrep from finding this command's own shell.
     let game_running = "pgrep -f '[r]eaper SteamLaunch' > /dev/null";
     format!(
@@ -1024,6 +1029,13 @@ mod tests {
     /// As `run_launch`; with `stuck`, Steam ignores requests for Big Picture
     /// until it restarts, and with `game`, a game is running.
     fn run_launch_with(command: &str, steam_running: bool, big_picture_open: bool, stuck: bool, game: bool) -> Vec<String> {
+        // Whichever of its names Steam's window has, it is found the same.
+        let [now, before] = steam::WINDOWS.map(|named| run_launch_named(command, steam_running, big_picture_open, stuck, game, named));
+        assert_eq!(now, before);
+        now
+    }
+
+    fn run_launch_named(command: &str, steam_running: bool, big_picture_open: bool, stuck: bool, game: bool, named: &str) -> Vec<String> {
         use std::os::unix::fs::PermissionsExt;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1049,7 +1061,7 @@ mod tests {
             ),
         );
         stub("pgrep", &format!("[ \"$1\" = -f ] && exit {}; [ -e '{}.running' ]", if game { 0 } else { 1 }, log.display()));
-        stub("wlrctl", &format!("[ -e '{}.bp' ]", log.display()));
+        stub("wlrctl", &format!("[ -e '{}.bp' ] && [ \"$3\" = 'app_id:{named}' ]", log.display()));
         stub("sleep", "true");
         if steam_running {
             fs::write(dir.join("steam.log.running"), "").unwrap();

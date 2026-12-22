@@ -14,6 +14,15 @@ mod vdf;
 pub use shortcuts::{Shortcut, shortcuts};
 pub use vdf::Vdf;
 
+/// What Steam's own windows go by, Big Picture and its pop-ups alike: the web
+/// page that draws them, and since the client of December 2026 Steam itself.
+pub const WINDOWS: [&str; 2] = ["steam", "steamwebhelper"];
+
+/// Whether a window of `app_id` is Steam's own, and not a game's.
+pub fn own_window(app_id: &str) -> bool {
+    WINDOWS.contains(&app_id)
+}
+
 /// Steam tools that are installed like games but are not games.
 const NOT_GAMES: [&str; 5] = ["Proton", "Steam Linux Runtime", "Steamworks", "Steam Controller Configs", "SteamVR"];
 

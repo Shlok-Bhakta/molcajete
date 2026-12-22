@@ -48,7 +48,7 @@ impl Home {
         let now = Instant::now();
         self.stay_home = self.stay_home.filter(|&until| now < until);
         self.leave_steam = self.leave_steam.filter(|&until| now < until);
-        let big_picture = self.screen.active.as_ref().is_some_and(|window| window.app_id == "steamwebhelper");
+        let big_picture = self.screen.steam_ui_in_front();
         let away = !self.screen.home_in_front() && !self.screen.player_in_front();
         // A video B stopped can still take the focus as it goes (its window
         // was only just opening): the home screen takes it back.

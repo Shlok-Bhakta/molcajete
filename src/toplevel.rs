@@ -79,6 +79,12 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
     }
 }
 
+/// Whether a window of app id `id` is one of `app_id`'s: Steam's go by either
+/// of its names.
+fn named(id: &str, app_id: &str) -> bool {
+    id == app_id || (crate::steam::own_window(id) && crate::steam::own_window(app_id))
+}
+
 /// Whether a window's `states`, as the compositor sends them, have `wanted`.
 fn has(states: &[u8], wanted: State) -> bool {
     states.as_chunks::<4>().0.iter().any(|bytes| u32::from_ne_bytes(*bytes) == wanted as u32)
@@ -236,7 +242,9 @@ fn act_on(stream: std::os::unix::net::UnixStream, action: Action, app_id: &str, 
     let mut found = state
         .found
         .iter()
-        .filter(|(_, id, name, _)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)))
+        .filter(|(_, id, name, _)| {
+            id.as_deref().is_some_and(|id| named(id, app_id)) && title.is_none_or(|title| name.as_deref() == Some(title))
+        })
         .map(|(window, ..)| window)
         .peekable();
     // Asked again just before the request, which may come seconds after the
