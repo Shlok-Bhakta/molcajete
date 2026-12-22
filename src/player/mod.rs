@@ -30,6 +30,7 @@ use crate::{
     pictures::Pictures,
 };
 
+pub mod comfort;
 mod labels;
 mod names;
 mod start;
@@ -39,6 +40,7 @@ mod view;
 use labels::track_labels;
 pub use names::{is_ending, is_opening, language_codes, language_name};
 pub use start::{Start, StartPress, start_press};
+pub use tracks::Chosen;
 use start::SPIN;
 #[cfg(test)]
 use start::START_CARD_FOR;
@@ -166,6 +168,7 @@ enum Subtitles {
 struct Panel {
     /// 0 is audio, 1 is subtitles.
     column: usize,
+    /// The row in each: its tracks, then the one row of comfort.rs.
     row: [usize; 2],
     touched: Instant,
     /// The focus ring, fading from row to row.

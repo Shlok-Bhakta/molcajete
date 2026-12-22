@@ -351,7 +351,11 @@ the next or previous chapter, X opens the audio and subtitle tracks, B hides
 the controls and then stops: the home screen is back at once, while the player
 closes behind it (more B presses in that second do nothing). Tracks are
 listed by what they are for ("English · Signs & songs", "Spanish · Latin
-America", "Japanese · 5.1"), whatever the file titles them. An episode with
+America", "Japanese · 5.1"), whatever the file titles them. Under the tracks
+are two choices that hold for every video, kept with the settings: **Even
+volume** brings quiet voices up and holds loud scenes down, for films mixed
+for a cinema and for late at night, and **Size** is how big subtitles are
+(Small, Normal, Large, Largest). An episode with
 no English sound says so in the tracks panel, and Y there switches its show
 to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
