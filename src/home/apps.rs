@@ -236,6 +236,7 @@ impl Home {
                 if let Some(find) = &item.window {
                     self.opening.retain(|(_, _, at)| at.elapsed() < OPENING_WAIT);
                     self.opening.push((find.clone(), item.command.clone(), Instant::now()));
+                    self.sync_sharp();
                 }
                 self.hand_over(item.window.as_ref());
                 self.game_from_home = item.window.clone().filter(|find| through_steam(item, find)).map(FromHome::new);
@@ -301,9 +302,13 @@ impl Home {
 
     /// Forgets the apps whose window has appeared, or that took too long.
     pub(super) fn settle_opening(&mut self) {
-        let windows = &self.screen.windows;
+        let (windows, waiting) = (&self.screen.windows, self.opening.len());
         self.opening
             .retain(|(find, _, at)| at.elapsed() < OPENING_WAIT && !windows.iter().any(|window| find.finds(window)));
+        // Not said any more by the time the home screen is seen again.
+        if self.opening.len() < waiting && self.notice.as_ref().is_some_and(|notice| notice.detail == ON_ITS_WAY) {
+            self.notice = None;
+        }
     }
 
     /// Closes the item's app or game, if it is open.
@@ -371,6 +376,9 @@ const LOADING_LOOK: Duration = Duration::from_secs(2);
 /// The longest a game can take to show its window after its launcher's went
 /// and still be shown as opening.
 const LOADING_WAIT: Duration = Duration::from_secs(300);
+
+/// Said under "Opening …" until its window is there (`settle_opening`).
+pub(super) const ON_ITS_WAY: &str = "One moment";
 
 /// What a press on a game's tile said while its last run's processes were
 /// up (`on_leftovers`): A ends them and starts it, B does nothing.

@@ -1035,7 +1035,7 @@ impl Home {
                         self.close_search(cx);
                         self.open_item(&item);
                         if self.opening_now(&item) {
-                            self.show_notice(format!("Opening {}", item.title), "One moment", LAVENDER);
+                            self.show_notice(format!("Opening {}", item.title), super::apps::ON_ITS_WAY, LAVENDER);
                         }
                     }
                 }

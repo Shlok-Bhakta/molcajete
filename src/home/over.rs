@@ -114,10 +114,10 @@ impl Home {
         // A window is drawn as it opens, and drawing this one reads the home
         // screen, busy here: once it is free.
         self.over_opening = true;
-        let home = cx.entity();
+        let (home, screen) = (cx.entity(), self.screen(cx));
         cx.defer(move |cx| {
             let view = home.clone();
-            let opened = cx.open_window(cursor::layer_options("molcajete-over"), |window, cx| {
+            let opened = cx.open_window(cursor::layer_options("molcajete-over", screen), |window, cx| {
                 cursor::click_through(window);
                 cx.new(|cx| {
                     cx.observe(&view, |_, _, cx| cx.notify()).detach();

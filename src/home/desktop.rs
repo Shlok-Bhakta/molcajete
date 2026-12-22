@@ -203,7 +203,8 @@ impl Home {
 
     /// Keeps the desktop's own windows open and the volume right.
     pub(super) fn sync_desktop(&mut self, cx: &mut Context<Self>) {
-        let k = f32::from(self.screen(cx).width) / 1920.;
+        let screen = self.screen(cx);
+        let k = f32::from(screen.width) / 1920.;
         let events = self.events.clone();
         let Some(desktop) = &mut self.desktop else { return };
         if desktop.sound_at.is_none_or(|at| at.elapsed() >= SOUND_EVERY) {
@@ -233,12 +234,12 @@ impl Home {
             let (behind, bar) = home.read_with(cx, |home, _| home.desktop.as_ref().map_or((true, true), |desktop| (desktop.behind.is_some(), desktop.bar.is_some())));
             if !behind {
                 let view = home.clone();
-                let opened = cx.open_window(layer("molcajete-desktop", Layer::Background, None), |_, cx| cx.new(|_| Behind { home: view, picture }));
+                let opened = cx.open_window(layer("molcajete-desktop", screen, Layer::Background, None), |_, cx| cx.new(|_| Behind { home: view, picture }));
                 home.update(cx, |home, _| keep(home, opened.map(Into::into), |desktop| &mut desktop.behind));
             }
             if !bar {
                 let view = home.clone();
-                let opened = cx.open_window(layer("molcajete-bar", Layer::Top, Some(px(BAR * k))), |_, cx| {
+                let opened = cx.open_window(layer("molcajete-bar", screen, Layer::Top, Some(px(BAR * k))), |_, cx| {
                     cx.new(|cx| {
                         cx.observe(&view, |_, _, cx| cx.notify()).detach();
                         Bar { home: view }
@@ -274,11 +275,10 @@ impl Home {
         let screen = self.screen(cx);
         let home = cx.entity();
         cx.defer(move |cx| {
-            let mut options = layer("molcajete-menu", Layer::Top, None);
-            options.focus = true;
             // Over all but the bar, so its buttons can still be pressed.
             let size = gpui::size(screen.width, screen.height - px(BAR * f32::from(screen.width) / 1920.));
-            options.window_bounds = Some(WindowBounds::Windowed(gpui::Bounds { origin: gpui::point(px(0.), px(0.)), size }));
+            let mut options = layer("molcajete-menu", size, Layer::Top, None);
+            options.focus = true;
             if let WindowKind::LayerShell(layer) = &mut options.kind {
                 // It is typed into to find an app.
                 layer.keyboard_interactivity = KeyboardInteractivity::Exclusive;
@@ -348,8 +348,8 @@ fn wallpaper() -> Option<PathBuf> {
 
 /// A window of the desktop's own: over the whole screen but what the bar
 /// takes, or (`tall`) the bar itself, which takes its height from the rest.
-fn layer(name: &'static str, on: Layer, tall: Option<Pixels>) -> WindowOptions {
-    let mut options = cursor::layer_options(name);
+fn layer(name: &'static str, screen: Size<Pixels>, on: Layer, tall: Option<Pixels>) -> WindowOptions {
+    let mut options = cursor::layer_options(name, screen);
     if let WindowKind::LayerShell(layer) = &mut options.kind {
         layer.layer = on;
         if let Some(tall) = tall {
