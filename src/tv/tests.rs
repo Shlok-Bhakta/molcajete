@@ -20,6 +20,11 @@ fn the_tv_says_what_it_is_and_whether_it_is_on() {
     assert!(device.token_auth);
     let standby = parse_device(&S85F.replace(r#""PowerState":"on""#, r#""PowerState":"standby""#)).unwrap();
     assert!(!standby.on);
+    // Off for a few hours, it still answers, with nothing in the field.
+    // Taken for on, a controller could not turn it on, and going to sleep
+    // pressed its power button, which turned it on.
+    let long_off = parse_device(&S85F.replace(r#""PowerState":"on""#, r#""PowerState":"""#)).unwrap();
+    assert!(!long_off.on);
     // An older TV that does not say is on: it answered.
     let older = parse_device(&S85F.replace(r#""PowerState":"on","#, "")).unwrap();
     assert!(older.on);

@@ -209,6 +209,17 @@ fn someone_arrived(name: &str) -> bool {
     crate::settings::controllers::read().iter().any(|pad| pad.name == name)
 }
 
+/// A controller back this soon after it went is its receiver resetting (seen
+/// four times in as many minutes just after the TV was turned off, each one
+/// turning it on again), not someone turning it on. Someone who does turn
+/// one off and on this quickly still has their first press.
+const BACK_AGAIN: Duration = Duration::from_secs(10);
+
+/// Whether a pad called `name`, connecting `now`, was here a moment ago.
+fn back_again(gone: &HashMap<String, Instant>, name: &str, now: Instant) -> bool {
+    gone.get(name).is_some_and(|at| now.duration_since(*at) < BACK_AGAIN)
+}
+
 /// A pad gone while the keyboard had the pads turns the mouse off again as
 /// they come back only if it went this recently: a Select + B already on its
 /// way then, not one pressed on another pad well after.
@@ -675,6 +686,8 @@ fn read_pads(
     // When a pad went away while the keyboard had the pads: a Select + B on
     // it, still on its way, must not leave the mouse on once they come back.
     let mut gone_with_keyboard: Option<Instant> = None;
+    // When each controller, by name, last went away (`back_again`).
+    let mut gone: HashMap<String, Instant> = HashMap::new();
     // Pads this thread holds exclusively.
     let mut held: HashMap<GamepadId, Hold> = HashMap::new();
     // Button changes written to a pad as it was let go of, still to come
@@ -763,6 +776,9 @@ fn read_pads(
                 held.remove(&id);
                 pad_files();
                 if event == Ev::Disconnected {
+                    if let Some(gilrs) = &gilrs {
+                        gone.insert(gilrs.gamepad(id).os_name().to_string(), Instant::now());
+                    }
                     gone_with_keyboard = Some(Instant::now());
                     if send.unbounded_send((Nav::MouseOff, false)).is_err() {
                         return;
@@ -875,14 +891,19 @@ fn read_pads(
                     if let PadId::Real(id) = id {
                         held.remove(&id);
                         pad_files();
+                        let name = gilrs.as_ref().map(|gilrs| gilrs.gamepad(id).os_name().to_string()).unwrap_or_default();
                         // A controller turned on (its receiver shows it as a
                         // new pad) turns the TV on. Not the pads gilrs finds
-                        // as it starts, nor ones a program made (tv.rs).
-                        if event == Ev::Connected
-                            && pads_since.elapsed() >= PADS_SETTLING
-                            && gilrs.as_ref().is_some_and(|gilrs| someone_arrived(gilrs.gamepad(id).os_name()))
-                        {
-                            crate::tv::ask(crate::tv::Ask::Pad(true));
+                        // as it starts, nor ones a program made (tv.rs), nor
+                        // one whose receiver only reset.
+                        if event == Ev::Disconnected {
+                            gone.insert(name, now);
+                        } else if pads_since.elapsed() >= PADS_SETTLING && someone_arrived(&name) {
+                            if back_again(&gone, &name, now) {
+                                eprintln!("molcajete: {name} went and came straight back: the TV is left as it is");
+                            } else {
+                                crate::tv::ask(crate::tv::Ask::Pad(true));
+                            }
                         }
                     };
                     if debug {
@@ -1035,6 +1056,19 @@ fn read_pads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receiver_that_resets_is_nobody_arriving() {
+        let now = Instant::now();
+        let mut gone = HashMap::new();
+        // Never gone, or a while ago: someone turned it on.
+        assert!(!back_again(&gone, "8BitDo", now));
+        gone.insert("8BitDo".to_string(), now);
+        assert!(!back_again(&gone, "8BitDo", now + BACK_AGAIN));
+        // Straight back, and only the one that went.
+        assert!(back_again(&gone, "8BitDo", now + Duration::from_millis(900)));
+        assert!(!back_again(&gone, "DualSense", now + Duration::from_millis(900)));
+    }
 
     /// The moments (in ms after the press) a hold repeats, checking every
     /// millisecond for `for_ms`.

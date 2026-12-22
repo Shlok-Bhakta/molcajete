@@ -3,7 +3,7 @@
 //! - **What it is and whether it is on**: `http://<tv>:8001/api/v2/` answers
 //!   with its name, model and `PowerState` ("on", or "standby" while it is
 //!   off but still listening, which takes "Power On with Mobile" turned on
-//!   in the TV's Expert Settings).
+//!   in the TV's Expert Settings; off for a few hours, it says "" instead).
 //! - **Its remote's buttons** over a websocket on `wss://<tv>:8002`. The
 //!   first connection makes the TV ask "Allow?" on its screen; once allowed
 //!   it hands out a token, sent with every later connection. The TV's
@@ -39,7 +39,8 @@ const NAME: &str = "bW9sY2FqZXRl";
 pub struct Device {
     pub name: String,
     pub model: String,
-    /// "on" or "standby"; older TVs that do not say are on when they answer.
+    /// "on", or else "standby" or "" (off for a while); older TVs that do
+    /// not say at all are on when they answer.
     pub on: bool,
     pub token_auth: bool,
 }
@@ -64,11 +65,10 @@ pub fn parse_device(text: &str) -> Option<Device> {
     if !kind.to_lowercase().contains("tv") {
         return None;
     }
-    let power = words("PowerState");
     Some(Device {
         name: words("name"),
         model: words("modelName"),
-        on: power.is_empty() || power.eq_ignore_ascii_case("on"),
+        on: device.get("PowerState").is_none() || words("PowerState").eq_ignore_ascii_case("on"),
         token_auth: words("TokenAuthSupport") == "true",
     })
 }
