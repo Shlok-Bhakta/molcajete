@@ -272,6 +272,11 @@ pub struct PlayerView {
     /// False while mpv is not in front (the home screen is, say): the
     /// controls are an overlay above every window, so they hide then.
     pub in_front: bool,
+    /// It plays on in the corner of the screen (home/small_video.rs): the
+    /// next episode starts there as it does in front.
+    pub small: bool,
+    /// Y puts it there: the session can.
+    pub shrinks: bool,
     /// Since when the controls have been behind something else, as last
     /// seen by `tick`.
     behind_since: Option<Instant>,
@@ -350,6 +355,8 @@ impl PlayerView {
             // Shown once mpv takes the focus; until then the home screen is
             // still in front.
             in_front: false,
+            small: false,
+            shrinks: false,
             behind_since: None,
             tracks: Vec::new(),
             labels: Vec::new(),
@@ -563,7 +570,7 @@ impl PlayerView {
             demo.ticked = Instant::now();
         }
         let in_front = self.in_front || self.demo.is_some();
-        if in_front {
+        if in_front || self.small {
             self.behind_since = None;
         } else {
             self.behind_since.get_or_insert_with(Instant::now);
@@ -627,7 +634,7 @@ impl PlayerView {
             && self.credits_start().is_some_and(|at| self.position >= at);
         // The countdown waits while the home screen is in front, so the
         // next episode never jumps in front of it.
-        let counting = in_front && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
+        let counting = (in_front || self.small) && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
         match &mut self.next {
             None => {
                 if wants {
@@ -731,7 +738,7 @@ impl PlayerView {
     pub fn next_due(&mut self) -> Option<Media> {
         // The same holds that stop the countdown: a render can reach zero
         // just before the tracks panel opens or a scrub starts.
-        let held = self.paused || self.unattended || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.demo.is_some());
+        let held = self.paused || self.unattended || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.small || self.demo.is_some());
         if !held && self.next.as_ref().is_some_and(|card| card.pop.up() && card.left <= 0.) {
             self.close_next(true)
         } else {

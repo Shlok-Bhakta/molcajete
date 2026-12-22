@@ -576,6 +576,9 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // picked for its show), as in a fresh mpv.
         "--reset-on-next-file=pause,aid,sid",
         "--fs",
+        // No title bar when it is not full screen, in the corner
+        // (home/small_video.rs).
+        "--border=no",
         "--force-window=immediate",
         "--profile=high-quality",
         "--hwdec=auto-safe",

@@ -11,11 +11,25 @@ const STILL_WATCHING: u32 = 180;
 impl Home {
     /// Starts playing, with the controls window over the picture.
     pub(super) fn play(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        self.play_in(session, media, false, cx);
+    }
+
+    /// The next episode, by itself: where the one before it was, so in the
+    /// corner if that is where it played.
+    pub(super) fn play_next(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        let corner = self.corner == Some(super::small_video::Corner::There);
+        self.play_in(session, media, corner, cx);
+    }
+
+    fn play_in(&mut self, session: Session, media: jellyfin::Media, corner: bool, cx: &mut Context<Self>) {
         // A game waiting on its last run is not started over the video.
         self.cancel_pending_steam();
         // The mpv already open plays it, and may be behind the home screen
         // (the home button was pressed during the last video): forward.
-        if jellyfin::player_open() && !self.screen.player_in_front() {
+        // Out of the corner it comes by itself, once it is the whole screen.
+        if !corner && self.corner.is_some() {
+            self.grow_video(true, cx);
+        } else if !corner && jellyfin::player_open() && !self.screen.player_in_front() {
             windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
         }
         // mpv first: it starts on its own thread while the controls window
@@ -38,17 +52,26 @@ impl Home {
         // reports. Until then the "Starting" card answers the press, and
         // presses are the video's (see `video_takes_presses`).
         let in_front = self.screen.player_in_front();
+        let shrinks = self.corner_here;
         let view = move |cx: &mut gpui::App| {
             cx.new(|cx| {
                 let mut view = PlayerView::new(view_media, cx);
                 view.in_front = in_front;
                 view.then = then;
-                view.starting_now();
+                view.small = corner;
+                view.shrinks = shrinks;
+                // No card over what is in front, nor its presses.
+                if !corner {
+                    view.starting_now();
+                }
                 view
             })
         };
         if let Ok(handle) = cx.open_window(options, |_, cx| view(cx)) {
             self.player = Some(handle);
+            if corner {
+                self.put_aside(cx);
+            }
             // The episode after this one, asked for once per playback, off
             // this thread. It goes to this playback's own controls window.
             if media.kind == "Episode" {
@@ -110,6 +133,7 @@ impl Home {
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
         self.sleep.closed();
         self.aside = None;
+        self.corner = None;
         // A test copy's playback never starts, so sends no reports.
         if let Some(playback) = self.playback.take().filter(|_| !crate::dry_launch()) {
             self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));
@@ -196,6 +220,8 @@ impl Home {
         let mut english = None;
         let mut close = false;
         let mut leave = false;
+        let mut small = false;
+        let corner_here = self.corner_here;
         let _ = handle.update(cx, |view, _, cx| {
             view.tick();
             cx.notify();
@@ -275,6 +301,11 @@ impl Home {
                 }
             }
 
+            // Into the corner: no controls on the way.
+            if nav == Nav::Details && corner_here {
+                return small = true;
+            }
+
             let was_visible = view.visible();
             view.show();
             match nav {
@@ -347,6 +378,8 @@ impl Home {
             self.leave_video(cx);
         } else if close {
             self.close_player(cx);
+        } else if small {
+            self.shrink_video(cx);
         }
     }
 
@@ -356,9 +389,13 @@ impl Home {
         self.settle_scrub(cx);
         let Some(handle) = self.player else { return };
         let then = self.after_video_words();
+        let shrinks = self.corner_here;
+        let small = self.corner == Some(super::small_video::Corner::There);
         let unattended = self.unpressed() >= rest::minute() * STILL_WATCHING;
         let due = handle.update(cx, |view, _, cx| {
             view.then = then;
+            view.small = small;
+            view.shrinks = shrinks;
             view.unattended = unattended;
             // This can be the tick that hides the controls. With nothing
             // else to paint for (a paused video, a stream that stands
@@ -378,7 +415,7 @@ impl Home {
             Some(due)
         });
         if let (Ok(Some(media)), Some(session)) = (due, self.jellyfin.clone()) {
-            self.play(session, media, cx);
+            self.play_next(session, media, cx);
         }
     }
 

@@ -189,6 +189,8 @@ drawn on a see-through layer that is only open meanwhile.
   up, which the row says.
 - **YouTube in the corner**, while YouTube is open: its video small, over
   anything (see [YouTube](#youtube)).
+- **Video in the corner**, while a show or movie is open: the same for it (see
+  [Jellyfin](#jellyfin)). There is one corner: the other makes way.
 - **Discord call**, while Discord is open: who is shown in the corner over
   games and videos: nobody, people **as they talk**, or **everyone** in the
   call (see Discord below).
@@ -353,7 +355,12 @@ the controls and then stops: the home screen is back at once, while the player
 closes behind it (more B presses in that second do nothing). The home button
 (or an app coming up over it) leaves it for something else: it waits, paused,
 as the first tile on the Home row, where A goes back to it and X closes it.
-After ten minutes it closes by itself, with its place kept. Tracks are
+After ten minutes it closes by itself, with its place kept. Y puts it **in
+the corner** instead: small, on the right below the clock, where it plays on
+over everything, games included, and takes no presses. The next episode starts
+there too. A on its tile brings it back to the whole screen, and quick settings
+has it as a row (**Video in the corner**), to bring up one that waits, or put
+it away, without leaving a game. Tracks are
 listed by what they are for ("English · Signs & songs", "Spanish · Latin
 America", "Japanese · 5.1"), whatever the file titles them. Under the tracks
 are two choices that hold for every video, kept with the settings: **Even

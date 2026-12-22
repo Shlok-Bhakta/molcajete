@@ -125,7 +125,7 @@ impl Home {
                     self.notify(title, detail, RED);
                 }
                 match (next, self.jellyfin.clone()) {
-                    (Some(media), Some(session)) => self.play(session, media, cx),
+                    (Some(media), Some(session)) => self.play_next(session, media, cx),
                     // mpv waits for a next file: close it, and come back
                     // here at once if it was in front.
                     _ if self.screen.player_in_front() => self.leave_video(cx),
@@ -230,6 +230,7 @@ impl Home {
             Event::Level(asked, audio) => self.on_level(&asked, audio),
             Event::Sounding(sound) => self.on_sounding(sound),
             Event::Scaled(result) => self.on_scaled(result, cx),
+            Event::VideoPlaced { small, worked } => self.on_video_placed(small, worked, cx),
             Event::NoDesktop => self.no_desktop(cx),
             Event::DesktopSound(of, volume, muted) => self.on_desktop_sound((of, volume, muted)),
             Event::Voice(call) => self.on_voice(call, cx),
