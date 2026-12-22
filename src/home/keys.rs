@@ -91,6 +91,11 @@ impl Home {
         if self.keyboard.is_some() {
             sound::play(Sound::Close);
         }
+        self.put_keyboard_away(cx);
+    }
+
+    /// The same without a sound.
+    pub(super) fn put_keyboard_away(&mut self, cx: &mut Context<Self>) {
         self.keyboard_open.store(false, Ordering::Relaxed);
         self.keyboard_session.store(false, Ordering::Relaxed);
         if let Some(handle) = self.keyboard.take() {
@@ -99,6 +104,7 @@ impl Home {
     }
 
     pub(super) fn keyboard_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.last_input = Instant::now();
         // The keyboard has the pads while it is up, so their presses come
         // here, not to `on_pad`: in the sleep timer's last minute they keep
         // the machine up too, rather than let it sleep mid-word.

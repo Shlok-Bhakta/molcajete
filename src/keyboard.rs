@@ -125,9 +125,14 @@ impl Typist {
         }
     }
 
-    /// Takes `back` letters off the end, then types `text`.
+    /// Takes `back` letters off the end, then types `text`. A few at a time:
+    /// the kernel keeps 64 changes for a reader, some eight letters with
+    /// their Shift, and drops what does not fit while the compositor is busy.
     pub fn write(&mut self, back: usize, text: &str) {
-        for tap in std::iter::repeat_n(Tap::plain(KeyCode::KEY_BACKSPACE), back).chain(letters(text)) {
+        for (n, tap) in std::iter::repeat_n(Tap::plain(KeyCode::KEY_BACKSPACE), back).chain(letters(text)).enumerate() {
+            if n > 0 && n % 4 == 0 && self.device.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             self.tap(tap);
         }
     }

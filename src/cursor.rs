@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Pixels, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, hsla,
+    Bounds, Context, KeyDownEvent, Keystroke, Modifiers, Pixels, PlatformInput, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, hsla,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     point, prelude::*, px, rgb, svg,
 };
@@ -143,6 +143,16 @@ pub fn layer_options(name: &'static str, screen: Size<Pixels>) -> WindowOptions 
     }
 }
 
+/// The same over what other layers keep for themselves too (the desktop's
+/// bar).
+pub fn whole_options(name: &'static str, screen: Size<Pixels>) -> WindowOptions {
+    let mut options = layer_options(name, screen);
+    if let WindowKind::LayerShell(layer) = &mut options.kind {
+        layer.exclusive_zone = Some(px(-1.));
+    }
+    options
+}
+
 /// A see-through layer over everything, `size` large and `edge` in from the
 /// top left corner, by this name.
 pub fn corner_options(name: &'static str, size: Size<Pixels>, edge: Pixels) -> WindowOptions {
@@ -152,6 +162,15 @@ pub fn corner_options(name: &'static str, size: Size<Pixels>, edge: Pixels) -> W
         layer.margin = Some((edge, px(0.), px(0.), edge));
     }
     options
+}
+
+/// Hides the compositor's pointer, where it is over a window of ours, until
+/// it next moves: GPUI does so for letters typed, and has no other way to ask.
+pub fn hide_pointer(window: &mut Window, cx: &mut gpui::App) {
+    let letter = Keystroke { modifiers: Modifiers::default(), key: String::new(), key_char: Some(String::new()) };
+    window.defer(cx, |window, cx| {
+        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke: letter, is_held: false, prefer_character_input: false }), cx);
+    });
 }
 
 /// Lets every click through: an empty input region.

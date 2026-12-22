@@ -610,6 +610,14 @@ impl Render for PlayerView {
         // except the "Starting" card, which comes before mpv is in front.
         let front = self.front.value_at(now);
         let card = self.start_card(k, now);
+        // The window is over everything for as long as there is a video, one
+        // that waits or is in the corner too: the pointer is then for what is
+        // under it.
+        let points = self.in_front || card.is_some();
+        if self.points != Some(points) {
+            self.points = Some(points);
+            if points { window.set_input_region(None) } else { crate::cursor::click_through(window) }
+        }
         if self.front.moving_at(now) || (front > 0. && self.moving(now)) || card.is_some() {
             window.request_animation_frame();
         }

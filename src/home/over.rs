@@ -53,11 +53,24 @@ fn stepped(volume: f32, muted: bool, steps: i32) -> Option<(f32, bool)> {
 /// The layer's window: draws the home screen's panel and level in it.
 pub(super) struct OverView {
     home: Entity<Home>,
+    /// It takes the pointer: over a screen nobody is at, so that it can be
+    /// hidden, and the click that wakes the screen goes no further.
+    shut: bool,
 }
 
 impl Render for OverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
+        let (resting, falling) = self.home.read(cx).rest.falls();
+        if resting != self.shut {
+            self.shut = resting;
+            if resting { window.set_input_region(None) } else { cursor::click_through(window) }
+        }
+        // The compositor says the pointer is over it a moment later: asked
+        // with every frame until the screen is as dark as it gets.
+        if falling {
+            cursor::hide_pointer(window, cx);
+        }
         let (quick, level, notice, rest) = self.home.update(cx, |home, _| {
             let quick = if home.quick_layered() { home.quick_view(window, k, 0., 0.) } else { None };
             let notice = if home.notice_over() { home.notice_view(window, k, 0., 0.) } else { None };
@@ -117,11 +130,11 @@ impl Home {
         let (home, screen) = (cx.entity(), self.screen(cx));
         cx.defer(move |cx| {
             let view = home.clone();
-            let opened = cx.open_window(cursor::layer_options("molcajete-over", screen), |window, cx| {
+            let opened = cx.open_window(cursor::whole_options("molcajete-over", screen), |window, cx| {
                 cursor::click_through(window);
                 cx.new(|cx| {
                     cx.observe(&view, |_, _, cx| cx.notify()).detach();
-                    OverView { home: view }
+                    OverView { home: view, shut: false }
                 })
             });
             home.update(cx, |home, _| {

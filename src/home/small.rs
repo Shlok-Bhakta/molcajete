@@ -93,6 +93,8 @@ impl Home {
     pub(super) fn sync_small(&mut self, cx: &mut Context<Self>) {
         match self.small.step(self.screen.small, self.screen.youtube_in_front(), Instant::now()) {
             Step::Nothing => {}
+            // The desktop's other windows, there.
+            Step::ComeHome if self.on_desktop() => windows::minimize(windows::Match::app(crate::youtube::APP_ID)),
             Step::ComeHome => self.come_home(cx),
             Step::GiveUp => self.notify("YouTube stays as it is", "Start a video first, then put it in the corner", LAVENDER),
             Step::Back => self.grow_youtube(),

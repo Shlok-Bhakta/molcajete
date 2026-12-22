@@ -536,6 +536,25 @@ fn switched_file() -> Option<PathBuf> {
 /// One thing switched on: `path` is its address there ("/api/v3/episode/7").
 static SWITCHED: Mutex<()> = Mutex::new(());
 
+/// Those this copy switched on and still needs, a season being looked for
+/// say: not left over from one that ended (`tidy`).
+static IN_USE: Mutex<Vec<(Service, String)>> = Mutex::new(Vec::new());
+
+/// Notes that `path` is needed (once more), or that one need for it is over.
+fn needs(service: Service, path: &str, on: bool) {
+    let mut all = IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let one = (service, path.to_string());
+    if on {
+        all.push(one);
+    } else if let Some(at) = all.iter().position(|other| *other == one) {
+        all.swap_remove(at);
+    }
+}
+
+fn needed(service: Service, path: &str) -> bool {
+    IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|(of, other)| (*of, other.as_str()) == (service, path))
+}
+
 fn switched() -> Vec<Value> {
     switched_file().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value| value.as_array().cloned()).unwrap_or_default()
 }
@@ -572,7 +591,7 @@ pub fn tidy() {
     };
     for entry in list {
         let service = if entry["radarr"].as_bool() == Some(true) { Service::Radarr } else { Service::Sonarr };
-        let Some(path) = entry["path"].as_str() else { continue };
+        let Some(path) = entry["path"].as_str().filter(|path| !needed(service, path)) else { continue };
         if set_monitored(&server(service), path, false).is_ok() {
             note(service, path, false);
         }
@@ -626,9 +645,11 @@ pub fn switch_on(arr: &Server, service: Service, paths: impl IntoIterator<Item =
         if item["monitored"].as_bool() == Some(true) {
             continue;
         }
+        needs(service, &path, true);
         note(service, &path, true);
         if let Err(error) = set_monitored(arr, &path, true) {
             stop_watching(arr, service, &on);
+            needs(service, &path, false);
             note(service, &path, false);
             return Err(error);
         }
@@ -640,6 +661,7 @@ pub fn switch_on(arr: &Server, service: Service, paths: impl IntoIterator<Item =
 /// Switches off what `watch_for` switched on, and crosses it off.
 pub fn stop_watching(arr: &Server, service: Service, on: &[String]) {
     for path in on {
+        needs(service, path, false);
         if set_monitored(arr, path, false).is_ok() {
             note(service, path, false);
         }
@@ -870,6 +892,11 @@ mod tests {
         note(Service::Radarr, "/api/v3/movie/3", true);
         note(Service::Sonarr, "/api/v3/episode/7", true);
         assert_eq!(switched().len(), 2);
+        // Needed until this copy is done with it, whoever else tidies up.
+        needs(Service::Sonarr, "/api/v3/episode/7", true);
+        assert!(needed(Service::Sonarr, "/api/v3/episode/7") && !needed(Service::Radarr, "/api/v3/movie/3"));
+        needs(Service::Sonarr, "/api/v3/episode/7", false);
+        assert!(!needed(Service::Sonarr, "/api/v3/episode/7"));
         note(Service::Sonarr, "/api/v3/episode/7", false);
         assert_eq!(switched(), [json!({ "radarr": true, "path": "/api/v3/movie/3" })]);
         note(Service::Radarr, "/api/v3/movie/3", false);

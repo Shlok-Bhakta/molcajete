@@ -34,6 +34,9 @@ const BAR: f32 = 60.;
 const SOUND_EVERY: Duration = Duration::from_secs(5);
 /// How long an app is shown as on its way: some never open a window.
 const OPENING_FOR: Duration = Duration::from_secs(20);
+/// How long the compositor is given to take the closed menu away.
+const MENU_GONE: Duration = Duration::from_millis(100);
+
 /// The menu of apps.
 const MENU: (f32, f32) = (800., 700.);
 const COLUMNS: usize = 5;
@@ -385,7 +388,19 @@ impl Home {
 
     /// A window's button on the bar: brings it forward, or puts it away when
     /// it is the one in front.
-    fn press_window(&mut self, task: &Task) {
+    fn press_window(&mut self, task: Task, cx: &mut Context<Self>) {
+        // The menu has the keyboard to itself while it is open, and would
+        // under a video or a game it cannot be seen over: the window gets it
+        // only once that has gone.
+        if self.desktop.as_ref().is_some_and(|desktop| desktop.menu.is_some()) {
+            self.close_menu(cx);
+            return cx
+                .spawn(async move |this, cx| {
+                    cx.background_executor().timer(MENU_GONE).await;
+                    let _ = this.update(cx, |home, cx| home.press_window(task, cx));
+                })
+                .detach();
+        }
         let its = windows::Match::titled(&task.window.app_id, &task.window.title);
         match (task.front, task.id) {
             (true, Some(id)) => _ = toplevel::ask(id, Action::Minimize),
@@ -620,7 +635,7 @@ impl Render for Bar {
                 }))
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     let task = task.clone();
-                    later(&view.home, cx, move |home, _| home.press_window(&task))
+                    later(&view.home, cx, move |home, cx| home.press_window(task, cx))
                 }))
         });
         div()

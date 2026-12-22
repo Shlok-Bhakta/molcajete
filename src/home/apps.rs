@@ -34,7 +34,8 @@ impl Home {
     /// or YouTube, which they drive as a remote) is in front, and everyone
     /// else's otherwise. Quick settings over anything has them too.
     pub(super) fn sync_pads(&self) {
-        let ours = self.screen.home_in_front() || self.screen.player_in_front() || self.screen.youtube_in_front();
+        let front = self.front();
+        let ours = front.home || front.player || front.youtube;
         let handing = self.handed_over.is_some_and(|at| at.elapsed() < HAND_OVER);
         // Quick settings over a game has the pads to itself.
         let panel = self.quick_over() && self.quick_in_front();
@@ -46,6 +47,10 @@ impl Home {
     /// has pulled itself forward since the home screen was asked for (see
     /// `STAY_HOME`). Its own video player is left alone.
     pub(super) fn keep_home(&mut self) {
+        // Nor over the desktop, as a game quits there.
+        if self.on_desktop() {
+            return;
+        }
         let now = Instant::now();
         self.stay_home = self.stay_home.filter(|&until| now < until);
         self.leave_steam = self.leave_steam.filter(|&until| now < until);
