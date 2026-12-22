@@ -208,6 +208,7 @@ impl Home {
                 self.set_game_shelves(shelves, finished);
                 self.on_games();
             }
+            Event::Marked(mark, result) => self.on_marked(*mark, result),
             Event::Trashed(ask, result) => self.on_trashed(*ask, result, cx),
             Event::Swapped(ask, result) => self.on_swapped(*ask, result, cx),
             Event::WatchStep(number, step) => self.on_watch_step(number, step),

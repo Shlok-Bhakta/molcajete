@@ -296,6 +296,11 @@ impl Search {
         row + MORE_WITHIN + 1 >= lines.len()
     }
 
+    /// What it has found, to change what a result says.
+    pub(super) fn results_mut(&mut self) -> impl Iterator<Item = &mut Item> {
+        self.results.iter_mut()
+    }
+
     /// Leaves out the results `gone` picks (put in the trash meanwhile);
     /// focus stays where it was, or on the last that is left.
     pub(super) fn drop_results(&mut self, gone: impl Fn(&Item) -> bool) {
@@ -1000,9 +1005,14 @@ impl Home {
                     self.open_found(*found, cx);
                 }
             }
-            // X on a result still opening gives up on it, so A can retry.
+            // X on a result still opening gives up on it, so A can retry; on
+            // a show, movie or episode it has a menu, as on the shelves.
             (Some(index), Nav::Secondary) => {
                 let item = search.results.get(index).cloned();
+                if let Some(media) = item.as_ref().and_then(|item| item.media.clone()) {
+                    self.open_tile_menu(media);
+                    return cx.notify();
+                }
                 self.cancel_pending_steam();
                 if let Some(item) = item
                     && self.give_up_opening(&item)
@@ -1073,7 +1083,7 @@ impl Home {
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         // A details page opened from the results is on top and takes the
         // keys, also while it fades away.
-        if self.detail.is_some() || self.search.is_none() {
+        if self.detail.is_some() || self.tile_menu.is_some() || self.search.is_none() {
             return;
         }
         let stroke = &event.keystroke;

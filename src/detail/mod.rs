@@ -29,6 +29,7 @@ use crate::{
 mod ahead;
 mod coming;
 mod missing;
+mod marking;
 mod trashing;
 mod versions;
 mod view;
@@ -36,6 +37,7 @@ mod view;
 pub use missing::is_missing;
 use missing::is_sonarr_season;
 pub use versions::Swap;
+pub(crate) use versions::{PANEL_W, ROW, panel_row, side_panel};
 
 pub use ahead::{READ_AHEAD_AFTER, read_ahead};
 
@@ -115,6 +117,8 @@ pub enum Action {
     English { series: String, title: String, on: bool },
     /// Put this in the trash (asked and answered on the page).
     Trash(Box<crate::trash::Ask>),
+    /// Mark this watched, or not (marking.rs).
+    Mark(Box<jellyfin::Mark>),
     /// Take another version instead (chosen on the page).
     Swap(Box<versions::Swap>),
     /// Stream an episode not in the library and play it (watch.rs).
@@ -934,7 +938,7 @@ mod tests {
         assert_eq!(row_note(true, false, true, Some(false)), "Could not read the episodes");
     }
 
-    fn details(up_next: Option<Episode>) -> Details {
+    pub(super) fn details(up_next: Option<Episode>) -> Details {
         Details {
             title: "Show".into(),
             series: true,
@@ -946,6 +950,7 @@ mod tests {
             seasons: Vec::new(),
             up_next,
             season_id: None,
+            seen: Default::default(),
         }
     }
 

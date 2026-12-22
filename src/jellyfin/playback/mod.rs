@@ -806,6 +806,7 @@ mod tests {
             path: Some("/nonexistent".into()),
             resume_ticks: 0,
             progress: None,
+            seen: Seen::No,
             chapters: Vec::new(),
             trickplay: None,
             art: Art::default(),

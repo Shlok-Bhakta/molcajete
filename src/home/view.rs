@@ -88,6 +88,8 @@ impl Render for Home {
             self.detail = None;
         }
 
+        let menu = if detail.is_none() { self.tile_menu_view(window, k) } else { None };
+
         // Settings covers the whole screen, over everything else.
         if let Some(page) = self.settings_view(window, k, dx, dy) {
             return self.root(cx).child(page).children(quick).children(notice);
@@ -98,7 +100,7 @@ impl Render for Home {
         // The search page covers the whole screen once it is fully up; on
         // its way in or out it is drawn on black over the shelves.
         let search = match self.search_view(window, k, dx, dy) {
-            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(quick).children(notice),
+            Some((page, shown)) if shown >= 1. => return self.root(cx).child(page).children(detail).children(menu).children(quick).children(notice),
             Some((page, shown)) => {
                 Some(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., shown)).child(page))
             }
@@ -355,6 +357,7 @@ impl Render for Home {
             .children(search)
             // The details page covers the shelves; notices stay on top of both.
             .children(detail)
+            .children(menu)
             .children(quick)
             .children(notice)
     }

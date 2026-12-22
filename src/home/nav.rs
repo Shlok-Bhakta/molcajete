@@ -86,6 +86,10 @@ impl Home {
         if self.detail.as_ref().is_some_and(|page| !page.is_open()) {
             return;
         }
+        // X's menu, over the shelves or the search page (tile_menu.rs).
+        if self.tile_menu.is_some() && self.detail.is_none() {
+            return self.tile_menu_nav(nav, cx);
+        }
         if self.search_in_front() {
             return self.search_nav(nav, cx);
         }
@@ -100,6 +104,8 @@ impl Home {
                 (detail::Action::Say(what), _) => self.show_notice(what, "", LAVENDER),
                 (detail::Action::Tell(what), _) => self.show_notice(what, "", LAVENDER),
                 (detail::Action::English { series, title, on }, _) => self.english_turned(series, title, on),
+                (detail::Action::Mark(mark), Some(session)) => self.mark_media(session, *mark),
+                (detail::Action::Mark(_), None) => self.play_signed_out(cx),
                 (detail::Action::Trash(ask), Some(session)) => self.trash_media(session, *ask),
                 (detail::Action::Trash(_), None) => self.play_signed_out(cx),
                 (detail::Action::Swap(swap), Some(session)) => self.swap_media(session, *swap),
@@ -154,9 +160,14 @@ impl Home {
                 }
             }
             Nav::Secondary => {
+                let focused = self.focused().clone();
+                // On a show, movie or episode: a menu, to mark it watched.
+                if let Some(media) = focused.media.clone() {
+                    self.open_tile_menu(media);
+                    return cx.notify();
+                }
                 // X on a tile still opening gives up on it (it may never
                 // open), so A can try again.
-                let focused = self.focused().clone();
                 // Nor is a game waiting on its last run started after all.
                 self.cancel_pending_steam();
                 if self.give_up_opening(&focused) {

@@ -29,6 +29,9 @@ pub struct Media {
     pub resume_ticks: u64,
     /// How far through it is, 0 to 1, when it was stopped part way.
     pub progress: Option<f32>,
+    /// How much of it has been watched, as last read.
+    #[serde(default)]
+    pub seen: Seen,
     /// Chapter starts in seconds, with their names.
     pub chapters: Vec<(f64, String)>,
     pub trickplay: Option<Trickplay>,
@@ -38,6 +41,17 @@ pub struct Media {
     /// has it again.
     #[serde(skip)]
     pub art: Art,
+}
+
+impl Media {
+    /// Its line without how much of it is left ("S1:E6  ·  The Hero of the
+    /// Village", for an episode stopped part way).
+    pub fn which(&self) -> &str {
+        match self.resume_ticks {
+            0 => &self.line,
+            _ => self.line.rsplit_once("  ·  ").map_or("", |(which, _)| which),
+        }
+    }
 }
 
 /// A picture on the server: `(owner id, kind, tag)`. The tag changes when
@@ -193,7 +207,7 @@ fn episode_line(item: &Value, name: &str) -> String {
         (None, Some(number)) => format!("E{number}"),
         _ => return name.to_string(),
     };
-    let counts = item["IndexNumber"].as_u64().is_some_and(|number| name.eq_ignore_ascii_case(&format!("Episode {number}")));
+    let counts = item["IndexNumber"].as_u64().is_some_and(|number| episode_name(name, Some(number)).eq_ignore_ascii_case(&format!("Episode {number}")));
     if name.is_empty() || counts || looks_like_a_file(name) { code } else { format!("{code}  ·  {name}") }
 }
 
@@ -315,6 +329,7 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
         path: item["Path"].as_str().map(String::from),
         resume_ticks,
         progress,
+        seen: Seen::of(item),
         chapters,
         trickplay,
         art,

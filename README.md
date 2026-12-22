@@ -378,6 +378,12 @@ Play, and for a show its seasons and episodes, with what has been watched
 ticked off. B from the seasons or episodes goes back up to the buttons, and
 from the buttons closes the page.
 
+**X** on any of them, on a shelf or in a search, has a small menu: *Mark as
+watched* or *not watched* (all its episodes, for a show), and for something
+stopped part way *Start over next time*, which forgets where it stopped. Either
+way it leaves Continue watching, in Jellyfin's own apps too. X on its details
+page has the same for the whole show, a season or an episode.
+
 A show's row also has the episodes Sonarr knows and the library does not,
 in their places and dimmed, as a frame with words instead of a picture:
 one still to come says when (*Friday*, *Fri, Dec 18*, or *No date yet*), and
@@ -790,6 +796,7 @@ a dry one, so none of them can act on the TV's own copy.
 | Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
 | Select + Start together | Back here from anywhere, Steam included; things keep running |
 | X on a running tile | Close that game or app |
+| X on a show, movie or episode | Mark it watched or not, or start it over next time |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | LB / RB | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads |
 | B on the shelves | The start of the shelf, then the first shelf |
