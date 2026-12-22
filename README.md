@@ -366,7 +366,11 @@ America", "Japanese · 5.1"), whatever the file titles them. Under the tracks
 are two choices that hold for every video, kept with the settings: **Even
 volume** brings quiet voices up and holds loud scenes down, for films mixed
 for a cinema and for late at night, and **Size** is how big subtitles are
-(Small, Normal, Large, Largest). An episode with
+(Small, Normal, Large, Largest). Two more are for what plays now: **Speed**
+(0.75× to 2×, at the same pitch; the next episode keeps it, and the controls
+say so) and **Timing**, for subtitles that come too early or late: A on it,
+then left and right move them a tenth of a second at a time, half a second
+while held. An episode with
 no English sound says so in the tracks panel, and Y there switches its show
 to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same

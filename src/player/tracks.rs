@@ -54,9 +54,13 @@ impl PlayerView {
                 None
             }
             PanelPress::Picked(pick) => Some(Chosen::Track(pick)),
-            PanelPress::Turned(column) => {
-                comfort::turn(column);
+            PanelPress::Turned(row) => {
+                comfort::turn(row);
                 Some(Chosen::Comfort)
+            }
+            PanelPress::Nudged(tenths) => {
+                comfort::nudge(tenths);
+                None
             }
         }
     }
@@ -66,7 +70,7 @@ impl PlayerView {
 pub enum Chosen {
     /// A track, or subtitles off.
     Track(Pick),
-    /// The subtitles' size or the volume evened out: done already.
+    /// One of comfort.rs's rows: done already.
     Comfort,
 }
 
@@ -103,7 +107,7 @@ fn chosen_row(tracks: &[Track], column: usize) -> usize {
 fn opened(tracks: &[Track], now: Instant) -> Panel {
     let column = if tracks.iter().any(|track| !track.audio) || !tracks.iter().any(|track| track.audio) { 1 } else { 0 };
     let row = [chosen_row(tracks, 0), chosen_row(tracks, 1)];
-    Panel { column, row, touched: now, ring: Highlight::at((column, row[column]), motion::QUICK) }
+    Panel { column, row, touched: now, timing: false, ring: Highlight::at((column, row[column]), motion::QUICK) }
 }
 
 /// What a press on the open panel did.
@@ -112,27 +116,48 @@ enum PanelPress {
     Moved,
     Close,
     Picked(Pick),
-    /// The row under the tracks, in this column.
-    Turned(usize),
+    /// A on a row under the tracks.
+    Turned(comfort::Row),
+    /// The subtitles moved so many tenths of a second.
+    Nudged(i32),
 }
 
 fn panel_press(panel: &mut Panel, tracks: &mut [Track], nav: Nav, held: bool, now: Instant) -> PanelPress {
-    // Each column has one row more than its tracks.
-    let last = [column_of(tracks, 0).len(), column_of(tracks, 1).len()];
+    // Each column has comfort.rs's rows after its tracks.
+    let tracks_in = [column_of(tracks, 0).len(), column_of(tracks, 1).len()];
+    let under = comfort::ROWS[panel.column];
     panel.touched = now;
+    if panel.timing {
+        match nav {
+            Nav::Left | Nav::Right => {
+                let by = if held { 5 } else { 1 };
+                return PanelPress::Nudged(if nav == Nav::Left { -by } else { by });
+            }
+            Nav::Up | Nav::Down => panel.timing = false,
+            _ => {
+                panel.timing = false;
+                return PanelPress::Moved;
+            }
+        }
+    }
     match nav {
         // Round from the top to the bottom and back, but not while held: the
         // row under 25 subtitles is one press up from Off.
         Nav::Up | Nav::Down => {
-            panel.row[panel.column] = crate::input::cycle(panel.row[panel.column], last[panel.column] + 1, nav == Nav::Down, held);
+            panel.row[panel.column] = crate::input::cycle(panel.row[panel.column], tracks_in[panel.column] + under.len(), nav == Nav::Down, held);
         }
-        Nav::Left if last[0] > 0 => panel.column = 0,
+        Nav::Left if tracks_in[0] > 0 => panel.column = 0,
         Nav::Right => panel.column = 1,
         Nav::Back | Nav::Secondary => return PanelPress::Close,
         Nav::Select => {
             let (column, row) = (panel.column, panel.row[panel.column]);
-            if row == last[column] {
-                return PanelPress::Turned(column);
+            match row.checked_sub(tracks_in[column]).and_then(|row| under.get(row)) {
+                Some(comfort::Row::Timing) => {
+                    panel.timing = true;
+                    return PanelPress::Moved;
+                }
+                Some(row) => return PanelPress::Turned(*row),
+                None => {}
             }
             let Some(chosen) = column_of(tracks, column).get(row).copied() else { return PanelPress::Moved };
             let chosen = chosen.cloned();
@@ -194,16 +219,19 @@ mod tests {
         let mut panel = opened(&tracks, now);
         assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Up, true, now), PanelPress::Moved);
         assert_eq!(panel.row[1], 0, "Off is the top");
-        for _ in 0..5 {
+        for _ in 0..3 {
             panel_press(&mut panel, &mut tracks, Nav::Down, true, now);
         }
-        assert_eq!(panel.row[1], 3, "stops at the row under the last subtitle");
-        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Select, true, now), PanelPress::Turned(1));
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Select, true, now), PanelPress::Turned(comfort::Row::Size));
+        for _ in 0..3 {
+            panel_press(&mut panel, &mut tracks, Nav::Down, true, now);
+        }
+        assert_eq!(panel.row[1], 4, "stops at the last row under the subtitles");
         // A press of its own goes round.
         panel_press(&mut panel, &mut tracks, Nav::Down, false, now);
         assert_eq!(panel.row[1], 0);
         panel_press(&mut panel, &mut tracks, Nav::Up, false, now);
-        assert_eq!(panel.row[1], 3);
+        assert_eq!(panel.row[1], 4);
         panel_press(&mut panel, &mut tracks, Nav::Left, true, now);
         assert_eq!(panel.column, 0);
         // With no audio tracks, Left stays on the subtitles.
@@ -213,6 +241,28 @@ mod tests {
         assert_eq!(panel.column, 1);
         assert_eq!(panel_press(&mut panel, &mut subtitles_only, Nav::Back, true, now), PanelPress::Close);
         assert_eq!(panel_press(&mut panel, &mut subtitles_only, Nav::Secondary, true, now), PanelPress::Close);
+    }
+
+    #[test]
+    fn left_and_right_move_the_subtitles_once_a_is_pressed_there() {
+        let mut tracks = vec![track(1, true, true), track(3, false, true)];
+        let now = Instant::now();
+        let mut panel = opened(&tracks, now);
+        // Off, the subtitle, Size, Timing.
+        panel.row[1] = 3;
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Select, false, now), PanelPress::Moved);
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Right, false, now), PanelPress::Nudged(1));
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Left, true, now), PanelPress::Nudged(-5));
+        // B is done with it, and leaves the panel open.
+        assert_eq!(panel_press(&mut panel, &mut tracks, Nav::Back, false, now), PanelPress::Moved);
+        // Left is the other column again.
+        panel_press(&mut panel, &mut tracks, Nav::Left, false, now);
+        assert_eq!(panel.column, 0);
+        panel.column = 1;
+        // Up leaves it, and moves.
+        panel_press(&mut panel, &mut tracks, Nav::Select, false, now);
+        panel_press(&mut panel, &mut tracks, Nav::Up, false, now);
+        assert!(!panel.timing && panel.row[1] == 2);
     }
 
     #[test]
