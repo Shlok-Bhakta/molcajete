@@ -93,11 +93,7 @@ fn parse(said: &str) -> Option<Call> {
 /// The socket the helper tells the home screen on: beside the display's
 /// own, so a test copy on another display is told only of its own Discord.
 fn socket() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    let display = crate::instance::socket_path(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), runtime.as_deref())?;
-    let mut name = crate::instance::real_socket(&display)?.into_os_string();
-    name.push(".molcajete.voice");
-    Some(name.into())
+    crate::instance::beside_display(".molcajete.voice")
 }
 
 /// Hears from Discord's helper for as long as `tell` returns true: the call

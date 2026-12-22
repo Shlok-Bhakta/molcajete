@@ -140,6 +140,8 @@ drawn on a see-through layer that is only open meanwhile.
   keeps the headset on full-quality sound, and calls use the laptop's mic.
   The choice is WirePlumber's own (`bluetooth.autoswitch-to-headset-profile`)
   and is kept. More rows than fit scroll.
+- **YouTube in the corner**, while YouTube is open: its video small, over
+  anything (see [YouTube](#youtube)).
 - **Discord call**, while Discord is open: who is shown in the corner over
   games and videos: nobody, people **as they talk**, or **everyone** in the
   call (see Discord below).
@@ -161,7 +163,7 @@ drawn on a see-through layer that is only open meanwhile.
   off with a notice rather than stopping the video at its end. When Sleep now or the
   sleep timer cannot put the machine to sleep, a notice says why.
 
-`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `talking`, `tv`, `sleepnow`) opens
+`MOLCAJETE_PREVIEW_QUICK=sleep` (or `volume`, `output`, `phone`, `mic`, `micfrom`, `mictest`, `headsetmic`, `talking`, `youtube`, `tv`, `sleepnow`) opens
 the panel at start, and `MOLCAJETE_PREVIEW_SLEEP=70` starts the sleep timer
 with that many seconds left (in a test copy only), for screenshots. A test
 copy (`MOLCAJETE_DRY_LAUNCH`) only logs the volume, output and sleep changes.
@@ -850,11 +852,23 @@ While YouTube is in front the controller is its remote:
 | A | Select |
 | B | Back (Escape) |
 | X | Play or pause |
+| Y | The video in the corner, over the home screen (below) |
 | Home button, Select + Start | Back to the home screen; YouTube keeps playing in the background |
 | Select + Y | The on-screen keyboard (YouTube's search has its own, too) |
 
 A TV remote that is a keyboard underneath, as most PC and Bluetooth remotes
 are, works in it directly: arrows, Enter and Back.
+
+**In the corner:** Y shrinks the video to a small picture on the right, below
+the clock, and comes back to the home screen; it plays on there over
+everything, games included, and takes no presses. Quick settings has the same
+as a row (**YouTube in the corner**), to bring it up or put it away without
+leaving a game. Going back to YouTube puts the video back in it. It is
+Chrome's own picture in picture, which only a script in the page can start:
+YouTube's helper listens on a socket beside the display's for the home
+screen's word. One started from a page in the browser sits in the same place.
+The session places the window (labwc's window rules), so without
+`console-mode` (see [The desktop](#the-desktop)) there is none of this.
 
 ### Casting from a phone
 

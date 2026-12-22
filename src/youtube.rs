@@ -45,6 +45,7 @@
 //! Settings > Link with TV code.
 
 mod driver;
+pub mod small;
 
 use std::path::{Path, PathBuf};
 
@@ -123,7 +124,9 @@ pub fn run_helper(url: &str) -> i32 {
     if intel.is_some() {
         chrome.env("LIBVA_DRIVER_NAME", "iHD");
     }
-    devtools::exit_code("youtube", devtools::run(chrome, &mut driver::Driver::new(url)))
+    let mut driver = driver::Driver::new(url);
+    let page = driver.page.clone();
+    devtools::exit_code("youtube", devtools::run(chrome, &mut driver, |chrome| small::listen(page, chrome)))
 }
 
 /// Chrome's arguments. It opens about:blank, and driver.rs sends it on to

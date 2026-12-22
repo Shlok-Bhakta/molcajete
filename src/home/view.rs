@@ -79,7 +79,7 @@ impl Render for Home {
         let (dx, dy) = (phase.sin() * DRIFT_REACH, (phase * 2.0).sin() * DRIFT_REACH * 0.6);
         let notice = if self.notice_over() { None } else { self.notice_view(window, k, dx, dy) };
         // Over a game or an app it is on a layer of its own (over.rs).
-        let quick = if self.quick_over() { None } else { self.quick_view(window, k, dx, dy) };
+        let quick = if self.quick_layered() { None } else { self.quick_view(window, k, dx, dy) };
         let detail = self.detail.as_mut().and_then(|page| page.view(window, k, dx, dy));
         if detail.is_none() {
             self.detail = None;

@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 
+use super::small::{self, Page};
 use crate::devtools::{self, Commands};
 
 /// Answers YouTube's extended MediaSource.isTypeSupported probes as a 4K
@@ -32,6 +33,8 @@ pub struct Driver {
     url: String,
     /// The first page's session: the one sent to `url`.
     first: Option<String>,
+    /// The same, for what the home screen asks of it.
+    pub page: Page,
     navigated: bool,
     /// Whether YouTube's page has replaced about:blank in it.
     arrived: bool,
@@ -42,7 +45,7 @@ pub struct Driver {
 
 impl Driver {
     pub fn new(url: &str) -> Self {
-        Driver { url: url.to_string(), first: None, navigated: false, arrived: false, tidied: false, commands: Commands::default() }
+        Driver { url: url.to_string(), first: None, page: Page::default(), navigated: false, arrived: false, tidied: false, commands: Commands::default() }
     }
 
     fn command(&mut self, session: Option<String>, method: &'static str, params: Value) -> Value {
@@ -79,6 +82,9 @@ impl devtools::Driver for Driver {
     }
 
     fn on_message(&mut self, message: &Value) -> Vec<Value> {
+        if small::answered(message) {
+            return Vec::new();
+        }
         if message["id"].is_u64() {
             return self.on_reply(message);
         }
@@ -91,6 +97,7 @@ impl devtools::Driver for Driver {
                 };
                 if self.first.is_none() {
                     self.first = Some(attached.clone());
+                    *self.page.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(attached.clone());
                 }
                 // Page.enable first: without it the script was not kept.
                 vec![

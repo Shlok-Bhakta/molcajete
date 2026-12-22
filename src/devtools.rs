@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Command, ExitStatus};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -74,12 +75,31 @@ impl Commands {
     }
 }
 
+/// The pipe to Chrome, for more than one to write to: what is written at
+/// once (a message) goes whole, never in the middle of another.
+#[derive(Clone)]
+pub struct ToChrome(Arc<Mutex<File>>);
+
+impl Write for ToChrome {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Starts Chrome (`chrome`, which must ask for `--remote-debugging-pipe`) with the pipe on fds 3 and 4, drives it with
 /// `driver` until it exits, and returns how it exited.
 ///
 /// It takes over fds 3 and 4 of this whole process while Chrome starts, so
 /// it is only for a process doing nothing else meanwhile: an app's helper.
-pub fn run<D: Driver>(mut chrome: Command, driver: &mut D) -> io::Result<ExitStatus> {
+///
+/// `also` is given the pipe to Chrome once it is up, for commands that do not
+/// answer anything it says (youtube/small.rs).
+pub fn run<D: Driver>(mut chrome: Command, driver: &mut D, also: impl FnOnce(ToChrome)) -> io::Result<ExitStatus> {
     let (chrome_reads, we_write) = pipe()?;
     let (we_read, chrome_writes) = pipe()?;
     // Every end out of the way of 3 and 4 first, so placing one there never
@@ -96,7 +116,9 @@ pub fn run<D: Driver>(mut chrome: Command, driver: &mut D) -> io::Result<ExitSta
     drop((fd3, fd4));
     let mut child = child?;
 
-    converse(driver, BufReader::new(File::from(we_read)), File::from(we_write));
+    let to = ToChrome(Arc::new(Mutex::new(File::from(we_write))));
+    also(to.clone());
+    converse(driver, BufReader::new(File::from(we_read)), to);
     child.wait()
 }
 
@@ -354,7 +376,7 @@ pub mod tests {
         // is as it was.
         let mine: Vec<(io::PipeReader, io::PipeWriter)> = (0..4).map(|_| io::pipe().unwrap()).collect();
         assert!(mine.iter().any(|(reads, writes)| reads.as_raw_fd() <= 4 || writes.as_raw_fd() <= 4));
-        let status = run(chrome, &mut Follower::default()).unwrap();
+        let status = run(chrome, &mut Follower::default(), |_| ()).unwrap();
         assert_eq!(status.code(), Some(0));
         for (mut reads, mut writes) in mine {
             writes.write_all(b"mine").unwrap();

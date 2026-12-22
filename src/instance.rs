@@ -84,6 +84,16 @@ pub fn real_socket(socket: &Path) -> Option<PathBuf> {
     std::fs::metadata(&real).ok()?.file_type().is_socket().then_some(real)
 }
 
+/// A file of ours beside this display's socket, called after it: other
+/// displays' copies have their own.
+pub fn beside_display(ending: &str) -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    let display = socket_path(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), runtime.as_deref())?;
+    let mut name = real_socket(&display)?.into_os_string();
+    name.push(ending);
+    Some(name.into())
+}
+
 /// The lock file for the compositor at `socket` (a real one): beside it.
 pub fn lock_path(socket: &Path) -> PathBuf {
     let mut name = socket.as_os_str().to_owned();

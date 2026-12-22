@@ -25,6 +25,7 @@ mod ribbon;
 mod search;
 mod settings;
 mod sleep;
+mod small;
 pub(crate) mod talking;
 mod trashing;
 mod video;
@@ -239,6 +240,8 @@ pub struct Home {
     desktop: Option<desktop::Desktop>,
     /// The Discord call and the window that shows it (talking.rs).
     talking: talking::Talking,
+    /// YouTube's video in the corner (small.rs).
+    small: small::Small,
     /// When the screen was last handed to an app or game from here.
     handed_over: Option<Instant>,
     /// Until when anything coming forward is undone (see `STAY_HOME`).
@@ -611,6 +614,7 @@ impl Home {
             level: None,
             desktop: None,
             talking: talking::Talking::saved(),
+            small: small::Small::default(),
             handed_over: None,
             stay_home,
             leave_steam: None,

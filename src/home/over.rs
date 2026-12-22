@@ -59,7 +59,7 @@ impl Render for OverView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
         let (quick, level, notice) = self.home.update(cx, |home, _| {
-            let quick = if home.quick_over() { home.quick_view(window, k, 0., 0.) } else { None };
+            let quick = if home.quick_layered() { home.quick_view(window, k, 0., 0.) } else { None };
             let notice = if home.notice_over() { home.notice_view(window, k, 0., 0.) } else { None };
             (quick, home.level_view(window, k), notice)
         });
@@ -84,6 +84,12 @@ impl Home {
         self.quick.as_ref().is_some_and(Quick::is_over)
     }
 
+    /// Whether it is drawn on the layer over every window: then, and on the
+    /// home screen while a small video is over that.
+    pub(super) fn quick_layered(&self) -> bool {
+        self.quick.as_ref().is_some_and(|quick| quick.is_over() || quick.raised)
+    }
+
     /// Whether a notice is up over a game or an app. Not over a video of
     /// ours, whose controls say what matters, nor one said on the home
     /// screen just before something opened.
@@ -92,7 +98,7 @@ impl Home {
     }
 
     fn over_wanted(&self) -> bool {
-        self.quick_over() || self.level.is_some() || self.notice_over()
+        self.quick_layered() || self.level.is_some() || self.notice_over()
     }
 
     /// Opens the layer if there is something to show on it. It closes

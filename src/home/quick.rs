@@ -85,6 +85,8 @@ pub(super) enum Row {
     HeadsetMic,
     /// How much of a Discord call is shown over games (talking.rs).
     Talking,
+    /// YouTube's video in the corner, over everything (small.rs).
+    Small,
     Timer,
     /// Over a game or an app: Select + Y, for those who don't know it...
     Keyboard,
@@ -112,6 +114,7 @@ impl Row {
             "mictest" => Row::MicTest,
             "headsetmic" => Row::HeadsetMic,
             "talking" => Row::Talking,
+            "youtube" => Row::Small,
             "sleep" | "timer" => Row::Timer,
             "settings" => Row::Settings,
             "tv" => Row::TurnOffTv,
@@ -165,6 +168,10 @@ pub(super) struct Quick {
     over_settings: bool,
     /// Discord is open.
     discord: bool,
+    /// YouTube is, in a session that can put it in the corner.
+    youtube: bool,
+    /// Drawn over every window, on the home screen too (`quick_layered`).
+    pub(super) raised: bool,
     /// Opened over something other than the home screen (over.rs).
     over: Option<Over>,
 }
@@ -205,6 +212,9 @@ impl Quick {
         }
         if self.discord {
             rows.push(Row::Talking);
+        }
+        if self.youtube {
+            rows.push(Row::Small);
         }
         // A machine whose settings don't allow sleep has no use for either
         // row, but its timer can turn the TV off instead.
@@ -399,6 +409,8 @@ impl Home {
             tv: crate::tv::paired(),
             over_settings: self.settings.is_some(),
             discord: self.discord_open(),
+            youtube: self.can_shrink_youtube(),
+            raised: self.screen.small,
             over: self.what_is_under(),
         });
         // Frames while it slides in; the half-second repaint does the rest.
@@ -688,6 +700,17 @@ impl Home {
                             self.show_talking(all[next], cx);
                             sound::play(Sound::Move);
                         }
+                    }
+                    Row::Small if self.screen.small => {
+                        self.grow_youtube();
+                        sound::play(Sound::Move);
+                    }
+                    Row::Small => {
+                        // The panel over YouTube itself goes with it.
+                        if self.screen.youtube_in_front() {
+                            self.put_quick_away();
+                        }
+                        self.shrink_youtube();
                     }
                     Row::Keyboard if nav == Nav::Select => {
                         self.put_quick_away();
@@ -1095,6 +1118,11 @@ impl Home {
             Row::Talking => {
                 let (choice, sub) = self.talking.show.words();
                 ("Discord call".into(), Some(sub.into()), text(arrows(choice.into())))
+            }
+            Row::Small => {
+                let small = self.screen.small;
+                let sub = if small { "It goes back to YouTube, which plays on" } else { "Its video, over anything; or Y in YouTube" };
+                ("YouTube in the corner".into(), Some(sub.into()), switch(small, hue, k))
             }
             Row::Keyboard => ("Keyboard".into(), Some("Or Select + Y".into()), more()),
             Row::Mouse => ("Controller as a mouse".into(), Some("Or Select + B, which also ends it".into()), more()),
