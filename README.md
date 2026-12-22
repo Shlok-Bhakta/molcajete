@@ -919,9 +919,12 @@ phone's camera opens it as a page in its browser, on the same Wi-Fi, with
 nothing to install:
 
 - **Upright** it is a remote: a d-pad with OK, Back, Home, Menu (X), Details
-  (Y), Start, the volume, quick settings and the mouse (the two-button
-  shortcuts, on one button each). Letters typed in its text box appear on the
-  TV as they are typed, in whatever has the keyboard there; accents are left off.
+  (Y), Start, the volume and quick settings (the two-button shortcuts, on one
+  button each). Letters typed in its text box appear on the TV as they are
+  typed, in whatever has the keyboard there; accents are left off. **Mouse**
+  makes the d-pad a trackpad, for the desktop, the browser and launchers made
+  for a mouse: slide, tap to click, two fingers to scroll or tap to
+  right-click, and hold, then slide, to drag.
 - **On its side** it is a gamepad, with both sticks (tap one twice, holding
   the second, to press it in), the triggers and eight-way d-pad. **Gamepad** turns
   the pad instead, for a phone whose own turning is locked.
