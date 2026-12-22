@@ -134,7 +134,7 @@ impl Home {
             Event::Player(_, PlayerEvent::Tracks(tracks)) => {
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
-                        view.tracks = tracks;
+                        view.set_tracks(tracks);
                         cx.notify();
                     });
                 }

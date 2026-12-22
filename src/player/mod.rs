@@ -30,12 +30,14 @@ use crate::{
     pictures::Pictures,
 };
 
+mod labels;
 mod names;
 mod start;
 mod tracks;
 mod view;
 
-pub use names::{is_ending, is_opening, language_codes, track_label};
+use labels::track_labels;
+pub use names::{is_ending, is_opening, language_codes, language_name};
 pub use start::{Start, StartPress, start_press};
 use start::SPIN;
 #[cfg(test)]
@@ -53,8 +55,11 @@ const SHOW_FOR: Duration = Duration::from_secs(4);
 /// next to bright controls.
 const PAUSED_SHOW_FOR: Duration = Duration::from_secs(45);
 /// Where mpv puts the lowest line of its subtitles while the controls are
-/// up, in hundredths of the screen (100 is where they usually are).
-const SUBTITLES_UP: f64 = 75.;
+/// up, in hundredths of the screen (100 is where they usually are). Just
+/// clear of the times over the bar and no further: a disc's own subtitles
+/// start inside a wide film's picture, and more than this put them under the
+/// pause sign.
+const SUBTITLES_UP: f64 = 84.;
 /// A stream that has run dry for this long gets a spinner: less is a hitch,
 /// or a seek.
 const DRY_AFTER: Duration = Duration::from_millis(500);
@@ -259,7 +264,9 @@ pub struct PlayerView {
     /// seen by `tick`.
     behind_since: Option<Instant>,
     /// The file's audio and subtitle tracks, from mpv.
-    pub tracks: Vec<Track>,
+    pub(crate) tracks: Vec<Track>,
+    /// What each of the tracks is called, in their order.
+    labels: Vec<String>,
     panel: Option<Panel>,
     /// The panel as it was when closed, while it fades out.
     closed_panel: Option<Panel>,
@@ -327,6 +334,7 @@ impl PlayerView {
             in_front: false,
             behind_since: None,
             tracks: Vec::new(),
+            labels: Vec::new(),
             panel: None,
             closed_panel: None,
             panel_shown: panel(),
@@ -914,34 +922,12 @@ mod tests {
     }
 
     #[test]
-    fn track_labels() {
-        let track = |audio, lang: Option<&str>, title: Option<&str>, channels, forced| Track {
-            id: 3,
-            audio,
-            title: title.map(String::from),
-            lang: lang.map(String::from),
-            channels,
-            forced,
-            selected: false,
-        };
-        assert_eq!(track_label(&track(true, Some("eng"), None, Some(6), false)), "English  ·  5.1");
-        assert_eq!(track_label(&track(true, Some("jpn"), Some("Stereo"), Some(2), false)), "Japanese  ·  Stereo");
-        assert_eq!(track_label(&track(false, Some("spa"), Some("Latin America"), None, false)), "Spanish  ·  Latin America");
-        assert_eq!(track_label(&track(false, Some("eng"), Some("English [Forced]"), None, true)), "English [Forced]");
-        assert_eq!(track_label(&track(false, Some("und"), None, None, false)), "Track 3");
-        assert_eq!(track_label(&track(false, Some("tlh"), None, None, false)), "TLH");
-        // Tags with a region, as the streaming services' files have.
-        assert_eq!(track_label(&track(true, Some("ja-JP"), None, Some(2), false)), "Japanese  ·  Stereo");
-        assert_eq!(track_label(&track(false, Some("en-US"), Some("English (CC)"), None, false)), "English (CC)");
-        assert_eq!(track_label(&track(false, Some("pt-BR"), None, None, false)), "Portuguese  ·  Brazil");
-        // A language's own name for itself says nothing more.
-        assert_eq!(track_label(&track(false, Some("dan"), Some("Dansk"), None, false)), "Danish");
-        assert_eq!(track_label(&track(false, Some("spa"), Some("Español (Latinoamérica)"), None, false)), "Spanish  ·  Latinoamérica");
-        assert_eq!(track_label(&track(false, Some("es-419"), Some("Español (Latinoamérica)"), None, false)), "Spanish  ·  Latin America");
-        assert_eq!(track_label(&track(false, Some("nob"), Some("Norsk Bokmål"), None, false)), "Norwegian Bokmål");
-        assert_eq!(track_label(&track(false, Some("fre"), Some("Français - Forcé"), None, true)), "French  ·  Forcé  ·  Forced");
-        assert_eq!(track_label(&track(false, Some("ger"), Some("Deutschland"), None, false)), "German  ·  Deutschland");
-        // Whoever made the file is not a kind of English.
-        assert_eq!(track_label(&track(true, Some("eng"), Some("GalaxyTV - small excellence!"), Some(6), false)), "English  ·  5.1");
+    fn a_playing_video_does_not_say_what_was_left_at_its_start() {
+        use super::names::which;
+        assert_eq!(which("S1:E6  ·  The Hero of the Village  ·  11m left"), "S1:E6  ·  The Hero of the Village");
+        assert_eq!(which("2016  ·  1h 30m left"), "2016");
+        assert_eq!(which("11m left"), "");
+        assert_eq!(which("S1:E6  ·  resume at 12:42"), "S1:E6");
+        assert_eq!(which("S2:E1  ·  What we left"), "S2:E1  ·  What we left");
     }
 }

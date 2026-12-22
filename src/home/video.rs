@@ -434,7 +434,7 @@ impl Home {
                 let mut view = PlayerView::new(media, cx);
                 view.position = position;
                 view.duration = 1420.;
-                view.tracks = tracks;
+                view.set_tracks(tracks);
                 view.up_next = Some(next);
                 view.demo = Some(player::Demo::new(frame));
                 if tracks_open {

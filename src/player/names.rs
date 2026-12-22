@@ -1,8 +1,6 @@
 //! Reading chapter and track names: which chapter is the opening or the
-//! credits, and how an audio or subtitle track is labelled, with the
-//! languages it may be in.
-
-use super::*;
+//! credits, and the languages a track may be in (labels.rs has what a track
+//! is called).
 
 fn named(name: &str, words: &[&str]) -> bool {
     let name = name.trim().to_lowercase();
@@ -43,6 +41,7 @@ const LANGUAGES: &[(&[&str], &str)] = &[
     (&["swe", "sv"], "Swedish"),
     (&["nor", "no"], "Norwegian"),
     (&["nob", "nb"], "Norwegian Bokmål"),
+    (&["nno", "nn"], "Norwegian Nynorsk"),
     (&["dan", "da"], "Danish"),
     (&["fin", "fi"], "Finnish"),
     (&["pol", "pl"], "Polish"),
@@ -70,6 +69,40 @@ const LANGUAGES: &[(&[&str], &str)] = &[
     (&["slo", "slk", "sk"], "Slovak"),
     (&["tib", "bod", "bo"], "Tibetan"),
     (&["wel", "cym", "cy"], "Welsh"),
+    // Others films and shows come in.
+    (&["bos", "bs"], "Bosnian"),
+    (&["bul", "bg"], "Bulgarian"),
+    (&["cat", "ca"], "Catalan"),
+    (&["hrv", "hr"], "Croatian"),
+    (&["est", "et"], "Estonian"),
+    (&["fil", "tgl", "tl"], "Filipino"),
+    (&["glg", "gl"], "Galician"),
+    (&["lav", "lv"], "Latvian"),
+    (&["lit", "lt"], "Lithuanian"),
+    (&["srp", "sr"], "Serbian"),
+    (&["slv", "sl"], "Slovenian"),
+    (&["yue"], "Cantonese"),
+    (&["cmn"], "Mandarin"),
+    (&["khm", "km"], "Khmer"),
+    (&["lao", "lo"], "Lao"),
+    (&["mon", "mn"], "Mongolian"),
+    (&["ben", "bn"], "Bengali"),
+    (&["guj", "gu"], "Gujarati"),
+    (&["kan", "kn"], "Kannada"),
+    (&["mal", "ml"], "Malayalam"),
+    (&["mar", "mr"], "Marathi"),
+    (&["pan", "pa"], "Punjabi"),
+    (&["tam", "ta"], "Tamil"),
+    (&["tel", "te"], "Telugu"),
+    (&["urd", "ur"], "Urdu"),
+    (&["afr", "af"], "Afrikaans"),
+    (&["swa", "sw"], "Swahili"),
+    (&["zul", "zu"], "Zulu"),
+    (&["gle", "ga"], "Irish"),
+    (&["lat", "la"], "Latin"),
+    // Middle English, which is how files set a second English track (one
+    // with the honorifics left in, say) apart from the first.
+    (&["enm"], "English"),
 ];
 
 /// Every code for the language `code` is in, when it is a known one.
@@ -98,7 +131,7 @@ const REGIONS: &[(&str, &str)] = &[
 
 /// A language tag's name, and its region's when that is worth saying:
 /// `en-US` is English, `pt-BR` Portuguese from Brazil.
-fn language(tag: &str) -> Option<(&'static str, Option<&'static str>)> {
+pub(super) fn language(tag: &str) -> Option<(&'static str, Option<&'static str>)> {
     let tag = tag.to_lowercase();
     let mut parts = tag.split(['-', '_']);
     let code = parts.next()?;
@@ -108,7 +141,8 @@ fn language(tag: &str) -> Option<(&'static str, Option<&'static str>)> {
 }
 
 /// What languages call themselves, as files often title their tracks: said
-/// in English already, so left out ("Danish", not "Danish · Dansk").
+/// in English already, so left out ("Danish", not "Danish · Dansk")
+/// (labels.rs).
 const OWN_NAMES: &[(&str, &[&str])] = &[
     ("Arabic", &["العربية"]),
     ("Basque", &["Euskara"]),
@@ -130,6 +164,7 @@ const OWN_NAMES: &[(&str, &[&str])] = &[
     ("Malay", &["Bahasa Melayu"]),
     ("Norwegian", &["Norsk Bokmål", "Norsk"]),
     ("Norwegian Bokmål", &["Norsk Bokmål", "Norsk"]),
+    ("Norwegian Nynorsk", &["Norsk Nynorsk", "Nynorsk", "Norsk"]),
     ("Polish", &["Polski"]),
     ("Portuguese", &["Português"]),
     ("Romanian", &["Română"]),
@@ -143,63 +178,34 @@ const OWN_NAMES: &[(&str, &[&str])] = &[
     ("Vietnamese", &["Tiếng Việt"]),
 ];
 
-/// A track's title without what `language` calls itself at its start:
-/// "Español (Latinoamérica)" is "Latinoamérica", "Dansk" nothing.
-fn without_own_name<'a>(language: &str, title: &'a str) -> Option<&'a str> {
-    let names = OWN_NAMES.iter().find(|(name, _)| *name == language).map(|(_, names)| *names)?;
-    let rest = names.iter().find_map(|name| {
-        let end = title.char_indices().nth(name.chars().count()).map_or(title.len(), |(at, _)| at);
-        let (start, rest) = title.split_at(end);
-        // The whole word, not the start of a longer one.
-        (start.to_lowercase() == name.to_lowercase() && !rest.starts_with(char::is_alphabetic)).then_some(rest)
-    })?;
-    let rest = rest.trim().trim_start_matches(['-', '·', ':', '/']).trim();
-    Some(rest.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).filter(|rest| !rest.contains(['(', ')'])).unwrap_or(rest))
+/// What `language` calls itself.
+pub(super) fn own_names(language: &str) -> &'static [&'static str] {
+    OWN_NAMES.iter().find(|(name, _)| *name == language).map_or(&[], |(_, names)| *names)
 }
 
-/// A track title that is only whoever made the file saying so.
-fn signature(title: &str) -> bool {
-    let title = title.to_lowercase();
-    ["www.", "http", ".com", ".net", ".org", "galaxytv", "galaxyrg", "encoded by", "ripped by"].iter().any(|word| title.contains(word))
+/// The language a word is the name of, in English or its own.
+pub(super) fn language_named(word: &str) -> Option<&'static str> {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let own = || OWN_NAMES.iter().find(|(_, names)| names.iter().any(|name| name.to_lowercase() == word)).map(|(name, _)| *name);
+    LANGUAGES.iter().map(|(_, name)| *name).find(|name| name.to_lowercase() == word).or_else(own)
 }
 
-/// How a track is named on screen: "English · 5.1", "Spanish · Latin America".
-pub fn track_label(track: &Track) -> String {
-    let lang = track.lang.as_deref().filter(|code| *code != "und");
-    let known = lang.and_then(language);
-    let region = known.and_then(|(_, region)| region);
-    let language = lang.map(|code| known.map(|(name, _)| name.to_string()).unwrap_or_else(|| code.to_uppercase()));
-    let title = track.title.as_deref().filter(|title| !signature(title));
-    let title = match language.as_deref().zip(title).and_then(|(language, title)| without_own_name(language, title)) {
-        // The region as the tag has it is in English too.
-        Some(rest) => Some(rest).filter(|rest| !rest.is_empty() && region.is_none()),
-        None => title,
+/// A language's name from its code (`jpn`, `en`, `pt-BR`), or the code itself
+/// for one there is no name for.
+pub fn language_name(code: &str) -> String {
+    match code {
+        "" | "und" => String::new(),
+        code => language(code).map_or_else(|| code.to_uppercase(), |(name, _)| name.to_string()),
     }
-    .map(str::to_string);
-    let mut parts = match (language, title) {
-        (Some(language), Some(title)) if title.to_lowercase().contains(&language.to_lowercase()) => vec![title],
-        (Some(language), Some(title)) => vec![language, title],
-        (Some(language), None) => std::iter::once(language).chain(region.map(String::from)).collect(),
-        (None, Some(title)) => vec![title],
-        (None, None) => vec![format!("Track {}", track.id)],
-    };
-    let said = parts.join(" ").to_lowercase();
-    if track.audio
-        && let Some(channels) = track.channels
-    {
-        let layout = match channels {
-            1 => "Mono".to_string(),
-            2 => "Stereo".to_string(),
-            6 => "5.1".to_string(),
-            8 => "7.1".to_string(),
-            n => format!("{n} channels"),
-        };
-        if !said.contains(&layout.to_lowercase()) {
-            parts.push(layout);
-        }
+}
+
+/// Which one it is, from its tile's line: without how much was left when the
+/// tile was read, which the video has moved on from.
+pub fn which(line: &str) -> &str {
+    let left = |last: &str| last.starts_with(|c: char| c.is_ascii_digit()) && last.ends_with(" left") || last.starts_with("resume at ");
+    match line.rsplit_once("  ·  ") {
+        Some((which, last)) if left(last) => which,
+        None if left(line) => "",
+        _ => line,
     }
-    if track.forced && !said.contains("forced") {
-        parts.push("Forced".into());
-    }
-    parts.join("  ·  ")
 }

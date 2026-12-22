@@ -330,7 +330,9 @@ open their details page. While it plays: A pauses, left and right scrub (10
 second steps, growing to 30 and then 60 seconds while held), up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
 the controls and then stops: the home screen is back at once, while the player
-closes behind it (more B presses in that second do nothing). An episode with
+closes behind it (more B presses in that second do nothing). Tracks are
+listed by what they are for ("English · Signs & songs", "Spanish · Latin
+America", "Japanese · 5.1"), whatever the file titles them. An episode with
 no English sound says so in the tracks panel, and Y there switches its show
 to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
@@ -539,7 +541,9 @@ drive) or **Download it**. What was there goes in the trash (Sonarr or
 Radarr still watching for it), the release is handed to them to fetch, and
 the episode stays on its page, dimmed, *On its way* with how far it has got,
 until the new one is in. Each episode's line says what languages its sound
-is in. A season Sonarr knows and the library has nothing of yet is in the
+is in. A movie or show that was on the drive before Radarr or Sonarr knew
+of it has none to offer until their Library Import page has taken it in, and
+says so. A season Sonarr knows and the library has nothing of yet is in the
 row of seasons too, every episode in it ready to stream. An episode not in
 the library yet has the same list in X's menu,
 with nothing to put in the trash; A on it simply watches it, streamed (see

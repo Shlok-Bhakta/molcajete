@@ -105,7 +105,7 @@ pub fn show_of(session: &Session, series: &str) -> Result<Show, String> {
         return Err("Jellyfin does not say where the show's files are".into());
     }
     let shows = api::call(&sonarr, "GET", "/api/v3/series", None).map_err(|error| format!("Sonarr: {error}"))?;
-    let show = arr::owner(&shows, &paths).ok_or("Sonarr does not have this show")?;
+    let show = arr::owner(&shows, &paths).ok_or_else(|| crate::versions::unknown("Sonarr", "show"))?;
     parse_show(show).ok_or_else(|| "Sonarr: a show with no id".into())
 }
 

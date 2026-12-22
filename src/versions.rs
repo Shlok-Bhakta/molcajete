@@ -222,6 +222,12 @@ pub fn offer(place: &Place, releases: &Value) -> Vec<Version> {
     versions
 }
 
+/// It is in the library and the server was never told of it: copied to the
+/// drive by hand, or before the server was there. What helps is said.
+pub fn unknown(server: &str, what: &str) -> String {
+    format!("{server} does not know this {what}. Its Library Import page takes in what is already on the drive.")
+}
+
 /// Where `files` (an episode, season or movie, as Jellyfin has it) is in
 /// Sonarr or Radarr.
 fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
@@ -233,7 +239,7 @@ fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
         Kind::Movie => {
             let radarr = server(Service::Radarr);
             let movies = api::call(&radarr, "GET", "/api/v3/movie", None).map_err(|error| format!("Radarr: {error}"))?;
-            let movie = arr::owner(&movies, &paths).ok_or("Radarr does not have this movie")?;
+            let movie = arr::owner(&movies, &paths).ok_or_else(|| unknown("Radarr", "movie"))?;
             Ok(Place {
                 service: Service::Radarr,
                 id: movie["id"].as_u64().ok_or("Radarr: a movie with no id")?,
@@ -251,7 +257,7 @@ fn place_of(kind: Kind, files: &jellyfin::Files) -> Result<Place, String> {
         Kind::Season | Kind::Episode => {
             let sonarr = server(Service::Sonarr);
             let shows = api::call(&sonarr, "GET", "/api/v3/series", None).map_err(|error| format!("Sonarr: {error}"))?;
-            let show = arr::owner(&shows, &paths).ok_or("Sonarr does not have this show")?;
+            let show = arr::owner(&shows, &paths).ok_or_else(|| unknown("Sonarr", "show"))?;
             let id = show["id"].as_u64().ok_or("Sonarr: a show with no id")?;
             let season = files.season.ok_or("Jellyfin did not say which season it is")?;
             let episode = match kind {

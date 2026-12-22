@@ -151,7 +151,7 @@ impl PlayerView {
         } else if self.next_up() {
             vec![(&[Button::A][..], "next episode"), (&[Button::B], "dismiss")]
         } else {
-            vec![(&[Button::A][..], "pause")]
+            vec![(&[Button::A][..], if self.paused { "play" } else { "pause" })]
         };
         items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], "chapters"), (&[Button::X], "audio and subtitles")]);
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
@@ -188,7 +188,7 @@ impl PlayerView {
                             .text_ellipsis()
                             .child(self.media.title.clone()),
                     )
-                    .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(self.media.line.clone())),
+                    .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(super::names::which(&self.media.line).to_string())),
             )
             .children((paused > 0.).then(|| {
                 // Two outlined bars: a pause sign that is mostly black.
@@ -475,15 +475,14 @@ impl PlayerView {
                 .flex()
                 .flex_col()
                 .gap(u(8.))
-                .w(u(460.))
+                .w(u(if index == 0 { 460. } else { 540. }))
                 .child(div().text_size(u(28.)).text_color(rgb(SUBTEXT)).pb(u(10.)).child(heading.to_string()))
-                .children(rows.into_iter().enumerate().skip(first).take(fits).map(|(row, track)| {
+                .children(rows.into_iter().enumerate().skip(first).take(fits).map(|(row, (track, label))| {
                     let selected = match track {
                         Some(track) => track.selected,
                         None => !self.tracks.iter().any(|track| !track.audio && track.selected),
                     };
                     let focused = panel.ring.value_at((index, row), now);
-                    let label = track.map(track_label).unwrap_or_else(|| "Off".into());
                     div()
                         .flex()
                         .items_center()
@@ -509,7 +508,7 @@ impl PlayerView {
                                 .text_color(if selected { rgb(TEXT).into() } else { mix(SUBTEXT, TEXT, focused) })
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .child(label),
+                                .child(label.to_string()),
                         )
                 }))
                 .children((count > first + fits).then(|| {
