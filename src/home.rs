@@ -231,7 +231,13 @@ pub struct Home {
     leave_steam: Option<Instant>,
     /// The game last started or returned to from here, and whether its
     /// window has been seen yet. When it closes, the home screen comes back.
-    game_from_home: Option<(windows::Match, bool)>,
+    game_from_home: Option<apps::FromHome>,
+    /// The window last in front that was not the home screen's own, until
+    /// the home screen is back (`focus_left`).
+    left: Option<windows::Window>,
+    /// The tiles of open windows that have none of their own on the row, by
+    /// their app id (`open_without_a_tile`).
+    open_tiles: Vec<(String, Item)>,
     keys: UnboundedSender<Key>,
     typist: Option<Typist>,
     jellyfin: Option<Session>,
@@ -574,6 +580,8 @@ impl Home {
             stay_home,
             leave_steam: None,
             game_from_home: None,
+            left: None,
+            open_tiles: Vec::new(),
             keys,
             typist: None,
             jellyfin: None,

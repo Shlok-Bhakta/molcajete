@@ -122,11 +122,17 @@ const MOUSE_APPS: [&str; 6] = [
 
 /// Whether `window` is one of `MOUSE_APPS`, however its case comes: X11 names
 /// a window after its program, Wayland after its desktop file.
-fn made_for_mouse(window: &Window) -> bool {
+pub fn made_for_mouse(window: &Window) -> bool {
     MOUSE_APPS.iter().any(|app| {
         let short = app.rsplit('.').next().unwrap_or(app);
         window.app_id.eq_ignore_ascii_case(app) || window.app_id.eq_ignore_ascii_case(short)
     })
+}
+
+/// Whether `window` is Minecraft's, whichever launcher started it, Steam's or
+/// not: "Minecraft* 1.21.1", "Minecraft 1.8.9". It opens in a window.
+fn is_minecraft(window: &Window) -> bool {
+    window.app_id.starts_with("Minecraft")
 }
 
 /// Set while the browser shows its tabs and address bar (Y, in the
@@ -272,7 +278,7 @@ impl Match {
 fn fill_once(filled: &mut Vec<String>, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
     filled.retain(|app_id| snapshot.windows.iter().any(|window| &window.app_id == app_id));
     let mut new: Vec<String> = Vec::new();
-    for window in snapshot.windows.iter().filter(|window| window.steam_game().is_some() || made_for_mouse(window)) {
+    for window in snapshot.windows.iter().filter(|window| window.steam_game().is_some() || made_for_mouse(window) || is_minecraft(window)) {
         if !filled.contains(&window.app_id) && !new.contains(&window.app_id) {
             new.push(window.app_id.clone());
         }
@@ -571,6 +577,16 @@ fn is_steam_clutter(window: &Window) -> bool {
     steam_clutter(&window.app_id, &window.title)
 }
 
+/// Whether `window` is an app someone opened, to be found again from the
+/// home screen: not the home screen's own, its player's, Steam's, nor a game
+/// of Steam's (which has a tile of its own, `library::running_game`), nor
+/// one with no name to find it by.
+pub fn someones_app(window: &Window) -> bool {
+    let ours = [HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID, crate::youtube::APP_ID, crate::discord::APP_ID];
+    let steams = ["steamwebhelper", "steam"];
+    !window.app_id.is_empty() && window.steam_game().is_none() && !ours.contains(&window.app_id.as_str()) && !steams.contains(&window.app_id.as_str())
+}
+
 fn steam_clutter(app_id: &str, title: &str) -> bool {
     app_id == "steamwebhelper" && STEAM_CLUTTER.contains(&title)
 }
@@ -850,7 +866,7 @@ fn quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, added_game, answer, fill_once, front_note, game_id, game_of, known, only_home_left, quote};
+    use super::{BROWSER_APP_ID, HOME_APP_ID, KEEP_FULLSCREEN, Match, Snapshot, Stacking, Window, added_game, answer, fill_once, front_note, game_id, game_of, known, only_home_left, quote, someones_app};
     use crate::toplevel::Toplevel;
 
     fn toplevel(id: u64, app_id: &str, active: bool, minimized: bool) -> Toplevel {
@@ -1031,6 +1047,9 @@ mod tests {
         let with_prism = shown(&[&minecraft, &celeste, &chrome, &prism]);
         assert_eq!(fill_once(&mut filled, &with_prism, std::slice::from_ref(&prism)), ["org.prismlauncher.PrismLauncher"]);
         assert!(fill_once(&mut filled, &with_prism, std::slice::from_ref(&prism)).is_empty());
+        // Minecraft from a launcher that is not Steam's, too.
+        let alone = window("Minecraft 1.8.9", "", None);
+        assert_eq!(fill_once(&mut Vec::new(), &shown(&[&alone, &chrome]), &[alone.clone(), chrome.clone()]), ["Minecraft 1.8.9"]);
         // Put back in a window later, from their own settings: left so.
         assert!(fill_once(&mut filled, &all, &[minecraft.clone(), celeste.clone(), chrome.clone()]).is_empty());
         // Closed and opened again: once more.
@@ -1102,6 +1121,16 @@ mod tests {
             assert!(known(app), "{app}");
         }
         assert!(!known("Terraria.bin.x86_64"));
+    }
+
+    #[test]
+    fn only_apps_someone_opened_get_tiles() {
+        assert!(someones_app(&window("org.prismlauncher.PrismLauncher", "", None)));
+        assert!(someones_app(&window("Minecraft* 1.21.1", "", None)));
+        for app_id in ["", HOME_APP_ID, "mpv", "steamwebhelper", "steam_app_7", crate::youtube::APP_ID] {
+            assert!(!someones_app(&window(app_id, "", None)), "{app_id}");
+        }
+        assert!(!someones_app(&window("Minecraft* 1.21.1", "", Some("steam_app_7"))));
     }
 
     #[test]

@@ -58,14 +58,62 @@ impl Home {
 
     /// A game started from here that ends (quit from its own menu, say)
     /// should leave the person where they started it, not in Big Picture.
-    pub(super) fn watch_game_from_home(&mut self) {
-        let Some((game, seen)) = &mut self.game_from_home else { return };
-        if self.screen.windows.iter().any(|window| game.finds(window)) {
-            *seen = true;
-        } else if *seen {
-            self.game_from_home = None;
-            self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
+    ///
+    /// A launcher's window going (Prism Launcher's "Please wait...") is not
+    /// the end of it: the game it starts may show nothing for a while yet.
+    /// The tile says it is opening until then (`keep_loading`).
+    pub(super) fn watch_game_from_home(&mut self, cx: &mut Context<Self>) {
+        let Some(game) = &mut self.game_from_home else { return };
+        match game.look(&self.screen.windows) {
+            Went::Nowhere => {}
+            Went::Quit => {
+                self.game_from_home = None;
+                self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
+            }
+            Went::Loading => {
+                let find = game.find.clone();
+                self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
+                let shelved = self.shelves.iter().flat_map(|shelf| &shelf.items);
+                let tile = shelved.filter(|item| !item.is_running_game && !item.command.is_empty()).find(|item| item.window.as_ref() == Some(&find));
+                if let (Some(tile), Some(id)) = (tile, find.app_id.strip_prefix("steam_app_")) {
+                    self.keep_loading(find.clone(), tile.command.clone(), id.to_string(), cx);
+                }
+            }
         }
+    }
+
+    /// Marks a game's tile as opening for as long as its processes are up
+    /// and its window has not come, a few minutes at most: its launcher's
+    /// window has gone, and a Minecraft with many mods takes its time.
+    fn keep_loading(&mut self, find: windows::Match, command: String, id: String, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let launch = self.launches;
+        self.opening.push((find.clone(), command.clone(), started));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOADING_LOOK).await;
+                let id = id.clone();
+                let up = cx.background_executor().spawn(async move { !crate::leftovers::find(&id).is_empty() }).await;
+                let look = this.update(cx, |home, cx| {
+                    let mark = home.opening.iter_mut().find(|(opening, started, _)| *opening == find && *started == command);
+                    // Its window came, X gave up on it, or something else
+                    // was started since.
+                    let Some(mark) = mark.filter(|_| launch == home.launches) else { return false };
+                    if up && started.elapsed() < LOADING_WAIT {
+                        mark.2 = Instant::now();
+                        return true;
+                    }
+                    // Its launcher was only closed.
+                    home.opening.retain(|(opening, started, _)| !(*opening == find && *started == command));
+                    cx.notify();
+                    false
+                });
+                if !look.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Running Steam games get tiles at the front of the first shelf, so they
@@ -76,6 +124,8 @@ impl Home {
             games.find(|game| game.id == id).map(|game| game.name.clone())
         };
         let mut running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
+        // Downloads make way for a game (requests/giving_way.rs).
+        crate::requests::giving_way::games_running(!running.is_empty());
         // One tile for each game, however many windows it has open (Prism
         // Launcher and the Minecraft it started).
         let mut seen = std::collections::HashSet::new();
@@ -85,13 +135,12 @@ impl Home {
             let tile = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window == game.window && item.brand.is_some());
             game.brand = tile.and_then(|tile| tile.brand.clone());
         }
+        running.extend(self.open_without_a_tile());
         let shelf = &mut self.shelves[0];
         let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
         let before = shelf.items.iter().take_while(|item| item.is_running_game).count();
         shelf.items.retain(|item| !item.is_running_game);
         let after = running.len();
-        // Downloads make way for a game (requests/giving_way.rs).
-        crate::requests::giving_way::games_running(after > 0);
         for (index, mut game) in running.into_iter().enumerate() {
             game.is_running_game = true;
             shelf.items.insert(index, game);
@@ -110,6 +159,51 @@ impl Home {
         }
     }
 
+    /// Back from an app or a game that is still open (`left`): the focus goes
+    /// to its tile, so A returns to it. Not when the focused tile is it
+    /// already (a game's own, on a shelf of games), nor under a page.
+    pub(super) fn focus_left(&mut self, left: &windows::Window) {
+        let its = |item: &Item| item.window.as_ref().is_some_and(|find| find.finds(left));
+        let page = self.settings_in_front() || self.requests_in_front() || self.search_in_front() || self.detail.is_some();
+        // By its name: its title may have changed since.
+        let open = self.screen.windows.iter().any(|window| window.app_id == left.app_id);
+        if page || !open || its(self.focused()) {
+            return;
+        }
+        if let Some(at) = self.shelves[0].items.iter().position(its) {
+            self.shelf = 0;
+            self.item[0] = at;
+            self.ribbon.settle(0, at, self.shelves[0].items.len());
+        }
+    }
+
+    /// Tiles for the windows no tile on the Home row stands for: an app
+    /// opened from All apps, or the Minecraft a launcher outside Steam
+    /// started. Without one there was no way back to it, or to close it.
+    fn open_without_a_tile(&mut self) -> Vec<Item> {
+        self.open_tiles.retain(|(app_id, _)| self.screen.windows.iter().any(|window| window.app_id == *app_id));
+        let row = &self.shelves[0].items;
+        let mut tiles: Vec<Item> = Vec::new();
+        for window in self.screen.windows.iter().filter(|window| windows::someones_app(window)) {
+            let shown = row.iter().filter(|item| !item.is_running_game).chain(&tiles);
+            if shown.filter_map(|item| item.window.as_ref()).any(|find| find.finds(window)) {
+                continue;
+            }
+            // Made once for as long as it is open: its app is looked up in
+            // files, and a title that keeps changing would lose the focus.
+            let tile = match self.open_tiles.iter().find(|(app_id, _)| *app_id == window.app_id) {
+                Some((_, tile)) => tile.clone(),
+                None => {
+                    let tile = library::open_window(window);
+                    self.open_tiles.push((window.app_id.clone(), tile.clone()));
+                    tile
+                }
+            };
+            tiles.push(tile);
+        }
+        tiles
+    }
+
     /// Starts a game or an app, or brings it back to the front when it is
     /// already running.
     pub(super) fn open_item(&mut self, item: &Item) {
@@ -122,7 +216,7 @@ impl Home {
         match &item.window {
             Some(find) if self.running(item) => {
                 self.hand_over(Some(find));
-                self.game_from_home = through_steam(item, find).then(|| (find.clone(), false));
+                self.game_from_home = through_steam(item, find).then(|| FromHome::new(find.clone()));
                 windows::bring_forward(find.front(&self.screen.windows))
             }
             // Already on its way: a second press would start it twice. So
@@ -138,7 +232,7 @@ impl Home {
                     self.opening.push((find.clone(), item.command.clone(), Instant::now()));
                 }
                 self.hand_over(item.window.as_ref());
-                self.game_from_home = item.window.clone().filter(|find| through_steam(item, find)).map(|find| (find, false));
+                self.game_from_home = item.window.clone().filter(|find| through_steam(item, find)).map(FromHome::new);
                 self.launch_app(item);
             }
             _ => {}
@@ -211,6 +305,54 @@ impl Home {
         item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
     }
 }
+
+/// A game started or brought forward from here through Steam, followed until
+/// it quits (`watch_game_from_home`).
+#[derive(Debug)]
+pub(super) struct FromHome {
+    find: windows::Match,
+    /// It has had a window.
+    seen: bool,
+    /// Its launcher's was the only one it had at the last look.
+    launcher: bool,
+}
+
+/// What became of a game's windows since the last look.
+#[derive(Debug, PartialEq)]
+enum Went {
+    /// It has one, or has had none yet.
+    Nowhere,
+    /// Its launcher's went, and nothing came after it yet.
+    Loading,
+    /// Its own went.
+    Quit,
+}
+
+impl FromHome {
+    fn new(find: windows::Match) -> Self {
+        FromHome { find, seen: false, launcher: false }
+    }
+
+    fn look(&mut self, open: &[windows::Window]) -> Went {
+        let mut its = open.iter().filter(|window| self.find.finds(window)).peekable();
+        if its.peek().is_some() {
+            self.seen = true;
+            self.launcher = its.all(windows::made_for_mouse);
+            return Went::Nowhere;
+        }
+        match (std::mem::take(&mut self.seen), std::mem::take(&mut self.launcher)) {
+            (false, _) => Went::Nowhere,
+            (true, true) => Went::Loading,
+            (true, false) => Went::Quit,
+        }
+    }
+}
+
+/// How often a game its launcher is loading is looked for.
+const LOADING_LOOK: Duration = Duration::from_secs(2);
+/// The longest a game can take to show its window after its launcher's went
+/// and still be shown as opening.
+const LOADING_WAIT: Duration = Duration::from_secs(300);
 
 /// What a press on a game's tile said while its last run's processes were
 /// up (`on_leftovers`): A ends them and starts it, B does nothing.
@@ -459,6 +601,25 @@ mod tests {
         assert!(!asks(false, true));
         assert!(!asks(true, true));
         assert!(asks(true, false));
+    }
+
+    #[test]
+    fn a_launcher_closing_is_its_game_loading() {
+        let window = |app_id: &str| windows::Window { app_id: app_id.into(), title: String::new(), game: Some("steam_app_7".into()) };
+        let (prism, minecraft) = (window("org.prismlauncher.PrismLauncher"), window("Minecraft* 1.21.1"));
+        let mut game = FromHome::new(windows::Match::app("steam_app_7"));
+        assert_eq!(game.look(&[]), Went::Nowhere);
+        assert_eq!(game.look(std::slice::from_ref(&prism)), Went::Nowhere);
+        // "Please wait..." goes, and Minecraft is a while yet: said once.
+        assert_eq!(game.look(&[]), Went::Loading);
+        assert_eq!(game.look(&[]), Went::Nowhere);
+        assert_eq!(game.look(std::slice::from_ref(&minecraft)), Went::Nowhere);
+        assert_eq!(game.look(&[]), Went::Quit);
+        // Quit with its launcher still open: the launcher closing after it
+        // may be another game loading, which only its processes tell.
+        assert_eq!(game.look(&[prism.clone(), minecraft]), Went::Nowhere);
+        assert_eq!(game.look(&[prism]), Went::Nowhere);
+        assert_eq!(game.look(&[]), Went::Loading);
     }
 
     #[test]

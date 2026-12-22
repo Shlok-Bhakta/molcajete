@@ -46,6 +46,13 @@ machine. Everything under "Planned" is not written yet.
   processes under Steam's `reaper` for it, this user's and on this display,
   are ended; a game with its window up comes forward instead. A test copy
   never looks.
+- A game or an app that is open has a tile at the front of the Home row,
+  with a green ring: A goes back to it, X closes it. That goes for one
+  opened from All apps and for the Minecraft a launcher started too. Coming
+  back from it lands on that tile.
+- A game whose launcher's window has gone (Prism Launcher's "Please
+  wait...") and that shows nothing yet stays marked as opening until its own
+  window comes, for as long as its processes are up (five minutes at most).
 - The focused item's art fills the screen and fades into true black.
 - A focused game shows its own title logo over the art instead of its name,
   with a soft shadow so it reads over bright pictures: Steam's copy from its
