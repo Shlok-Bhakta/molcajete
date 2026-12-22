@@ -16,6 +16,7 @@ use super::{
 use crate::{
     icons::{self, Button, Icon, icon},
     motion::{Curve, ease},
+    text::Tails,
 };
 
 const TEXT: u32 = 0xcdd6f4;
@@ -699,7 +700,7 @@ fn pads_view(pads: &[super::controllers::Pad], k: f32) -> Div {
             // the focus mark.
             .child(icon(Icon::Gamepad, u(36.), color(dot, if empty { 0.3 } else { 0.9 })))
             // Two lines fill the card.
-            .child(div().text_size(u(30.)).line_height(relative(1.25)).line_clamp(2).text_ellipsis().text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
+            .child(div().text_size(u(30.)).line_height(relative(1.25)).line_clamp(2).tails(u(30.)).text_ellipsis().text_color(color(TEXT, if empty { 0.4 } else { 0.9 })).child(name))
             .child(div().text_size(u(24.)).text_color(color(TEXT, 0.5)).child(link))
     };
     let mut cards: Vec<Div> = pads

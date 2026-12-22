@@ -1,6 +1,7 @@
 //! Drawing the search page.
 
 use super::*;
+use crate::text::Tails;
 
 impl Home {
     /// The search page, open or fading away, and how far it is shown (it is
@@ -199,9 +200,10 @@ impl Home {
                                 .text_size(u(26.))
                                 .text_color(mix(SUBTEXT, TEXT, focus))
                                 .truncate()
+                                .tails(u(26.))
                                 .child(item.title.clone()),
                         )
-                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().child(item.line.clone())),
+                        .child(div().text_size(u(20.)).text_color(rgb(OVERLAY)).truncate().tails(u(20.)).child(item.line.clone())),
                 )
         };
 

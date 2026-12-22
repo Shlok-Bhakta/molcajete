@@ -14,6 +14,7 @@ use super::{
     view::{OVERLAY, RED, SUBTEXT, TEXT, color, standing, state_tone},
 };
 use crate::motion::{self, Curve, ease};
+use crate::text::Tails;
 
 const LAVENDER: u32 = 0xb4befe;
 const SURFACE: u32 = 0x313244;
@@ -59,7 +60,7 @@ impl Requests {
             .flex()
             .flex_col()
             .gap(u(16.))
-            .child(div().max_w(u(1300.)).truncate().line_height(relative(1.2)).text_size(u(76.)).text_color(rgb(TEXT)).child(page.title().to_string()))
+            .child(div().max_w(u(1300.)).truncate().tails(u(76.)).line_height(relative(1.2)).text_size(u(76.)).text_color(rgb(TEXT)).child(page.title().to_string()))
             .child(self.title_facts(page, k));
         let overview = page.info.as_ref().map_or(&page.brief.overview, |info| &info.overview);
         if !overview.is_empty() {
@@ -70,6 +71,7 @@ impl Requests {
                     .text_ellipsis()
                     .line_height(relative(1.25))
                     .text_size(u(28.))
+                    .tails(u(28.))
                     .text_color(color(TEXT, 0.9))
                     .child(overview.clone()),
             );
@@ -469,8 +471,8 @@ fn season_pill(season: &Season, chosen: bool, focused: bool, k: f32) -> Div {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().truncate().text_size(u(25.)).line_height(relative(1.15)).text_color(if focused || chosen { rgb(TEXT).into() } else { color(TEXT, 0.7) }).child(format!("Season {}", season.number)))
-                .child(div().truncate().text_size(u(18.)).line_height(relative(1.15)).text_color(color(tone, if open { 0.5 } else { 0.9 })).child(under)),
+                .child(div().truncate().tails(u(25.)).text_size(u(25.)).line_height(relative(1.15)).text_color(if focused || chosen { rgb(TEXT).into() } else { color(TEXT, 0.7) }).child(format!("Season {}", season.number)))
+                .child(div().truncate().tails(u(20.)).text_size(u(20.)).line_height(relative(1.15)).text_color(color(tone, if open { 0.5 } else { 0.9 })).child(under)),
         )
 }
 

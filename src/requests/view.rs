@@ -14,7 +14,10 @@ use super::{
     title,
     title_view::bar,
 };
-use crate::motion::{Curve, ease};
+use crate::{
+    motion::{Curve, ease},
+    schedule,
+};
 
 pub(super) const TEXT: u32 = 0xcdd6f4;
 pub(super) const SUBTEXT: u32 = 0xa6adc8;
@@ -212,8 +215,8 @@ impl Requests {
         if let Some(by) = &request.by {
             sub.push(format!("asked for by {by}"));
         }
-        if let Some(date) = request.created.get(..10) {
-            sub.push(date.to_string());
+        if let Some(created) = schedule::seconds_of(&request.created) {
+            sub.push(schedule::when_words(created, schedule::now()));
         }
         let picture = self.picture(Size::Poster, known.as_ref().and_then(|found| found.poster.as_ref()));
         let face: AnyElement = match picture {

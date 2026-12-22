@@ -8,6 +8,7 @@ use super::{
     view::{RED, SUBTEXT, TEXT, color},
     *,
 };
+use crate::text::Tails;
 
 impl Requests {
     /// The choices for the download with this id.
@@ -84,7 +85,7 @@ impl Requests {
         let item = self.downloads.iter().flatten().find(|item| item.id == id);
         let title = item.map_or("Gone from the queue".to_string(), |item| item.title.clone());
         let detail = item.map(|item| format!("{}  ·  {} of {}", item.status, downloads::size_words(item.size - item.left), downloads::size_words(item.size))).unwrap_or_default();
-        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).child(title))
+        card.child(div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).line_clamp(2).tails(u(52.)).child(title))
             .child(div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(detail))
             .child(div().pt(u(16.)).flex().flex_col().gap(u(12.)).children(self.download_choices(id).into_iter().enumerate().map(|(index, (label, how))| {
                 let focused = index == choice.min(self.download_choices(id).len() - 1);

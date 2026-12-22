@@ -2,6 +2,7 @@
 //! clock corner, and the pages, panels and notices over them.
 
 use super::*;
+use crate::text::Tails;
 
 impl Home {
     pub(super) fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
@@ -24,9 +25,10 @@ impl Home {
             window.request_animation_frame();
         }
         let u = |x: f32| px(x * k);
-        // Always top right, under the clock; slides in from the right edge.
+        // Always top right, under the clock (the lowest, on the pages that
+        // open over the home screen); slides in from the right edge.
         let right = 72. + beside + notice.nudge.0 - dx - (1. - shown) * 140.;
-        let top = 150. + notice.nudge.1 + dy;
+        let top = 172. + notice.nudge.1 + dy;
 
         let card = div()
             .absolute()
@@ -39,7 +41,7 @@ impl Home {
             .rounded(u(22.))
             // True black inside, a thin coloured line around: nothing bright
             // and solid for the panel to remember.
-            .bg(hsla(0., 0., 0., 0.92))
+            .bg(gpui::black())
             .border_2()
             .border_color(rgb(notice.color))
             .opacity(shown)
@@ -49,9 +51,10 @@ impl Home {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .tails(u(24.))
                     .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
                     .children((!notice.detail.is_empty()).then(|| {
-                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).line_height(gpui::relative(1.25)).line_clamp(2).text_ellipsis().child(format!("{}{hint}", notice.detail))
+                        div().text_size(u(24.)).text_color(rgb(SUBTEXT)).line_height(gpui::relative(1.25)).line_clamp(2).text_ellipsis().tails(u(24.)).child(format!("{}{hint}", notice.detail))
                     })),
             );
         Some(card.top(u(top)).right(u(right)).into_any_element())
@@ -264,6 +267,7 @@ impl Render for Home {
                 .line_height(gpui::relative(1.05))
                 .text_size(u(if long_title { 66. } else { 92. }))
                 .line_clamp(2)
+                .tails(u(if long_title { 66. } else { 92. }))
                 .text_ellipsis()
                 .text_color(rgb(TEXT))
                 .child(focused.title.clone())

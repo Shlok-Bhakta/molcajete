@@ -2,6 +2,7 @@
 //! title, the facts and overview, the buttons, and the seasons and episodes.
 
 use super::*;
+use crate::text::Tails;
 
 impl Detail {
     /// The page, or `None` once it has faded away after B.
@@ -133,6 +134,7 @@ impl Detail {
                 .max_w(u(1200.))
                 .line_clamp(2)
                 .line_height(gpui::relative(1.3))
+                .tails(u(88. * scale))
                 .text_size(u(88. * scale))
                 .text_color(rgb(TEXT))
                 .child(details.map_or(self.opened.title.clone(), |details| details.title.clone()))
@@ -170,6 +172,7 @@ impl Detail {
             .text_ellipsis()
             .line_height(gpui::relative(1.25))
             .text_size(u(29.))
+            .tails(u(29.))
             .text_color(rgb(TEXT))
             .opacity(arrived * 0.92)
             .children(overview.or(message));
@@ -361,6 +364,7 @@ impl Detail {
                         .text_ellipsis()
                         .line_height(gpui::relative(1.22))
                         .text_size(u(27.))
+                        .tails(u(27.))
                         .text_color(rgb(SUBTEXT))
                         .child(episode.overview.clone()),
                 )
