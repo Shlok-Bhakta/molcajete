@@ -298,7 +298,8 @@ impl PlayerView {
             .children(next.still.clone().map(|still| img(still).size_full().rounded(u(12.)).object_fit(ObjectFit::Cover)))
             // Darken the picture under the ring so the count reads.
             .child(div().absolute().top_0().left_0().size_full().bg(hsla(0., 0., 0., 0.35)))
-            .child(
+            // Nothing counts with nobody there.
+            .children((!self.unattended).then(|| {
                 div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
                     div()
                         .relative()
@@ -317,8 +318,9 @@ impl PlayerView {
                                 .text_color(rgb(TEXT))
                                 .child(seconds.to_string()),
                         ),
-                ),
-            );
+                )
+            }));
+        let asks = self.unattended.then(|| div().text_size(u(36.)).text_color(rgb(TEXT)).child("Still watching?"));
         Some(
             div()
                 .absolute()
@@ -335,6 +337,7 @@ impl PlayerView {
                 .border_color(hsla(0., 0., 1., 0.16))
                 .bg(hsla(0., 0., 0., 1.))
                 .child(picture)
+                .children(asks)
                 .child(div().text_size(u(30.)).text_color(rgb(TEXT)).line_clamp(2).child(name))
                 .child(crate::icons::hints([(&[crate::icons::Button::A][..], "play now"), (&[crate::icons::Button::B][..], "not now")], u(24.), rgb(SUBTEXT)))
                 .into_any_element(),

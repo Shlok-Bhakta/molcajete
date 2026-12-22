@@ -99,6 +99,11 @@ machine. Everything under "Planned" is not written yet.
   A notice a minute before says so, and any button calls it off. Not over a
   video, music or a Discord call. It starts out as "Stay on", because the
   machine cannot tell whether the TV is showing something else by then.
+- The TV turned off with its own remote pauses what plays: a video, YouTube,
+  a page in the browser. Without that the episodes went on to nobody and
+  were watched by morning. Back on, the video shows where it was, and A goes
+  on. Not with the sound on headphones or streamed elsewhere, nor in a
+  Discord call.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
   `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound. After
   five minutes without one the sound output is let go of, so PipeWire and the
@@ -363,7 +368,9 @@ a card shows the next episode and starts it after 10 seconds, or at the end of
 the file; A starts it now, B dismisses it. An episode or film left anywhere
 in its credits (by the card or by B) counts as watched: Jellyfin hears it
 stopped at the end, since it only marks a video played past 90%, and an
-anime's ending can start at 87%. The next episode opens in the same player
+anime's ending can start at 87%. After three hours with no button pressed
+the card asks "Still watching?" and counts nothing: any press sets it going
+again, and with none the episode is the last. The next episode opens in the same player
 window, so the home screen never shows in between. Once signed in, one
 mpv waits in the background, its window minimized and the GPU and decoder
 ready, with no sound (about 230 MB of memory and 180 MB of graphics memory
@@ -787,7 +794,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `PREVIEW_VOICE` | A made-up Discord call shown over anything but the home screen: `talking` or `everyone` |
 | `PREVIEW_OPENING` | *dry*: the tile with this title shown as opening, nothing started |
 | `PREVIEW_CAST` | *dry*: a phone casting this query |
-| `PREVIEW_TV` | *dry*: as though a TV were connected (`off`: and turned off); it is never spoken to |
+| `PREVIEW_TV` | As though a TV were connected (`off`: and turned off; a path: a file that says `off` or not, to turn it off and on); it is never spoken to |
 | `PREVIEW_SLEEP` | *dry*: the sleep timer running with this many seconds left |
 | `PREVIEW_PANIC` | *dry*: a crash this many seconds in, `0` at once |
 

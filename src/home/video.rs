@@ -4,6 +4,10 @@
 
 use super::*;
 
+/// With nothing pressed for this many minutes, the next episode waits to be
+/// asked for: someone fell asleep, or left.
+const STILL_WATCHING: u32 = 180;
+
 impl Home {
     /// Starts playing, with the controls window over the picture.
     pub(super) fn play(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
@@ -170,6 +174,7 @@ impl Home {
     /// except A and B on "Skip opening" or the next episode card.
     pub(super) fn player_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         use serde_json::json;
+        self.last_input = Instant::now();
         if self.snooze(cx) {
             return;
         }
@@ -347,8 +352,10 @@ impl Home {
         self.settle_scrub(cx);
         let Some(handle) = self.player else { return };
         let then = self.after_video_words();
+        let unattended = self.unpressed() >= rest::minute() * STILL_WATCHING;
         let due = handle.update(cx, |view, _, cx| {
             view.then = then;
+            view.unattended = unattended;
             // This can be the tick that hides the controls. With nothing
             // else to paint for (a paused video, a stream that stands
             // still) they stayed on the screen for good.

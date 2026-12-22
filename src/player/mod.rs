@@ -289,6 +289,9 @@ pub struct PlayerView {
     /// What happens when this one ends, with the sleep timer to end with it
     /// (home/sleep.rs): the next episode is not offered then.
     pub then: Option<&'static str>,
+    /// Nobody has pressed anything for hours: the next episode does not
+    /// start by itself, its card asks whether anyone is there.
+    pub unattended: bool,
     next: Option<NextCard>,
     /// B on the next episode card: it stays away, and the end of the file
     /// does not start the next one either.
@@ -353,6 +356,7 @@ impl PlayerView {
             skip: None,
             skip_done: Vec::new(),
             up_next: None,
+            unattended: false,
             then: None,
             next: None,
             next_dismissed: false,
@@ -620,7 +624,7 @@ impl PlayerView {
             && self.credits_start().is_some_and(|at| self.position >= at);
         // The countdown waits while the home screen is in front, so the
         // next episode never jumps in front of it.
-        let counting = in_front && !self.paused && self.scrub.is_none() && self.panel.is_none();
+        let counting = in_front && !self.paused && !self.unattended && self.scrub.is_none() && self.panel.is_none();
         match &mut self.next {
             None => {
                 if wants {
@@ -673,6 +677,7 @@ impl PlayerView {
         let counting = self.next.as_ref().is_some_and(|card| card.pop.up())
             && (self.in_front || self.demo.is_some())
             && !self.paused
+            && !self.unattended
             && self.scrub.is_none()
             && self.panel.is_none();
         self.front.moving_at(now)
@@ -723,7 +728,7 @@ impl PlayerView {
     pub fn next_due(&mut self) -> Option<Media> {
         // The same holds that stop the countdown: a render can reach zero
         // just before the tracks panel opens or a scrub starts.
-        let held = self.paused || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.demo.is_some());
+        let held = self.paused || self.unattended || self.scrub.is_some() || self.panel.is_some() || !(self.in_front || self.demo.is_some());
         if !held && self.next.as_ref().is_some_and(|card| card.pop.up() && card.left <= 0.) {
             self.close_next(true)
         } else {
@@ -732,13 +737,13 @@ impl PlayerView {
     }
 
     /// What to play when mpv has exited: the next episode, if the file
-    /// played to its end, its card was not dismissed and the video was in
-    /// front until it ended. (mpv closing hands the focus to the home screen
+    /// played to its end, its card was not dismissed, someone is there and
+    /// the video was in front until it ended. (mpv closing hands the focus to the home screen
     /// a moment before its exit is heard, so a short while behind counts as
     /// in front.)
     pub fn next_after_end(&self, finished: bool) -> Option<Media> {
         let watching = self.behind_since.is_none_or(|since| since.elapsed() < Duration::from_secs(2));
-        (finished && watching && !self.next_dismissed).then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
+        (finished && watching && !self.unattended && !self.next_dismissed).then(|| self.up_next.as_ref().map(|next| next.media.clone())).flatten()
     }
 }
 
