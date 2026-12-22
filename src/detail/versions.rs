@@ -237,6 +237,14 @@ impl Detail {
         self.menu.moving() || self.versions.moving() || self.versions.as_ref().is_some_and(|panel| matches!(panel.shown, Shown::Looking))
     }
 
+    /// The panel that is up over the page: how wide it is, and how much of
+    /// it shows.
+    pub fn panel(&self) -> Option<(f32, f32)> {
+        let versions = self.versions.drawn().map(|(_, shown)| (VERSIONS_W, shown));
+        let menu = self.menu.drawn().map(|(_, shown)| (PANEL_W, shown));
+        versions.or(menu).or(self.asking.drawn().map(|(_, shown)| (PANEL_W, shown)))
+    }
+
     /// The menu, as a panel like quick settings'.
     pub(super) fn menu_view(&self, k: f32) -> Option<AnyElement> {
         let (menu, shown) = self.menu.drawn()?;

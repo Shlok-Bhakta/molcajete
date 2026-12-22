@@ -7,10 +7,20 @@ use super::*;
 use crate::{detail::View, text::Tails};
 
 impl Home {
+    /// How far a notice steps aside for an open panel (quick settings, a
+    /// page's menu, the versions), so that it never covers its words; it
+    /// comes and goes with the panel.
+    fn beside(&self) -> f32 {
+        let quick = self.quick.as_ref().map(|quick| (quick::WIDTH, quick.shown()));
+        let menu = self.tile_menu.drawn().map(|(_, shown)| (detail::PANEL_W, shown));
+        let page = self.detail.as_ref().and_then(Detail::panel);
+        [quick, menu, page].into_iter().flatten().map(|(width, shown)| (width + 24.) * shown).fold(0., f32::max)
+    }
+
     pub(super) fn notice_view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32) -> Option<gpui::AnyElement> {
         let now = Instant::now();
-        // With quick settings open, notices sit beside it rather than over it.
-        let beside = if self.quick_in_front() { quick::WIDTH + 24. } else { 0. };
+        let beside = self.beside();
+        let small = self.screen.small || self.screen.small_video;
         let hint = self.english_hint();
         let notice = self.notice.as_mut()?;
         if notice.since.elapsed() >= NOTICE_TIME {
@@ -30,7 +40,10 @@ impl Home {
         // Always top right, under the clock (the lowest, on the pages that
         // open over the home screen); slides in from the right edge.
         let right = 72. + beside + notice.nudge.0 - dx - (1. - shown) * 140.;
-        let top = 172. + notice.nudge.1 + dy;
+        // Below a small video in the corner, which is over everything
+        // (labwc's region "corner"), unless it stepped aside from there.
+        let below = if small { 318. * (1. - beside / (72. + quick::WIDTH)).max(0.) } else { 0. };
+        let top = 172. + below + notice.nudge.1 + dy;
 
         let card = div()
             .absolute()
