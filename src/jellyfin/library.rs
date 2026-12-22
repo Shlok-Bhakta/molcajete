@@ -212,6 +212,15 @@ pub fn media(item: &Value, token: Option<&str>, download: bool) -> Option<Media>
             item["SeriesName"].as_str().unwrap_or(&name).to_string(),
             episode_line(item, &name),
         ),
+        // What Recently added has for several new episodes of one season,
+        // by itself only "Season 3".
+        "Season" if item["SeriesName"].is_string() => (
+            item["SeriesName"].as_str().unwrap_or(&name).to_string(),
+            match item["ProductionYear"].as_u64() {
+                Some(year) => format!("{name}  ·  {year}"),
+                None => name.clone(),
+            },
+        ),
         "Series" => (
             name.clone(),
             match item["ProductionYear"].as_u64() {
@@ -707,6 +716,10 @@ mod tests {
         assert_eq!(media(&item, None, false).unwrap().line, "S3:E11");
         let series = media(&json!({"Id": "s", "Type": "Series", "Name": "Frieren", "ProductionYear": 2023}), None, false).unwrap();
         assert_eq!((series.title.as_str(), series.line.as_str()), ("Frieren", "Series  ·  2023"));
+        let season = |item| media(&item, None, false).map(|season| (season.title, season.line)).unwrap();
+        let known = season(json!({"Id": "s2", "Type": "Season", "Name": "Season 2", "SeriesName": "Arcane", "ProductionYear": 2024}));
+        assert_eq!(known, ("Arcane".into(), "Season 2  ·  2024".into()));
+        assert_eq!(season(json!({"Id": "s3", "Type": "Season", "Name": "Season 3"})), ("Season 3".into(), String::new()));
         assert!(media(&json!({"Type": "Movie"}), None, false).is_none(), "no id, no tile");
     }
 

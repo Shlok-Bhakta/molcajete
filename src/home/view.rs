@@ -273,6 +273,8 @@ impl Render for Home {
                 .child(focused.title.clone())
                 .into_any_element(),
         };
+        // The tails of a name's last line stay clear of the words under it.
+        let title = div().when(logo::of(focused).is_none(), |title| title.pb(u(10.))).child(title);
 
         self.root(cx)
             .child(art)
