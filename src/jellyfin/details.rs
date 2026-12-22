@@ -204,6 +204,14 @@ pub(super) fn ask_up_next(session: &Session, root: &str, opened: &Media) -> Vec<
     .collect()
 }
 
+/// "1 season", "3 seasons": the specials are not one.
+pub fn seasons_fact(seasons: &[Season]) -> String {
+    match seasons.iter().filter(|season| season.name != "Specials").count() {
+        0 | 1 => "1 season".into(),
+        count => format!("{count} seasons"),
+    }
+}
+
 /// The words of the details page for `item` (the show or the movie), with
 /// its seasons and what Play starts. The pictures are left for `details`.
 pub(super) fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_next: Option<Episode>) -> Details {
@@ -219,8 +227,7 @@ pub(super) fn describe(item: &Value, opened: &Media, seasons: Vec<Season>, up_ne
         });
     }
     if series {
-        let count = seasons.iter().filter(|season| season.name != "Specials").count().max(1);
-        facts.push(if count == 1 { "1 season".into() } else { format!("{count} seasons") });
+        facts.push(seasons_fact(&seasons));
     } else if let Some(ticks) = item["RunTimeTicks"].as_u64() {
         facts.push(duration(ticks / 10_000_000));
     }

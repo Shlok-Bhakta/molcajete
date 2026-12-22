@@ -817,10 +817,11 @@ impl Home {
             sleep::Step::Nothing => {}
             sleep::Step::Warn => {
                 let what = if ends == sleep::Ends::TvOff { "The TV goes off in a minute" } else { "Going to sleep in a minute" };
-                self.notify(what, "Press any button for 15 more minutes", LAVENDER);
+                let (more, short) = if self.sleep.left_alone() { ("Press any button to keep it on", "any button keeps it on") } else { ("Press any button for 15 more minutes", "any button for 15 more") };
+                self.notify(what, more, LAVENDER);
                 if let Some(handle) = self.player {
                     let _ = handle.update(cx, |view, _, cx| {
-                        view.say(format!("{what} · any button for 15 more"));
+                        view.say(format!("{what} · {short}"));
                         view.show();
                         cx.notify();
                     });
@@ -837,14 +838,19 @@ impl Home {
     /// True when it did that (`goes_on_after_snooze` decides whether the
     /// press does anything else, for `on_pad` and `keyboard_key`).
     fn snooze(&mut self, cx: &mut Context<Self>) -> bool {
+        let alone = self.sleep.left_alone();
         if !self.sleep.snooze(Instant::now()) {
             return false;
         }
         self.last_input = Instant::now();
-        self.notify("Sleep timer", "15 more minutes", LAVENDER);
+        if alone {
+            self.notify("Staying on", "", LAVENDER);
+        } else {
+            self.notify("Sleep timer", "15 more minutes", LAVENDER);
+        }
         if let Some(handle) = self.player {
             let _ = handle.update(cx, |view, _, cx| {
-                view.say("Sleep timer: 15 more minutes");
+                view.say(if alone { "Staying on" } else { "Sleep timer: 15 more minutes" });
                 view.show();
                 cx.notify();
             });

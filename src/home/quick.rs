@@ -367,27 +367,7 @@ impl Home {
         // Kept on the home screen after the panel closes: a timer set before
         // the answer came must still know it at the end (`sleep_tick`).
         let sleep = self.sleep_answer.clone();
-        {
-            let sleep = sleep.clone();
-            // Only the latest ask's answer counts.
-            let asks = self.sleep_asks.clone();
-            let ask = asks.fetch_add(1, Ordering::Relaxed) + 1;
-            std::thread::spawn(move || {
-                let answer = match power::sleep_allowed() {
-                    Some(true) => SLEEP_ON,
-                    Some(false) => SLEEP_OFF,
-                    // Not known: offered as before, and a failure says so.
-                    None => SLEEP_UNKNOWN,
-                };
-                if asks.load(Ordering::Relaxed) != ask {
-                    return;
-                }
-                // A failed ask does not forget what logind said before.
-                let _ = sleep.try_update(Ordering::Relaxed, Ordering::Relaxed, |was| {
-                    (answer != SLEEP_UNKNOWN || was == SLEEP_ASKING).then_some(answer)
-                });
-            });
-        }
+        self.ask_sleep();
         self.quick = Some(Quick {
             row,
             shown: Presence::entering_at(motion::ENTER, motion::LEAVE, Instant::now()),
@@ -1176,6 +1156,36 @@ impl Home {
 }
 
 impl Home {
+    /// Asks logind whether this machine may sleep, for `sleep_answer`.
+    fn ask_sleep(&self) {
+        let sleep = self.sleep_answer.clone();
+        // Only the latest ask's answer counts.
+        let asks = self.sleep_asks.clone();
+        let ask = asks.fetch_add(1, Ordering::Relaxed) + 1;
+        std::thread::spawn(move || {
+            let answer = match power::sleep_allowed() {
+                Some(true) => SLEEP_ON,
+                Some(false) => SLEEP_OFF,
+                // Not known: offered as before, and a failure says so.
+                None => SLEEP_UNKNOWN,
+            };
+            if asks.load(Ordering::Relaxed) != ask {
+                return;
+            }
+            // A failed ask does not forget what logind said before.
+            let _ = sleep.try_update(Ordering::Relaxed, Ordering::Relaxed, |was| {
+                (answer != SLEEP_UNKNOWN || was == SLEEP_ASKING).then_some(answer)
+            });
+        });
+    }
+
+    /// `ask_sleep`, unless it was asked before.
+    pub(super) fn ask_sleep_once(&self) {
+        if self.sleep_asks.load(Ordering::Relaxed) == 0 {
+            self.ask_sleep();
+        }
+    }
+
     /// Puts the machine to sleep, off the interface thread. If it cannot
     /// (this machine's configuration can forbid sleep), a notice says so.
     /// Where it is known not to sleep, the TV goes off instead.
