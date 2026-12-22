@@ -159,11 +159,12 @@ impl PlayerView {
         }
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
         // Nothing, not "−0:00", until the video has said how long it is.
-        let remaining = (length > 0.).then(|| format!("−{}", clock((length - shown).max(0.))));
+        let speed = comfort::speed_words().map(|speed| format!("{speed}  ·  ")).unwrap_or_default();
+        let remaining = (length > 0.).then(|| format!("{speed}−{}", clock((length - shown).max(0.))));
         // When it ends if played from here without stopping.
         let ends = (length > 0.).then(|| {
             let then = self.then.map(|then| format!(", {then}")).unwrap_or_default();
-            format!("Ends at {}{then}", wall_clock(length - self.position))
+            format!("Ends at {}{then}", wall_clock((length - self.position) / comfort::speed()))
         });
         // Out of the way of the preview frame, which reaches up into it.
         let paused = self.pause_sign.value_at(now) * (1. - scrubbing);
@@ -474,7 +475,10 @@ impl PlayerView {
         let lacks = self.lacks_english();
         let on = lacks && self.media.series_id.as_deref().is_some_and(crate::english::is_on);
         let english = lacks.then_some(if on { "No English sound in this version. Switching to English once a dub is out." } else { "No English sound in this version." });
-        let mut hints: Vec<(&[crate::icons::Button], &str)> = vec![(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B][..], "close")];
+        let mut hints: Vec<(&[crate::icons::Button], &str)> = match panel.timing {
+            true => vec![(&[crate::icons::Button::LeftRight][..], "earlier or later"), (&[crate::icons::Button::A], "done")],
+            false => vec![(&[crate::icons::Button::A][..], "choose"), (&[crate::icons::Button::B], "close")],
+        };
         if lacks && !on {
             hints.push((&[crate::icons::Button::Y][..], "English when it's out"));
         }
@@ -533,11 +537,10 @@ impl PlayerView {
                     let more = count - first - fits;
                     div().px(u(52.)).text_size(u(24.)).text_color(rgb(SUBTEXT)).child(if more > 0 { format!("{more} more") } else { "\u{a0}".into() })
                 }))
-                .child({
-                    // What holds for every video, under a line (comfort.rs).
-                    let (name, value) = comfort::row(index);
-                    let focused = panel.ring.value_at((index, count), now);
-                    div().pt(u(12.)).mt(u(8.)).border_t_1().border_color(hsla(0., 0., 1., 0.16)).child(
+                // How it is watched, under a line (comfort.rs).
+                .child(div().pt(u(12.)).mt(u(8.)).border_t_1().border_color(hsla(0., 0., 1., 0.16)).children(comfort::ROWS[index].iter().enumerate().map(|(n, row)| {
+                        let focused = panel.ring.value_at((index, count + n), now);
+                        let value = if *row == comfort::Row::Timing && panel.timing { format!("‹  {}  ›", row.value()) } else { row.value() };
                         div()
                             .flex()
                             .justify_between()
@@ -548,10 +551,9 @@ impl PlayerView {
                             .border_2()
                             .border_color(gpui::Hsla::from(rgb(LAVENDER)).opacity(focused))
                             .text_size(u(28.))
-                            .child(div().text_color(mix(SUBTEXT, TEXT, focused)).child(name))
-                            .child(div().text_color(rgb(TEXT)).child(value)),
-                    )
-                })
+                            .child(div().text_color(mix(SUBTEXT, TEXT, focused)).child(row.name()))
+                            .child(div().text_color(rgb(TEXT)).child(value))
+                })))
         };
         Some(
             div()
@@ -571,7 +573,7 @@ impl PlayerView {
                     // thin line around it, over the dimmed video.
                     div()
                         .absolute()
-                        .top(u(120.))
+                        .top(u(60.))
                         // Slides in a little from the right as it fades in.
                         .right(u(96. - 40. * (1. - alpha)))
                         .px(u(48.))
@@ -582,7 +584,7 @@ impl PlayerView {
                         .border_color(hsla(0., 0., 1., 0.16))
                         .flex()
                         .flex_col()
-                        .gap(u(36.))
+                        .gap(u(30.))
                         .child(div().flex().gap(u(40.)).child(column(0, "Audio")).child(column(1, "Subtitles")))
                         .children(english.map(|words| div().max_w(u(760.)).text_size(u(26.)).text_color(rgb(SUBTEXT)).child(words)))
                         .child(crate::icons::hints(hints, u(24.), rgb(SUBTEXT))),

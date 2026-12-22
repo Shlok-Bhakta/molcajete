@@ -39,6 +39,7 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+        player::comfort::another_file();
         self.aside = None;
         self.sleep.playing(&media.kind);
         let then = self.after_video_words();
@@ -132,6 +133,7 @@ impl Home {
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
         self.sleep.closed();
+        player::comfort::closed();
         self.aside = None;
         self.corner = None;
         // A test copy's playback never starts, so sends no reports.

@@ -1,9 +1,9 @@
-//! Two things about how a video is watched, whatever it is: how big its
-//! subtitles are, and its volume evened out. Each has a row under the tracks
-//! X opens (tracks.rs), where what it does shows at once, and holds for
-//! every video after.
+//! How a video is watched, whatever it is: how big its subtitles are and its
+//! volume evened out, which hold for every video after, and how fast it plays
+//! and when its subtitles come, which do not. Each has a row under the tracks
+//! X opens (tracks.rs), where what it does shows at once.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,6 +54,17 @@ impl Size {
 /// as loud as the next. The limiter catches a sudden bang.
 const EVEN_FILTER: &str = "lavfi=[acompressor=threshold=-50dB:ratio=3:attack=20:release=500:knee=8:makeup=25dB,alimiter=limit=0.89:level=false]";
 
+/// How fast it plays, the usual first. The sound keeps its pitch (mpv).
+const SPEEDS: [(f64, &str); 5] = [(1., "Normal"), (1.25, "1.25×"), (1.5, "1.5×"), (2., "2×"), (0.75, "0.75×")];
+
+/// The subtitles are moved by at most a minute either way, in tenths of a
+/// second.
+const FURTHEST: i32 = 600;
+
+static SPEED: AtomicU8 = AtomicU8::new(0);
+/// How much later than the file says the subtitles come, in tenths of a
+/// second; below 0, earlier.
+static LATER: AtomicI32 = AtomicI32::new(0);
 static SIZE: AtomicU8 = AtomicU8::new(Size::Normal as u8);
 static EVEN: AtomicBool = AtomicBool::new(false);
 
@@ -71,30 +82,111 @@ pub fn even() -> bool {
     EVEN.load(Ordering::Relaxed)
 }
 
-/// The row under a column of tracks: 0 the sound's, 1 the subtitles'.
-pub fn row(column: usize) -> (&'static str, &'static str) {
-    match column {
-        0 => ("Even volume", if even() { "On" } else { "Off" }),
-        _ => ("Size", size().words()),
+fn speed_at() -> usize {
+    usize::from(SPEED.load(Ordering::Relaxed)).min(SPEEDS.len() - 1)
+}
+
+/// How fast it plays: 1 as it was made.
+pub fn speed() -> f64 {
+    SPEEDS[speed_at()].0
+}
+
+/// That, for the controls, unless it is as it was made.
+pub fn speed_words() -> Option<&'static str> {
+    (speed_at() > 0).then(|| SPEEDS[speed_at()].1)
+}
+
+/// Another file: its subtitles are as right as they come. mpv forgets too
+/// (`--reset-on-next-file`). The speed stays for the next episode.
+pub fn another_file() {
+    LATER.store(0, Ordering::Relaxed);
+}
+
+/// The player is closed: the next video plays as it was made.
+pub fn closed() {
+    another_file();
+    SPEED.store(0, Ordering::Relaxed);
+}
+
+/// A row under the tracks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    Even,
+    Speed,
+    Size,
+    /// Left and right move it, once A has been pressed on it.
+    Timing,
+}
+
+/// The rows under each column of tracks: the sound's, the subtitles'.
+pub const ROWS: [[Row; 2]; 2] = [[Row::Even, Row::Speed], [Row::Size, Row::Timing]];
+
+impl Row {
+    pub fn name(self) -> &'static str {
+        match self {
+            Row::Even => "Even volume",
+            Row::Speed => "Speed",
+            Row::Size => "Size",
+            Row::Timing => "Timing",
+        }
+    }
+
+    pub fn value(self) -> String {
+        match self {
+            Row::Even => if even() { "On" } else { "Off" }.into(),
+            Row::Speed => SPEEDS[speed_at()].1.into(),
+            Row::Size => size().words().into(),
+            Row::Timing => later_words(LATER.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// What tells mpv. It keeps all but the timing from one file to the next.
+    fn command(self) -> Value {
+        match self {
+            Row::Even => json!(["set_property", "af", if even() { EVEN_FILTER } else { "" }]),
+            Row::Speed => json!(["set_property", "speed", speed()]),
+            Row::Size => json!(["set_property", "sub-scale", size().scale()]),
+            Row::Timing => json!(["set_property", "sub-delay", f64::from(LATER.load(Ordering::Relaxed)) / 10.]),
+        }
     }
 }
 
-/// A on that row: the next choice, on the video now and those after.
-pub fn turn(column: usize) {
-    let (size, even) = match column {
-        0 => (size(), !even()),
-        _ => (size().next(), even()),
-    };
-    set(size, even);
-    crate::settings::prefs::save_watching(size, even);
-    let [sound, subtitles] = commands();
-    crate::jellyfin::player_command(if column == 0 { sound } else { subtitles });
+fn later_words(tenths: i32) -> String {
+    let seconds = f64::from(tenths.abs()) / 10.;
+    match tenths {
+        0 => "Normal".into(),
+        1.. => format!("{seconds} s later"),
+        _ => format!("{seconds} s earlier"),
+    }
 }
 
-/// What tells mpv: the sound's, then the subtitles'. mpv keeps them from one
-/// file to the next.
-pub fn commands() -> [Value; 2] {
-    [json!(["set_property", "af", if even() { EVEN_FILTER } else { "" }]), json!(["set_property", "sub-scale", size().scale()])]
+/// A on one of the rows: the next choice, on the video now.
+pub fn turn(row: Row) {
+    match row {
+        Row::Even => set(size(), !even()),
+        Row::Size => set(size().next(), even()),
+        Row::Speed => SPEED.store(((speed_at() + 1) % SPEEDS.len()) as u8, Ordering::Relaxed),
+        Row::Timing => return,
+    }
+    if matches!(row, Row::Even | Row::Size) {
+        crate::settings::prefs::save_watching(size(), even());
+    }
+    crate::jellyfin::player_command(row.command());
+}
+
+/// The subtitles so many tenths of a second later, or earlier. False at the
+/// end of how far they go.
+pub fn nudge(tenths: i32) -> bool {
+    let was = LATER.load(Ordering::Relaxed);
+    let now = (was + tenths).clamp(-FURTHEST, FURTHEST);
+    LATER.store(now, Ordering::Relaxed);
+    crate::jellyfin::player_command(Row::Timing.command());
+    now != was
+}
+
+/// What a new mpv is told.
+pub fn commands() -> [Value; 3] {
+    [Row::Even, Row::Size, Row::Speed].map(Row::command)
 }
 
 #[cfg(test)]
@@ -107,5 +199,11 @@ mod tests {
         let seen: Vec<_> = std::iter::successors(Some(Size::default()), |size| Some(size.next())).take(5).map(Size::words).collect();
         assert_eq!(seen, ["Normal", "Large", "Largest", "Small", "Normal"]);
         assert_eq!(serde_json::to_string(&Size::Largest).unwrap(), "\"largest\"");
+    }
+
+    #[test]
+    fn subtitles_say_which_way_they_are_moved() {
+        assert_eq!([0, 5, -12, 600].map(later_words), ["Normal", "0.5 s later", "1.2 s earlier", "60 s later"]);
+        assert_eq!(SPEEDS[0].0, 1.);
     }
 }

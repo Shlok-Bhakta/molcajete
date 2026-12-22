@@ -574,7 +574,7 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         "--idle=yes",
         // Each video starts playing, with its own tracks (or the ones
         // picked for its show), as in a fresh mpv.
-        "--reset-on-next-file=pause,aid,sid",
+        "--reset-on-next-file=pause,aid,sid,sub-delay",
         "--fs",
         // No title bar when it is not full screen, in the corner
         // (home/small_video.rs).

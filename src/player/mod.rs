@@ -168,8 +168,10 @@ enum Subtitles {
 struct Panel {
     /// 0 is audio, 1 is subtitles.
     column: usize,
-    /// The row in each: its tracks, then the one row of comfort.rs.
+    /// The row in each: its tracks, then the rows of comfort.rs.
     row: [usize; 2],
+    /// Left and right move the subtitles in time: A was pressed on that row.
+    timing: bool,
     touched: Instant,
     /// The focus ring, fading from row to row.
     ring: Highlight<(usize, usize)>,
