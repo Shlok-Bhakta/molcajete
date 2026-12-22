@@ -5,7 +5,7 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{Div, div, hsla, prelude::*, px, rgb};
+use gpui::{BoxShadow, Div, div, hsla, prelude::*, px, rgb};
 
 use super::{GREEN, Home, OVERLAY, RED, SUBTEXT, YELLOW, sleep};
 use crate::status::{self, Link, PadBattery};
@@ -106,6 +106,24 @@ impl Home {
             .child(link_view(&self.status.link, k, false))
             .child(div().text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock()))
     }
+}
+
+/// Soft shade behind the top right corner, so the clock reads over a bright
+/// picture: a blurred shadow of an empty box has no edges. The shadow only
+/// reaches full strength where its box is wider than the blur, so `width` is
+/// well past what is in the corner.
+pub(super) fn shade(width: f32, k: f32, dx: f32, dy: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let shadow = BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.85)).blur_radius(u(80.));
+    div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(width)).h(u(240.)).shadow(vec![shadow])
+}
+
+/// The clock alone in the top right corner over a page's picture, in its
+/// shade.
+pub(crate) fn clock_over_art(k: f32, dx: f32, dy: f32) -> [Div; 2] {
+    let u = |x: f32| px(x * k);
+    let clock = div().absolute().right(u(96. - dx)).top(u(48. + dy)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock());
+    [shade(420., k, dx, dy), clock]
 }
 
 /// Local wall-clock time as `7:42`.
