@@ -83,7 +83,7 @@ pub fn run_helper() -> i32 {
     }
     let mut chrome = std::process::Command::new("google-chrome-stable");
     chrome.args(chrome_args(&profile));
-    devtools::exit_code("discord", devtools::run(chrome, &mut voice::Reader::new()))
+    devtools::exit_code("discord", devtools::run(chrome, &mut voice::Reader::new(), |_| ()))
 }
 
 /// Where people's pictures are kept, for the list of who is talking.

@@ -62,6 +62,7 @@ impl Home {
         self.sync_pads();
         self.sync_browser(cx);
         self.sync_talking(cx);
+        self.sync_small(cx);
         // Not seen while away, nor on the update that brings the
         // home screen back: those changes go straight in place.
         self.place_running_games(!was_shown || !shown(&self.screen));
@@ -155,6 +156,7 @@ impl Home {
             match press_for(nav, front, video) {
                 PressFor::Home => self.nav(nav, cx),
                 PressFor::Video => self.player_nav(nav, cx),
+                PressFor::Remote if nav == Nav::Details => self.shrink_youtube(),
                 PressFor::Remote => self.remote(nav),
                 PressFor::Nobody => {}
             }
@@ -202,6 +204,7 @@ impl Home {
         self.sync_over(cx);
         self.sync_talking(cx);
         self.sync_desktop(cx);
+        self.sync_small(cx);
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is
