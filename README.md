@@ -64,11 +64,13 @@ machine. Everything under "Planned" is not written yet.
   wait...") and that shows nothing yet stays marked as opening until its own
   window comes, for as long as its processes are up (five minutes at most).
 - The focused item's art fills the screen and fades into true black.
-- A focused game shows its own title logo over the art instead of its name,
-  with a soft shadow so it reads over bright pictures: Steam's copy from its
-  library cache, or, when Steam has none, one fetched once from Steam's store
-  into `~/.cache/molcajete/steam-logos`. A game with no logo, or one too dark
-  to read on black, shows its name.
+- A focused game, show or movie shows its own title logo over the art instead
+  of its name, with a soft shadow so it reads over bright pictures. A game's
+  is Steam's copy from its library cache, or, when Steam has none, one fetched
+  once from Steam's store into `~/.cache/molcajete/steam-logos`; a show's or
+  movie's (and an episode's, its show's) is Jellyfin's, made ready as focus
+  comes near. One with no logo, or one too dark to read on black, shows its
+  name.
 - Moves with a controller's d-pad or left stick, or the arrow keys. A or Enter
   opens the focused item. Up from the top row goes round to the bottom one,
   and down from the bottom back to the top; a held controller direction stops at

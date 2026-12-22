@@ -778,6 +778,7 @@ mod tests {
             tile: None,
             hero: None,
             still_tag: None,
+            logo: None,
             path: Some("/nonexistent".into()),
             resume_ticks: 0,
             progress: None,

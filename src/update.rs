@@ -44,6 +44,15 @@ impl Status {
     pub fn short_version(&self) -> &str {
         self.version.get(..7).unwrap_or(&self.version)
     }
+
+    /// What changed, for a notice: the message without the number of its
+    /// pull request, "(#134)".
+    pub fn news(&self) -> &str {
+        let numbered = self.message.rsplit_once(" (#").filter(|(_, number)| {
+            number.strip_suffix(')').is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit()))
+        });
+        numbered.map_or(&self.message, |(news, _)| news)
+    }
 }
 
 /// The commit this copy of the app was built from, as told by the session
@@ -173,6 +182,15 @@ mod tests {
         assert_eq!(parse("version=abc"), None);
         assert_eq!(parse("state=rebooting"), None);
         assert_eq!(parse("stat"), None);
+    }
+
+    #[test]
+    fn news_is_without_its_pull_request() {
+        let news = |message: &str| Status { state: State::Ready, version: String::new(), message: message.into(), fresh: true }.news().to_string();
+        assert_eq!(news("Prism Launcher has a tile (#264)"), "Prism Launcher has a tile");
+        assert_eq!(news("Two at once (and more)"), "Two at once (and more)");
+        assert_eq!(news("Cut short (#"), "Cut short (#");
+        assert_eq!(news(""), "");
     }
 
     #[test]

@@ -218,6 +218,7 @@ impl Home {
             self.previous = Some(before);
             self.moved_at = Instant::now();
             self.want_hero();
+            self.want_logos();
             self.read_ahead_later(cx);
         } else if matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) {
             sound::play(Sound::Bump);

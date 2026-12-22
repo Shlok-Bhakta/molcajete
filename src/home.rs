@@ -273,6 +273,8 @@ pub struct Home {
     jellyfin_poke: Option<std::sync::mpsc::SyncSender<()>>,
     connect_shown: Option<ConnectShown>,
     events: UnboundedSender<Event>,
+    /// Asks for the logos of shows and movies (logo.rs).
+    logos: std::sync::mpsc::Sender<logo::Wanted>,
     /// When focus last moved and where it was before, for the title's rise
     /// and the shelf change.
     moved_at: Instant,
@@ -375,6 +377,8 @@ enum Event {
     Library(Vec<MediaShelf>),
     /// Pictures fetched after their tiles were shown.
     Pictures(Vec<browse::Picture>),
+    /// A show's or movie's logo is ready (logo.rs).
+    Logo,
     /// Search results for the question with this number (search.rs).
     Found(u64, Result<Vec<jellyfin::Media>, String>),
     /// Shows and movies for that question that are not in the library
@@ -626,6 +630,7 @@ impl Home {
             connect_asking: false,
             jellyfin_poke: None,
             connect_shown: None,
+            logos: logo::follow(events.clone()),
             events,
             moved_at: Instant::now(),
             previous: None,
@@ -846,7 +851,7 @@ impl Home {
         if running.as_deref() == Some(status.version.as_str()) {
             return; // Already running this one.
         }
-        let version = status.short_version().to_string();
+        let news = status.news().to_string();
         // Old news is not said again, nor any in the middle of a game.
         if !status.fresh || !self.screen.home_in_front() {
             // No notice, but a newer installed version still counts.
@@ -854,12 +859,11 @@ impl Home {
             return;
         }
         match status.state {
-            State::Downloading => self.notify(format!("Updating to {version}"), status.message, LAVENDER),
+            State::Downloading => self.notify("Updating the home screen", news, LAVENDER),
             State::Ready => {
                 // Test builds and runs outside the TV session do not restart.
                 self.restart_pending = running.is_some();
-                let when = if self.restart_pending { "Restarting in a moment" } else { "Installed" };
-                self.notify(format!("Updated to {version}"), format!("{when}  ·  {}", status.message), GREEN);
+                self.notify(if self.restart_pending { "Updated, restarting in a moment" } else { "Updated" }, news, GREEN);
             }
             State::Failed => self.notify("Update failed", status.message, RED),
         }
