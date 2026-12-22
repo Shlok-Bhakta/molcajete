@@ -902,6 +902,18 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_start_has_no_words_to_flash() {
+        let at = Instant::now();
+        let soon = at + Duration::from_millis(150);
+        let mut start = Start::new(at);
+        start.played(soon);
+        assert_eq!(start.words_at(soon + motion::LEAVE * 4), 0., "nor while the card goes");
+        // One that takes a moment says what it is starting.
+        let start = Start::new(at);
+        assert!(start.words_at(at + Duration::from_secs(1)) >= 1.);
+    }
+
+    #[test]
     fn a_slow_stream_is_covered_until_it_plays() {
         let at = Instant::now();
         let mut start = Start::new(at);

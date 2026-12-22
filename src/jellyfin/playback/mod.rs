@@ -608,8 +608,12 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         "--load-context-menu=no",
         "--load-auto-profiles=no",
         // Nor its logo and "Drop files or URLs to play here" while it has
-        // nothing open, as between one episode and the next.
+        // nothing open yet.
         "--script-opts-append=osc-idlescreen=no",
+        // Its bar comes when the mouse moves, not whenever its window opens
+        // under a mouse left lying: it showed for a moment as each video
+        // started, under ours.
+        "--script-opts-append=osc-minmousemove=2",
     ]
     .into_iter()
     .map(String::from)

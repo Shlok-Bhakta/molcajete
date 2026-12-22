@@ -387,6 +387,7 @@ impl PlayerView {
         if shown <= 0. {
             return None;
         }
+        let words = start.words_at(now);
         let u = |x: f32| px(x * k);
         let spun = now.saturating_duration_since(start.since).as_secs_f32() / SPIN.as_secs_f32();
         // The bright part runs round and breathes a little as it goes.
@@ -400,6 +401,7 @@ impl PlayerView {
                 .w_full()
                 .flex()
                 .justify_center()
+                .opacity(words)
                 .child(crate::icons::hints([(&[crate::icons::Button::B][..], "cancel")], u(24.), rgb(SUBTEXT)))
         });
         Some(
@@ -422,7 +424,8 @@ impl PlayerView {
                         .justify_center()
                         .gap(u(18.))
                         // The words settle into place as the card comes in.
-                        .pt(u(POP_RISE * (1. - shown)))
+                        .pt(u(POP_RISE * (1. - words)))
+                        .opacity(words)
                         .child(arc_ring(84., 6., spun.fract(), share, LAVENDER, k))
                         .child(div().h(u(22.)))
                         .child(

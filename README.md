@@ -373,7 +373,8 @@ controls are up the subtitles sit above them. A video that comes in over the
 network (a stream, or a file on infinidysk's mount) is read up to 256 MB
 ahead, about four minutes of an episode, so a slow minute is not seen; one
 that does run dry shows a spinner, and one that takes long to open says so on
-its "Starting" card, which stays until there is a picture. The
+its "Starting" card, which stays until there is a picture (one that opens at
+once only goes through black). The
 timeline shows the time left and when the video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes
 up for a few seconds: A skips it, B dismisses it. When an episode's credits
 start (a chapter named Ending, Credits or ED, else 30 seconds before the end),
