@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod details;
+mod dubs;
 mod files;
 mod library;
 mod playback;

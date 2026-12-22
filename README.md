@@ -318,7 +318,11 @@ no English sound says so in the tracks panel, and Y there switches its show
 to English when it's out (below). The audio and subtitles picked with X are kept
 for the show: its next episodes start in the same language, with the same
 kind of subtitles, and subtitles turned off stay off, also after a restart
-(`~/.local/state/molcajete/tracks.json`). Tracks are matched by language and
+(`~/.local/state/molcajete/tracks.json`). A film keeps its own. With nothing
+picked, a file made for another country (a SpongeBob that starts in German, an
+American film in Italian) starts in English if it has it, without the dub's
+subtitles; Japanese, and whatever else a title was made in, is left as it is
+(Jellyseerr says which that is, once per title). Tracks are matched by language and
 name, so files that number them differently still get the right one. While the
 controls are up the subtitles sit above them. The
 timeline shows the time left and when the video will end. In a chapter named Opening, Intro or OP, "Skip opening" comes

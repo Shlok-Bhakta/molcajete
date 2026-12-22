@@ -214,11 +214,8 @@ impl Home {
                     Some(pick) => {
                         jellyfin::player_command(pick.command());
                         // The show's next episodes start with it too.
-                        if !demo
-                            && view.media.kind == "Episode"
-                            && let Some(series) = &view.media.series_id
-                        {
-                            crate::choices::remember(series, &pick);
+                        if !demo {
+                            crate::choices::remember(&view.media, &pick);
                         }
                         sound::play(Sound::Select);
                     }
