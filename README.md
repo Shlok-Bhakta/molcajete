@@ -25,6 +25,8 @@ machine. Everything under "Planned" is not written yet.
   only under All apps. **All apps** (or Start on the Home row) opens a grid
   of every app, A to Z; typing narrows it down. An app whose program is not
   installed (a stale `.desktop` file) says it did not start, and why.
+  **Desktop**, where the session has one, switches to windows and a pointer
+  (see [The desktop](#the-desktop)).
 - Shows the installed Steam games, read from Steam's own files: **Jump
   back in** has the games played last, newest first ("Played 2 days ago ·
   115 h"); **Downloads** appears while Steam is downloading, updating or
@@ -678,6 +680,7 @@ a dry one, so none of them can act on the TV's own copy.
 |---|---|
 | **Set by the TV's session** | |
 | `VERSION` | The commit this copy was built from (console-app), for Settings > About and updates |
+| `CURSORS` | The folder of icon themes with the desktop's pointer, `arrow`; set by a session that has `console-mode` (see [The desktop](#the-desktop)) |
 | `DEBUG` | Logs every controller move and pointer event (console-app sets it while a version is new) |
 | **Configuration** | |
 | `JELLYFIN` | The Jellyfin server (`http://localhost:8096`) |
@@ -896,6 +899,32 @@ Steam, a video) turns the pointer off. `MOLCAJETE_DEBUG=1` logs where the
 pointer goes and every click, and in a test copy `MOLCAJETE_PREVIEW_PAD`
 names a pipe that takes made-up pad events (`axis LeftStickX 0.8`,
 `press South`, `release South`) in place of the real controllers.
+
+## The desktop
+
+The **Desktop** tile turns the same session into a desktop, for what tiles
+are no use for: windows with title bars to move, resize, minimise and close,
+an arrow pointer, and a bar along the bottom. Nothing is closed on the way
+there or back, so a download, a call or a paused game carries on. The
+controller is the pointer (the browser's controls above) over anything but a
+game; a mouse and keyboard work as on any desktop. The bar has:
+
+- **TV**, back to the home screen, as Select + Start and the home button are;
+- **Apps**, every app on the machine, terminals and settings panels included:
+  type to find one, Enter or a click to start it;
+- a button for each open window: a click brings it forward, or puts it away
+  if it is in front;
+- the on-screen keyboard, whose keys can be clicked; the volume (a click
+  mutes, scrolling changes it); the network and the clock.
+
+Behind the windows is `~/.config/molcajete/wallpaper.jpg` (or `.png`,
+`.webp`), else the last tile's picture, dimmed. Games and Big Picture stay
+full screen there. Back on the TV, apps are full screen again and lose their
+title bars.
+
+The windows are the compositor's own: the session's `console-mode tv` and
+`console-mode desktop` switch its settings (labwc's title bars and pointer),
+and there is no Desktop tile without that program and `MOLCAJETE_CURSORS`.
 
 ## Discord
 

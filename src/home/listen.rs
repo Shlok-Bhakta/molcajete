@@ -164,6 +164,7 @@ impl Home {
     /// Brings the home screen forward over whatever is in front, which goes
     /// on behind it.
     pub(super) fn come_home(&mut self, cx: &mut Context<Self>) {
+        self.leave_desktop(cx);
         // The mouse is no use at home: the controller moves the tiles.
         self.set_mouse(false, cx);
         // A video mpv says is playing counts as in front even
@@ -200,6 +201,7 @@ impl Home {
         self.sync_browser(cx);
         self.sync_over(cx);
         self.sync_talking(cx);
+        self.sync_desktop(cx);
         let every = self.tick();
         self.let_go_while_away(cx);
         // A keyboard whose window went away (closed by the compositor) is

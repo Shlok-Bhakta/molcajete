@@ -74,6 +74,11 @@ impl Snapshot {
     /// Discord, or an app like Prism Launcher (`MOUSE_APPS`). The controllers
     /// then drive a pointer.
     pub fn pointer_in_front(&self) -> bool {
+        // On the desktop over anything but a game.
+        let desktop = DESKTOP.load(Ordering::Relaxed);
+        if desktop && self.active.as_ref().is_none_or(|window| window.steam_game().is_none() && !is_minecraft(window)) {
+            return true;
+        }
         self.browser_in_front() || self.discord_in_front() || self.active.as_ref().is_some_and(made_for_mouse)
     }
 
@@ -99,7 +104,7 @@ impl Snapshot {
     /// presses then reached the home screen and the game at once.
     pub fn home_in_front(&self) -> bool {
         let home = |window: &Window| window.app_id == HOME_APP_ID;
-        self.active.as_ref().is_none_or(home) && self.top.as_ref().is_none_or(home)
+        !DESKTOP.load(Ordering::Relaxed) && self.active.as_ref().is_none_or(home) && self.top.as_ref().is_none_or(home)
     }
 }
 
@@ -135,6 +140,11 @@ fn is_minecraft(window: &Window) -> bool {
     window.app_id.starts_with("Minecraft")
 }
 
+/// Set while the desktop is up (home/desktop.rs): windows are then left as
+/// they are, none put full screen or behind the home screen, which is not in
+/// front whatever the list says.
+pub static DESKTOP: AtomicBool = AtomicBool::new(false);
+
 /// Set while the browser shows its tabs and address bar (Y, in the
 /// browser): it is then left out of full screen, filling the screen instead.
 pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
@@ -144,6 +154,11 @@ pub static BROWSER_BARS: AtomicBool = AtomicBool::new(false);
 /// `wlrctl` where the compositor will not answer that way.
 pub fn bring_forward(target: Match) {
     request(target, Action::Focus);
+}
+
+/// Puts the window `target` finds away, as its title bar would.
+pub fn minimize(target: Match) {
+    request(target, Action::Minimize);
 }
 
 /// Asks for `action` on `target`'s window on the window request thread:
@@ -374,6 +389,11 @@ impl Watcher {
     /// a window (Minecraft), and there is no title bar here to make them
     /// bigger. One put in a window later, from its own settings, stays so.
     fn fill(&mut self, snapshot: &Snapshot, windowed: &[Window]) -> Vec<String> {
+        // Windows on the desktop, and full screen again back on the TV.
+        if DESKTOP.load(Ordering::Relaxed) {
+            self.filled.clear();
+            return Vec::new();
+        }
         fill_once(&mut self.filled, snapshot, windowed)
     }
 
@@ -387,7 +407,7 @@ impl Watcher {
             // written over.
             let mut handoff = HANDOFF.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let pending = handoff.is_some_and(|until| Instant::now() < until);
-            if let Some(home) = front_note(snapshot.home_in_front(), pending) {
+            if let Some(home) = front_note(snapshot.home_in_front() || DESKTOP.load(Ordering::Relaxed), pending) {
                 // Steam's "Launching..." and its other pop-ups come before the
                 // game itself: still on its way.
                 if !home && !snapshot.active.as_ref().is_some_and(is_steam_clutter) {
@@ -417,6 +437,7 @@ impl Watcher {
     /// must not take the TV.
     fn check_bare(&mut self, snapshot: &Snapshot, visible: impl FnOnce() -> Option<Vec<Window>>, tick: bool) {
         let lone = snapshot.active.is_none()
+            && !DESKTOP.load(Ordering::Relaxed)
             && only_home_left(&snapshot.windows)
             // Steam's "Launching..." is hidden too: a game on its way may
             // show nothing for a while.
@@ -655,6 +676,10 @@ fn snapshot() -> Option<Snapshot> {
 /// compositor does not offer it), the rest go straight to `wlrctl`, and a
 /// `wlrctl` that fails ends the tidying for this look.
 fn tidy(visible: Option<&[Window]>, windowed: Option<&[Window]>, fill: &[String], mut native: bool) {
+    // On the desktop they are windows like any other.
+    if DESKTOP.load(Ordering::Relaxed) {
+        return;
+    }
     let mut ask = |target: Match, action: Action| -> bool {
         if native {
             match crate::toplevel::act(action, &target.app_id, target.title.as_deref(), WLRCTL_TIME, || true) {

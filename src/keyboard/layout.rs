@@ -278,6 +278,11 @@ impl Board {
                 }
             }
             Key::Press => self.press(SLOTS[self.focused()].cap),
+            Key::Click(slot) => {
+                let slot = SLOTS[slot.min(SLOTS.len() - 1)];
+                (self.row, self.col) = (slot.row, slot.col);
+                self.press(slot.cap)
+            }
             Key::Back | Key::Close | Key::Home => Action::Close,
             Key::Backspace => Action::Backspace,
             Key::Space => Action::Type(" "),
@@ -304,6 +309,16 @@ mod tests {
 
     fn at(row: usize, col: usize) -> Board {
         Board { row, col, ..Board::new(false) }
+    }
+
+    #[test]
+    fn a_click_presses_the_key_it_is_on() {
+        let mut board = Board::new(false);
+        assert_eq!(board.input(Key::Click(slot_at(2, 1))), Action::Type("s"));
+        assert_eq!((board.row, board.col), (2, 1));
+        assert_eq!(board.input(Key::Click(slot_of(Cap::Shift))), Action::Layer);
+        assert_eq!(board.input(Key::Click(slot_at(2, 1))), Action::Type("S"));
+        assert_eq!(board.input(Key::Click(slot_of(Cap::Cancel))), Action::Close);
     }
 
     fn cap(board: &Board) -> Cap {

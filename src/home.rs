@@ -9,6 +9,7 @@ mod english;
 mod cast_watch;
 mod connect;
 mod corner;
+pub(crate) mod desktop;
 mod events;
 mod games;
 mod idle;
@@ -234,6 +235,8 @@ pub struct Home {
     over: Option<WindowHandle<over::OverView>>,
     over_opening: bool,
     level: Option<over::Level>,
+    /// Desktop mode, while it is on (desktop.rs).
+    desktop: Option<desktop::Desktop>,
     /// The Discord call and the window that shows it (talking.rs).
     talking: talking::Talking,
     /// When the screen was last handed to an app or game from here.
@@ -415,6 +418,10 @@ enum Event {
     /// The volume, for the level shown over anything, by its `alive` flag
     /// (over.rs).
     Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
+    /// The session would not switch to the desktop (desktop.rs).
+    NoDesktop,
+    /// The volume and mute, for the desktop's bar (desktop.rs).
+    DesktopSound(Option<u32>, f32, bool),
     /// The call Discord is in, as it changes (discord/voice.rs).
     Voice(Option<crate::discord::voice::Call>),
     /// A phone casting to YouTube, or stopping it (dial.rs).
@@ -602,6 +609,7 @@ impl Home {
             over: None,
             over_opening: false,
             level: None,
+            desktop: None,
             talking: talking::Talking::saved(),
             handed_over: None,
             stay_home,
@@ -661,6 +669,7 @@ impl Home {
         };
         home.start_jellyfin();
         home.start_english();
+        desktop::start_on_tv();
         games::watch(home.events.clone());
         let events = home.events.clone();
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());

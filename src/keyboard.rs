@@ -11,7 +11,8 @@ pub mod layout;
 use std::time::{Duration, Instant};
 
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
-use gpui::{Context, Rgba, Window, div, hsla, prelude::*, px, rgb};
+use futures::channel::mpsc::UnboundedSender;
+use gpui::{Context, MouseButton, Rgba, Window, div, hsla, prelude::*, px, rgb};
 
 pub use layout::{Action, Board};
 use layout::{COLUMNS, Cap, ROWS, SLOTS, Slot};
@@ -259,10 +260,12 @@ pub struct KeyboardView {
     flash: Option<(usize, Instant)>,
     /// When the layer last changed: the new labels fade in.
     layer_at: Option<Instant>,
+    /// Keys clicked with a mouse go where the controllers' presses do.
+    clicks: UnboundedSender<Key>,
 }
 
 impl KeyboardView {
-    pub fn new(board: Board, cx: &mut Context<Self>) -> Self {
+    pub fn new(board: Board, clicks: UnboundedSender<Key>, cx: &mut Context<Self>) -> Self {
         // Slow repaint for the drift.
         cx.spawn(async move |this, cx| {
             loop {
@@ -274,7 +277,7 @@ impl KeyboardView {
         })
         .detach();
         let ring_from = rect(&SLOTS[board.focused()]);
-        KeyboardView { board, opened: Instant::now(), at_top: false, ring_from, moved_at: None, flash: None, layer_at: None }
+        KeyboardView { board, opened: Instant::now(), at_top: false, ring_from, moved_at: None, flash: None, layer_at: None, clicks }
     }
 
     /// Where the focus ring is drawn now, on its way to key `to`.
@@ -304,6 +307,7 @@ impl KeyboardView {
         // on the grid a shoulder button or trigger stands for.
         let lit = match key {
             Key::Press => Some(before),
+            Key::Click(slot) => Some(slot),
             Key::Backspace => Some(layout::slot_of(Cap::Delete)),
             Key::Space => Some(layout::slot_of(Cap::Space)),
             Key::Shift => Some(layout::slot_of(Cap::Shift)),
@@ -330,7 +334,7 @@ impl KeyboardView {
 }
 
 impl Render for KeyboardView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = f32::from(window.viewport_size().width) / 1920.;
         let u = |x: f32| px(x * k);
         // Small slow drift, so the outlines never rest on the same pixels.
@@ -390,6 +394,10 @@ impl Render for KeyboardView {
                 .text_color(mix(text, LAVENDER, flashing))
                 // New labels fade in when shift or alt changes the layer.
                 .when(matches!(slot.cap, Cap::Char(_)), |key| key.opacity(0.35 + 0.65 * layer_in))
+                .hover(|style| style.bg(hsla(0., 0., 1., 0.12)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, _| {
+                    let _ = view.clicks.unbounded_send(Key::Click(i));
+                }))
                 .child(label)
         });
         // The focus ring glides from where it was to the focused key.

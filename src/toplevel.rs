@@ -16,15 +16,15 @@ use wayland_client::{
     protocol::{wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
-    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_handle_v1::{self, State, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
 /// The windows the compositor listed, with their app ids and titles once
-/// known.
+/// known, and whether they are full screen.
 #[derive(Default)]
 struct Toplevels {
-    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>, Option<String>)>,
+    found: Vec<(ZwlrForeignToplevelHandleV1, Option<String>, Option<String>, bool)>,
 }
 
 impl Dispatch<WlSeat, ()> for Toplevels {
@@ -45,7 +45,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Toplevels {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
-            state.found.push((toplevel, None, None));
+            state.found.push((toplevel, None, None, false));
         }
     }
 
@@ -73,9 +73,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
         match event {
             zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => found.1 = Some(app_id),
             zwlr_foreign_toplevel_handle_v1::Event::Title { title } => found.2 = Some(title),
+            zwlr_foreign_toplevel_handle_v1::Event::State { state } => found.3 = has(&state, State::Fullscreen),
             _ => {}
         }
     }
+}
+
+/// Whether a window's `states`, as the compositor sends them, have `wanted`.
+fn has(states: &[u8], wanted: State) -> bool {
+    states.as_chunks::<4>().0.iter().any(|bytes| u32::from_ne_bytes(*bytes) == wanted as u32)
 }
 
 /// Puts the windows of `app_id` in full screen (`true`), or out of it and
@@ -83,13 +89,22 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
 /// for the compositor twice.
 pub fn set_fullscreen(app_id: &'static str, fullscreen: bool) {
     std::thread::spawn(move || {
-        if let Err(error) = apply(app_id, fullscreen) {
+        if let Err(error) = apply(|id, _| id == app_id, fullscreen) {
             eprintln!("molcajete: could not change {app_id}'s window: {error}");
         }
     });
 }
 
-fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
+/// Takes the windows of these apps that are full screen out of it, for the
+/// desktop. Waits for the compositor.
+pub fn end_fullscreen(app_ids: &[String]) {
+    if let Err(error) = apply(|id, full| full && app_ids.iter().any(|app| app == id), false) {
+        eprintln!("molcajete: could not take the windows out of full screen: {error}");
+    }
+}
+
+/// For the windows `which` picks, by app id and whether they are full screen.
+fn apply(which: impl Fn(&str, bool) -> bool, fullscreen: bool) -> Result<(), String> {
     let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
     let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).map_err(|error| error.to_string())?;
     let handle = queue.handle();
@@ -101,7 +116,7 @@ fn apply(app_id: &str, fullscreen: bool) -> Result<(), String> {
     for _ in 0..2 {
         queue.roundtrip(&mut state).map_err(|error| error.to_string())?;
     }
-    for (window, ..) in state.found.iter().filter(|(_, id, _)| id.as_deref() == Some(app_id)) {
+    for (window, ..) in state.found.iter().filter(|(_, id, _, full)| id.as_deref().is_some_and(|id| which(id, *full))) {
         if fullscreen {
             window.set_fullscreen(None);
         } else {
@@ -221,7 +236,7 @@ fn act_on(stream: std::os::unix::net::UnixStream, action: Action, app_id: &str, 
     let mut found = state
         .found
         .iter()
-        .filter(|(_, id, name)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)))
+        .filter(|(_, id, name, _)| id.as_deref() == Some(app_id) && title.is_none_or(|title| name.as_deref() == Some(title)))
         .map(|(window, ..)| window)
         .peekable();
     // Asked again just before the request, which may come seconds after the
@@ -312,7 +327,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Following {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use zwlr_foreign_toplevel_handle_v1::{Event, State};
+        use zwlr_foreign_toplevel_handle_v1::Event;
         let id = handle.id();
         if let Event::Closed = event {
             state.windows.retain(|followed| followed.id != id);
@@ -326,12 +341,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Following {
             Event::AppId { app_id } => window.app_id = app_id,
             Event::Title { title } => window.title = title,
             Event::State { state: states } => {
-                let has = |wanted: State| {
-                    states.as_chunks::<4>().0.iter().any(|bytes| u32::from_ne_bytes(*bytes) == wanted as u32)
-                };
-                window.active = has(State::Activated);
-                window.minimized = has(State::Minimized);
-                window.fullscreen = has(State::Fullscreen);
+                window.active = has(&states, State::Activated);
+                window.minimized = has(&states, State::Minimized);
+                window.fullscreen = has(&states, State::Fullscreen);
             }
             // A window's changes come in a batch that ends here.
             Event::Done => {
