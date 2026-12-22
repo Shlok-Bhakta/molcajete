@@ -286,15 +286,23 @@ impl Match {
 
     /// For a Steam game, a shell command that ends it. Many games ignore a
     /// polite close request, so its processes are ended directly: Steam puts
-    /// `SteamAppId=<id>` in the environment of everything it launches.
+    /// `SteamAppId=<id>` in the environment of everything it launches. They
+    /// get four seconds to go by themselves; Java, half a minute: that is
+    /// Minecraft, which saves its world on the way out, and one cut off in
+    /// the middle of it can lose it.
     pub fn steam_stop(&self) -> Option<String> {
         let id = self.app_id.strip_prefix("steam_app_").filter(|id| id.chars().all(|c| c.is_ascii_digit()))?;
         Some(format!(
                 "pids=; for p in /proc/[0-9]*; do \
                    grep -qxzE 'Steam(App|Game)Id={id}' \"$p/environ\" 2>/dev/null && pids=\"$pids ${{p#/proc/}}\"; \
                  done; \
-                 [ -n \"$pids\" ] && kill -TERM $pids; sleep 4; \
-                 [ -n \"$pids\" ] && kill -KILL $pids 2>/dev/null; true"
+                 [ -n \"$pids\" ] || exit 0; kill -TERM $pids; tries=8; \
+                 for p in $pids; do grep -qx java /proc/$p/comm 2>/dev/null && tries=60; done; \
+                 while [ $tries -gt 0 ]; do \
+                   sleep 0.5; tries=$((tries - 1)); left=; \
+                   for p in $pids; do [ -d /proc/$p ] && left=1; done; [ -n \"$left\" ] || exit 0; \
+                 done; \
+                 kill -KILL $pids 2>/dev/null; true"
         ))
     }
 

@@ -2,8 +2,15 @@
 //! Game", Prism Launcher on guac), from the signed-in user's
 //! `shortcuts.vdf`. Started through Steam like the rest, so Steam's
 //! controller settings apply to them too.
+//!
+//! Steam keeps little about these: no play time, and no pictures but what
+//! was put in by hand ("Set custom artwork"). A Minecraft from Prism
+//! Launcher has both from there (prism.rs).
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use super::{Download, Game, MOST_STEAM_FILE, newest_local_config, root};
 
@@ -14,6 +21,34 @@ pub struct Shortcut {
     pub game: Game,
     /// The icon Steam was given for it.
     pub icon: Option<PathBuf>,
+    /// The picture for behind the screen, and its title's logo.
+    pub hero: Option<PathBuf>,
+    pub logo: Option<PathBuf>,
+    /// The Prism Launcher instance it starts, by its folder.
+    minecraft: Option<String>,
+}
+
+impl Shortcut {
+    /// The pictures put in by hand in Steam, which keeps them in `grid`
+    /// under the shortcut's own number.
+    fn own_art(&mut self, grid: &Path) {
+        let Some(appid) = self.game.id.parse::<u64>().ok().map(|id| id >> 32) else { return };
+        let art = |kind: &str| ["png", "jpg"].iter().map(|end| grid.join(format!("{appid}_{kind}.{end}"))).find(|path| path.is_file());
+        self.hero = art("hero");
+        self.logo = art("logo");
+    }
+
+    /// What Prism Launcher knows of the Minecraft it starts. Pictures put
+    /// in by hand stay.
+    fn add_prism(&mut self, instance: crate::prism::Instance) {
+        self.game.last_played = self.game.last_played.max(instance.last_played);
+        self.game.minutes = instance.minutes;
+        self.icon = instance.icon.or(self.icon.take());
+        if self.hero.is_none() {
+            self.hero = instance.hero;
+            self.logo = self.logo.take().or(instance.logo);
+        }
+    }
 }
 
 /// The games the signed-in user added to Steam, hidden ones left out.
@@ -21,10 +56,17 @@ pub fn shortcuts() -> Vec<Shortcut> {
     let Some(path) = root().as_deref().and_then(newest_local_config).map(|path| path.with_file_name("shortcuts.vdf")) else {
         return Vec::new();
     };
-    match fs::metadata(&path) {
+    let mut found = match fs::metadata(&path) {
         Ok(meta) if meta.len() <= MOST_STEAM_FILE => parse(&fs::read(&path).unwrap_or_default()),
         _ => Vec::new(),
+    };
+    for shortcut in &mut found {
+        shortcut.own_art(&path.with_file_name("grid"));
+        if let Some(instance) = shortcut.minecraft.as_deref().and_then(crate::prism::instance) {
+            shortcut.add_prism(instance);
+        }
     }
+    found
 }
 
 /// A value in Steam's binary VDF.
@@ -70,6 +112,9 @@ fn shortcut(entry: &[(String, Value)]) -> Option<Shortcut> {
             download: Download::None,
         },
         icon,
+        hero: None,
+        logo: None,
+        minecraft: text("Exe").filter(|exe| exe.to_lowercase().contains("prismlauncher")).and(text("LaunchOptions")).and_then(crate::prism::launched),
     })
 }
 
@@ -172,6 +217,53 @@ mod tests {
         assert_eq!(found[0].game.id, "15917279898591297536");
         assert_eq!(found[0].game.name, "Prism Launcher");
         assert_eq!(found[0].game.last_played, 1765600000);
+        assert_eq!(found[0].minecraft, None);
+    }
+
+    #[test]
+    fn a_minecraft_has_what_prism_launcher_knows() {
+        let entry = entry(
+            "0",
+            &[
+                ("appid", Ok(3706030524)),
+                ("AppName", Err("My Pack")),
+                ("Exe", Err("\"/run/current-system/sw/bin/prismlauncher\"")),
+                ("LaunchOptions", Err("--launch MyPack")),
+            ],
+        );
+        let mut found = parse(&file(&[entry])).remove(0);
+        assert_eq!(found.minecraft.as_deref(), Some("MyPack"));
+        assert_eq!((found.game.last_played, found.game.minutes), (0, 0));
+        let known = crate::prism::Instance {
+            last_played: 1797649964,
+            minutes: 384,
+            icon: Some("pack.png".into()),
+            hero: Some("bg.png".into()),
+            logo: Some("title.png".into()),
+        };
+        let mut by_hand = found.clone();
+        found.add_prism(known.clone());
+        assert_eq!((found.game.last_played, found.game.minutes), (1797649964, 384));
+        assert_eq!((found.icon, found.hero, found.logo), (known.icon.clone(), known.hero.clone(), known.logo.clone()));
+        // Pictures put in by hand stay, and are not mixed with others.
+        by_hand.hero = Some("mine.png".into());
+        by_hand.add_prism(known);
+        assert_eq!((by_hand.hero, by_hand.logo), (Some("mine.png".into()), None));
+    }
+
+    #[test]
+    fn finds_the_pictures_put_in_by_hand() {
+        let grid = std::env::temp_dir().join(format!("molcajete-grid-{}", std::process::id()));
+        fs::create_dir_all(&grid).unwrap();
+        let mut found = parse(&file(&[entry("0", &[("appid", Ok(3706030524)), ("AppName", Err("Prism Launcher"))])])).remove(0);
+        found.own_art(&grid);
+        assert_eq!((&found.hero, &found.logo), (&None, &None));
+        fs::write(grid.join("3706030524_hero.jpg"), "").unwrap();
+        fs::write(grid.join("3706030524_logo.png"), "").unwrap();
+        found.own_art(&grid);
+        assert_eq!(found.hero, Some(grid.join("3706030524_hero.jpg")));
+        assert_eq!(found.logo, Some(grid.join("3706030524_logo.png")));
+        fs::remove_dir_all(&grid).unwrap();
     }
 
     #[test]

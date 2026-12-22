@@ -132,10 +132,13 @@ impl Home {
         // Launcher and the Minecraft it started).
         let mut seen = std::collections::HashSet::new();
         running.retain(|game| seen.insert(game.window.clone().map(|find| find.app_id)));
-        // A game added to Steam keeps its banner: Steam has no pictures of it.
+        // A game added to Steam looks as it does on its shelf: Steam itself
+        // has no pictures of it.
         for game in &mut running {
-            let tile = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window == game.window && item.brand.is_some());
-            game.brand = tile.and_then(|tile| tile.brand.clone());
+            let mut tiles = self.shelves.iter().flat_map(|shelf| &shelf.items);
+            if let Some(tile) = tiles.find(|item| item.window == game.window && item.game.is_some()) {
+                (game.tile, game.hero, game.brand) = (tile.tile.clone(), tile.hero.clone(), tile.brand.clone());
+            }
         }
         running.extend(self.open_without_a_tile());
         let shelf = &mut self.shelves[0];

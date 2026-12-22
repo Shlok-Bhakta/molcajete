@@ -51,7 +51,10 @@ pub(super) fn watch(events: UnboundedSender<Event>) {
                     // The logos are ready before the shelves arrive, so the
                     // first look at a game already has its logo.
                     for game in &fresh.0 {
-                        logo::prepare(&game.id);
+                        logo::prepare(&game.id, steam::logo(&game.id));
+                    }
+                    for shortcut in &fresh.1 {
+                        logo::prepare(&shortcut.game.id, shortcut.logo.clone());
                     }
                     let shelves = library::game_shelves(&fresh.0, &fresh.1, now);
                     if events.unbounded_send(Event::Games(shelves, finished)).is_err() {

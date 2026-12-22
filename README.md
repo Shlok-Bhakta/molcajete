@@ -35,8 +35,14 @@ machine. Everything under "Planned" is not written yet.
   to Z, after the Jellyfin libraries, behind its **Search Games** tile.
   Tools such as Proton and the Steam Linux Runtime are left out. Games
   added to Steam from outside its store (Prism Launcher, through Steam's
-  "Add a Non-Steam Game") are there too, as a banner with their icon, and
-  start through Steam, so Steam's controller layout for them applies. A
+  "Add a Non-Steam Game") are there too, and start through Steam, so
+  Steam's controller layout for them applies. Their tile is made of the
+  background and logo given to them in Steam ("Set custom artwork"), or is
+  a banner with their icon. A Minecraft from Prism Launcher (added with
+  `--launch <instance>`) has what Prism Launcher knows of it: when it was
+  last played and for how long, which puts it in Jump back in, its icon, and
+  the background and logo of its modpack's own title screen where it has one
+  (made with FancyMenu), or else its newest screenshot (F2) behind it. A
   game whose window opens smaller than the screen (Minecraft does) is put
   full screen once, as there are no title bars to make it bigger; one put
   back in a window from its own settings stays so.
@@ -51,7 +57,9 @@ machine. Everything under "Planned" is not written yet.
 - A game or an app that is open has a tile at the front of the Home row,
   with a green ring: A goes back to it, X closes it. That goes for one
   opened from All apps and for the Minecraft a launcher started too. Coming
-  back from it lands on that tile.
+  back from it lands on that tile. A game closed with X has four seconds to
+  go before it is ended for good; Minecraft has half a minute, to save its
+  world.
 - A game whose launcher's window has gone (Prism Launcher's "Please
   wait...") and that shows nothing yet stays marked as opening until its own
   window comes, for as long as its processes are up (five minutes at most).
