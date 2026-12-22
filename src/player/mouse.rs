@@ -125,22 +125,20 @@ impl PlayerView {
         )
     }
 
-    /// The cross, top right, while the mouse is what is used.
+    /// The cross, top right, while the mouse is what is used: all of the
+    /// corner is it, which a mouse flung there ends up in.
     pub(super) fn cross(&self, k: f32, cx: &Context<Self>) -> Option<AnyElement> {
         let u = |x: f32| px(x * k);
         self.mouse.used.then(|| {
+            let circle = div().absolute().top(u(56.)).right(u(40.)).size(u(56.)).flex().items_center().justify_center().rounded_full();
             div()
                 .id("leave")
+                .group("leave")
                 .absolute()
-                .top(u(56.))
-                .right(u(40.))
-                .size(u(56.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .hover(|style| style.bg(hsla(0., 0., 1., 0.16)))
-                .child(icons::icon(icons::Icon::Cross, u(34.), rgb(TEXT)))
+                .top_0()
+                .right_0()
+                .size(u(136.))
+                .child(circle.group_hover("leave", |style| style.bg(hsla(0., 0., 1., 0.16))).child(icons::icon(icons::Icon::Cross, u(34.), rgb(TEXT))))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_, _: &MouseDownEvent, _, cx| {

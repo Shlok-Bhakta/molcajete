@@ -6,6 +6,7 @@ use super::{
     Requests, TrashWhat, downloads,
     view::{OVERLAY, RED, Right, SUBTEXT, TEXT, color, message, row},
 };
+use crate::spot::{self, Spot};
 use crate::trash::{self, Entry, Kind};
 use crate::text::Tails;
 
@@ -58,6 +59,7 @@ impl Requests {
         };
         let total: u64 = entries.iter().map(|entry| entry.bytes).sum();
         let mut rows = div().flex().flex_col().gap(u(6.)).child(row(
+            0,
             "Empty the trash".into(),
             Some(format!("{}  ·  {}  ·  each is deleted {days} days after it went in", things(entries.len()), downloads::size_words(total))),
             Right::Arrow,
@@ -69,7 +71,7 @@ impl Requests {
         let first = focused.unwrap_or(0).saturating_sub(SHOWN - 1).min(entries.len().saturating_sub(SHOWN));
         let now = trash::now();
         for (index, entry) in entries.iter().enumerate().skip(first).take(SHOWN) {
-            rows = rows.child(entry_row(entry, self.in_tab && focused == Some(index), hue, now, k));
+            rows = rows.child(spot::row(entry_row(entry, self.in_tab && focused == Some(index), hue, now, k), index + 1, k));
         }
         if entries.len() > first + SHOWN {
             rows = rows.child(div().text_size(u(26.)).text_color(rgb(OVERLAY)).child(format!("{} more below", entries.len() - first - SHOWN)));
@@ -108,6 +110,7 @@ impl Requests {
                     .text_size(u(34.))
                     .text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.6) })
                     .child(label.to_string())
+                    .child(spot::over(Spot::Choice(index), u(34.)))
             })))
     }
 }

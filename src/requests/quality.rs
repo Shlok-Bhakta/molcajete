@@ -60,6 +60,7 @@ impl Requests {
                     .flex_col()
                     .child(div().text_size(u(34.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.6) }).child(name))
                     .children((!about.is_empty()).then(|| div().text_size(u(24.)).text_color(color(TEXT, 0.45)).child(about)))
+                    .child(spot::over(Spot::Choice(index), u(28.)))
             })))
     }
 }

@@ -14,6 +14,7 @@ use super::{
     view::{OVERLAY, RED, SUBTEXT, TEXT, color, standing, state_tone},
 };
 use crate::motion::{self, Curve, ease};
+use crate::spot::{self, Spot};
 use crate::text::Tails;
 
 const LAVENDER: u32 = 0xb4befe;
@@ -85,7 +86,7 @@ impl Requests {
         let buttons = page.buttons();
         if !buttons.is_empty() {
             column = column.child(div().flex().gap(u(18.)).children(buttons.iter().enumerate().map(|(index, button)| {
-                self.title_button(page, *button, front && page.row == Row::Buttons && index == page.button, k)
+                self.title_button(page, *button, front && page.row == Row::Buttons && index == page.button, k).child(spot::over(Spot::Button(index), u(32.)))
             })));
         }
         if !page.seasons().is_empty() {
@@ -135,6 +136,8 @@ impl Requests {
             .top_0()
             .left_0()
             .size_full()
+            // Over the tabs, or the page before it.
+            .occlude()
             .overflow_hidden()
             .bg(black)
             .opacity(shown)
@@ -291,7 +294,8 @@ impl Requests {
         let in_row = front && page.row == Row::Seasons;
         let pills = page.seasons().iter().enumerate().skip(start).take(SEASONS_ACROSS + 3).map(|(index, season)| {
             let edge = ((index as f32 - scroll) * 2. + 1.).clamp(0., 1.);
-            season_pill(season, page.chosen.contains(&season.number), in_row && index == page.season, k).opacity(edge)
+            let pill = season_pill(season, page.chosen.contains(&season.number), in_row && index == page.season, k).opacity(edge);
+            pill.when(edge > 0.5, |pill| pill.child(spot::over(Spot::Season(index), u(18.))))
         });
         div()
             .relative()
@@ -347,7 +351,8 @@ impl Requests {
                         .border_2()
                         .border_color(if focused { rgb(LAVENDER).into() } else { color(TEXT, 0.1) })
                         .bg(hsla(0., 0., 1., 0.04))
-                        .child(face),
+                        .child(face)
+                        .when(edge > 0.5, |card| card.child(spot::over(Spot::Episode(index), u(12.)))),
                 )
                 .child(div().truncate().text_size(u(22.)).text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.7) }).child(under))
         });
@@ -391,7 +396,8 @@ impl Requests {
         let posters = page.similar.iter().enumerate().skip(start).take(LIKE_ACROSS + 3).map(|(index, found)| {
             let edge = ((index as f32 - scroll) * 2. + 1.).clamp(0., 1.);
             let picture = self.picture(Size::Poster, found.poster.as_ref());
-            poster(found, picture, LIKE_W, LIKE_H, in_row && index == page.like, k).opacity(edge * if in_row { 1. } else { 0.6 })
+            let poster = poster(found, picture, LIKE_W, LIKE_H, in_row && index == page.like, k).opacity(edge * if in_row { 1. } else { 0.6 });
+            poster.when(edge > 0.5, |poster| poster.child(spot::over(Spot::Like(index), u(12.))))
         });
         let name = page.similar.get(page.like).filter(|_| in_row).map(|found| match &found.year {
             Some(year) => format!("{}  ·  {year}", found.title),

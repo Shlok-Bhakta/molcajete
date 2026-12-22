@@ -8,7 +8,12 @@
 //! GPUI draws an SVG as a mask in one colour, so each is tinted where it is
 //! used. Both sets are outlines, which keeps them thin lines on an OLED.
 
-use gpui::{Div, Hsla, Pixels, SharedString, Svg, div, prelude::*, rgb, svg};
+use gpui::{Div, Hsla, Pixels, SharedString, Stateful, Svg, div, prelude::*, rgb, svg};
+
+use crate::{
+    input::Nav,
+    spot::{self, Spot},
+};
 
 /// A line icon from Lucide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,12 +283,24 @@ pub fn line(parts: impl IntoIterator<Item = Part>, text_size: Pixels, color: imp
                     Some(Part::Text(_)) => parts.next().and_then(|part| if let Part::Text(text) = part { Some(text) } else { None }),
                     _ => None,
                 };
-                piece.child(glyph(button, text_size, color)).children(words)
+                piece.child(glyph(button, text_size, color)).children(words).children(cover(button, text_size))
             }
             Part::Text(text) => piece.child(text),
         });
     }
     div().flex().flex_wrap().items_center().gap_x(text_size * 0.3).text_size(text_size).text_color(color).children(pieces)
+}
+
+/// For the mouse: a button's words do what it does (home/mouse.rs).
+fn cover(button: Button, text_size: Pixels) -> Option<Stateful<Div>> {
+    let nav = match button {
+        Button::A => Nav::Select,
+        Button::B => Nav::Back,
+        Button::X => Nav::Secondary,
+        Button::Y => Nav::Details,
+        _ => return None,
+    };
+    Some(spot::past(Spot::Press(nav), text_size * 0.4, text_size * 0.3))
 }
 
 /// A hint bar: each button (or buttons, shown together) and what it does,
@@ -298,6 +315,7 @@ pub fn hints<'a>(items: impl IntoIterator<Item = (&'a [Button], &'a str)>, text_
                 .gap(text_size * 0.3)
                 .children(buttons.iter().map(|button| glyph(*button, text_size, color)))
                 .child(div().whitespace_nowrap().child(words.to_string()))
+                .children((buttons.len() == 1).then(|| cover(buttons[0], text_size)).flatten())
         }),
     )
 }

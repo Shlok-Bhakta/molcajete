@@ -24,6 +24,7 @@ use crate::{
     motion::{self, Curve, Fading, Highlight, Presence, Tween, ease},
     jellyfin::{self, Details, Episode, Media, Session},
     sound::{self, Sound},
+    spot::{self, Spot},
 };
 
 mod ahead;
@@ -859,6 +860,13 @@ impl Detail {
             _ => {}
         }
 
+        self.moved(before, season_before, Some(nav));
+        Action::None
+    }
+
+    /// The focus went from `before` to where it is now, or the season chosen
+    /// is another, by `nav` or a click: shows it.
+    fn moved(&mut self, before: (Row, usize), season_before: usize, nav: Option<Nav>) {
         if self.season != season_before {
             let now = Instant::now();
             let old = self.details.as_ref().and_then(|details| details.seasons.get(season_before)).map(|season| season.id.clone());
@@ -906,19 +914,56 @@ impl Detail {
             self.row_shown.glide_at(1., now, motion::ENTER.mul_f32(1. - from), Curve::EASE_OUT);
         }
         let after = (self.row, self.index());
-        if after != before && nav != Nav::Back {
+        if after != before && nav != Some(Nav::Back) {
             sound::play(if after.0 != before.0 { Sound::Shelf } else { Sound::Move });
         } else if self.season != season_before {
             // LB or RB, with focus somewhere else.
             sound::play(Sound::Move);
-        } else if after == before && matches!(nav, Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. }) {
+        } else if after == before && matches!(nav, Some(Nav::Left | Nav::Right | Nav::Up | Nav::Down | Nav::Jump { .. })) {
             // An end: it says so, as everywhere else.
             sound::play(Sound::Bump);
         }
         self.lift.set(if self.row == Row::Buttons { 0. } else { 1. });
         self.tiles_scroll.set(self.tiles_offset());
         self.tabs_scroll.set(self.tabs_offset());
-        Action::None
+    }
+
+    /// Puts the focus on what the mouse clicked: whether A is to be pressed
+    /// on it then.
+    pub fn point(&mut self, spot: Spot) -> bool {
+        if let Some(menu) = self.menu.as_mut() {
+            return matches!(spot, Spot::Row(row) if menu.point(row));
+        }
+        if let Some(panel) = self.versions.as_mut() {
+            return matches!(spot, Spot::Row(row) if panel.point(row));
+        }
+        if let Some(asking) = self.asking.as_mut() {
+            return matches!(spot, Spot::Row(row) if asking.point(row));
+        }
+        let (before, season_before) = ((self.row, self.index()), self.season);
+        match spot {
+            Spot::Button(at) if at < self.buttons().len() => (self.row, self.button) = (Row::Buttons, at),
+            Spot::Season(at) if at < self.details.as_ref().map_or(0, |details| details.seasons.len()) => (self.row, self.season) = (Row::Seasons, at),
+            Spot::Episode(at) if at < self.current_episodes().len() => (self.row, self.episode) = (Row::Episodes, at),
+            _ => return false,
+        }
+        self.moved(before, season_before, None);
+        // A season chosen shows its episodes; that is all there is to it.
+        !matches!(spot, Spot::Season(_))
+    }
+
+    /// The wheel over the seasons or the episodes: the focus goes there.
+    pub fn point_row(&mut self, spot: Spot) {
+        let row = match spot {
+            Spot::Season(_) => Row::Seasons,
+            Spot::Episode(_) => Row::Episodes,
+            _ => return,
+        };
+        if self.panel().is_none() && self.row != row && self.rows().contains(&row) {
+            let before = (self.row, self.index());
+            self.row = row;
+            self.moved(before, self.season, None);
+        }
     }
 
     /// How far the episode row is scrolled: the focused tile stays second

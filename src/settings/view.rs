@@ -16,6 +16,7 @@ use super::{
 use crate::{
     icons::{self, Button, Icon, icon},
     motion::{Curve, ease},
+    spot::{self, Spot},
     text::Tails,
 };
 
@@ -114,7 +115,8 @@ impl Settings {
                     // Dimmed while focus is in the rows: one mark is where it is.
                     .child(div().w(u(24. * focus)).h(u(10.)).rounded(u(5.)).bg(color(ACCENT, 0.9 - 0.6 * entered)))
                     .child(icon(section.icon(), u(30. + 6. * focus), color(section.color(), 0.5 + 0.4 * focus)))
-                    .child(div().text_size(u(size)).text_color(words).child(section.name())),
+                    .child(div().text_size(u(size)).text_color(words).child(section.name()))
+                    .child(spot::past(Spot::Section(index), u(18.), u(16.))),
             );
         }
         list
@@ -149,10 +151,11 @@ impl Settings {
             let scroll = self.scroll.now();
             let moved = ease(self.moved_at, MOVE_TIME);
             let mut y = 0.;
-            // The list reaches 60 left of the rows, so the focus mark there is
-            // not cut off.
+            // The list reaches 60 left of the rows, and a little right, so the
+            // focus mark there, and what lights up under a mouse, are not cut
+            // off.
             let width = panel_right() - PANEL_LEFT;
-            let mut list = div().relative().ml(u(-60.)).w(u(width + 60.)).h(u(ROWS_ROOM)).overflow_hidden();
+            let mut list = div().relative().ml(u(-60.)).w(u(width + 90.)).h(u(ROWS_ROOM)).overflow_hidden();
             let mut below = 0;
             for (index, row) in rows.iter().enumerate() {
                 let height = nav::Place::height(row);
@@ -169,7 +172,8 @@ impl Settings {
                 }
                 let focused = focus == Some(index);
                 let grow = if focused { moved } else { 0. };
-                let row = row_view(row, index == 0, focused, grow, hue, k, self.started_since());
+                let place = (index, nav::Place::focusable(row) && shown > 0.5);
+                let row = row_view(row, place, focused, grow, hue, k, self.started_since());
                 list = list.child(row.absolute().left(u(60.)).top(u(top)).w(u(width)).h(u(height)).opacity(shown));
             }
             // Said, as nothing else shows a list goes on.
@@ -336,7 +340,7 @@ impl Settings {
         let u = |x: f32| px(x * k);
         // Nearly black behind a text box, since the keyboard is see-through.
         let darkness = if matches!(popup, Popup::Text { .. }) { 0.94 } else { 0.8 };
-        let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(darkness * shown));
+        let backdrop = div().absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(darkness * shown));
         // Text boxes sit high, above the keyboard.
         let (top, width): (f32, f32) = match popup {
             Popup::Text { .. } => (110., 1000.),
@@ -344,7 +348,7 @@ impl Settings {
             Popup::Phones { .. } => (230., 1180.),
             _ => (250., 900.),
         };
-        let card = div()
+        let card = spot::panel(div())
             .absolute()
             .top(u(top + dy + (1. - shown) * 28.))
             .left(u(((1920. - width) / 2.).min(crate::windows::right_edge(1920.) - width) + dx))
@@ -371,7 +375,7 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .children(buttons.iter().enumerate().map(|(index, (label, _))| button(label, index == *at, k))),
+                        .children(buttons.iter().enumerate().map(|(index, (label, _))| button(label, index, index == *at, k))),
                 ),
             Popup::List { title: words, options, at, current, .. } => {
                 // Seven at a time, the focused one kept in view.
@@ -379,7 +383,7 @@ impl Settings {
                 card.child(title(words.clone())).child(div().mt(u(10.)).flex().flex_col().gap(u(4.)).children(
                     options.iter().enumerate().skip(start).take(7).map(|(index, option)| {
                         let label = if index == *current { format!("{option}   (in use)") } else { option.clone() };
-                        button(&label, index == *at, k)
+                        button(&label, index, index == *at, k)
                     }),
                 ))
             }
@@ -415,7 +419,8 @@ impl Settings {
                             .child(div().whitespace_nowrap().child(shown_text))
                             .child(div().flex_none().ml(u(4.)).w(u(3.)).h(u(50.)).when(field_focus && caret_on, |caret| caret.bg(rgb(hue)))),
                     )
-                    .child(div().flex_1());
+                    .child(div().flex_1())
+                    .child(spot::over(Spot::Field, u(20.)));
                 let names = Popup::text_buttons(purpose);
                 let names = [names[0], if *show { "Hide password" } else { names[1] }, names[2]];
                 let show_button = matches!(purpose, TextFor::Password { .. });
@@ -428,7 +433,7 @@ impl Settings {
                                 .iter()
                                 .enumerate()
                                 .filter(|(index, _)| *index != 1 || show_button)
-                                .map(|(index, name)| button(name, *focus == TextFocus::Button(index), k).px(u(28.))),
+                                .map(|(index, name)| button(name, index, *focus == TextFocus::Button(index), k).px(u(28.))),
                         ),
                     )
                     .child(icons::line(
@@ -468,7 +473,7 @@ impl Settings {
                             .child(title("Use a phone".into()))
                             .children(said.into_iter().filter(|text| !text.is_empty()).map(words))
                             .children(here)
-                            .child(div().mt(u(8.)).flex().flex_col().gap(u(6.)).child(button("Done", *at == 0, k)).child(button("Forget every phone", *at == 1, k))),
+                            .child(div().mt(u(8.)).flex().flex_col().gap(u(6.)).child(button("Done", 0, *at == 0, k)).child(button("Forget every phone", 1, *at == 1, k))),
                     ),
                 )
             }
@@ -482,8 +487,8 @@ impl Settings {
                             .mt(u(18.))
                             .flex()
                             .gap(u(18.))
-                            .child(button("Keep it", *at == 0, k).px(u(28.)))
-                            .child(button("Go back", *at == 1, k).px(u(28.))),
+                            .child(button("Keep it", 0, *at == 0, k).px(u(28.)))
+                            .child(button("Go back", 1, *at == 1, k).px(u(28.))),
                     )
             }
         };
@@ -491,8 +496,8 @@ impl Settings {
     }
 }
 
-/// A button: words, and a thin ring when focused.
-fn button(label: &str, focused: bool, k: f32) -> Div {
+/// A button, one of a pop-up's: words, and a thin ring when focused.
+fn button(label: &str, index: usize, focused: bool, k: f32) -> Div {
     let u = |x: f32| px(x * k);
     div()
         .h(u(68.))
@@ -505,6 +510,7 @@ fn button(label: &str, focused: bool, k: f32) -> Div {
         .text_size(u(38.))
         .text_color(if focused { rgb(TEXT) } else { rgb(SUBTEXT) })
         .child(label.to_string())
+        .child(spot::over(Spot::Choice(index), u(18.)))
 }
 
 /// One row: the mark, its icon and the words on the left, the control and
@@ -513,7 +519,7 @@ fn button(label: &str, focused: bool, k: f32) -> Div {
 /// Focus, values and switches: lavender, as on every page.
 const ACCENT: u32 = 0xb4befe;
 
-fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, seconds: f32) -> Div {
+fn row_view(row: &Row, (index, clicks): (usize, bool), focused: bool, grow: f32, hue: u32, k: f32, seconds: f32) -> Div {
     let u = |x: f32| px(x * k);
     let words = if focused { rgb(TEXT).into() } else { color(TEXT, 0.66) };
     let indent = INDENT * row.depth as f32;
@@ -527,7 +533,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
         Kind::Heading if row.depth == 0 => {
             // A group: a thin line across, unless it is the first thing on
             // the page, and its name in the section's colour.
-            let rule = (!first).then(|| div().absolute().left_0().right_0().top(u(if row.label.is_empty() { height / 2. } else { 10. })).h(u(1.)).bg(color(TEXT, 0.14)));
+            let rule = (index > 0).then(|| div().absolute().left_0().right_0().top(u(if row.label.is_empty() { height / 2. } else { 10. })).h(u(1.)).bg(color(TEXT, 0.14)));
             return div()
                 .relative()
                 .flex()
@@ -568,8 +574,10 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
             Kind::Toggle(on) => switch(*on, accent, k).into_any_element(),
             Kind::Choose { options, at } => {
                 let value = options.get(*at).cloned().unwrap_or_default();
-                let text = if focused { format!("‹  {value}  ›") } else { value };
-                div().text_size(u(34.)).text_color(right_tone).child(text).into_any_element()
+                match focused {
+                    true => spot::arrows(value, u(34.), right_tone).into_any_element(),
+                    false => div().text_size(u(34.)).text_color(right_tone).child(value).into_any_element(),
+                }
             }
             Kind::Pick(value) => {
                 let text = if focused { format!("{value}  ›") } else { value.clone() };
@@ -579,7 +587,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
                 .flex()
                 .items_center()
                 .gap(u(22.))
-                .child(meter(*value, accent, focused, k))
+                .child(div().relative().child(meter(*value, accent, focused, k)).child(spot::slider(index, k)))
                 .child(div().w(u(64.)).flex().justify_end().text_size(u(34.)).text_color(right_tone).child(format!("{:.0}", value * 100.)))
                 .into_any_element(),
             Kind::Radio(on) => div()
@@ -658,6 +666,7 @@ fn row_view(row: &Row, first: bool, focused: bool, grow: f32, hue: u32, k: f32, 
         .items_center()
         .justify_between()
         .gap(u(30.))
+        .children(clicks.then(|| spot::past(Spot::Row(index), u(18.), u(20.))))
         .child(div().absolute().left(u(-46.)).top(u(height / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(accent)))
         .children(tree)
         .child(div().flex().items_center().gap(u(ICON_GAP)).pl(u(indent)).min_w_0().flex_1().children(lead).child(label))

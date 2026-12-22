@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     detail::{PANEL_W, ROW, panel_row, side_panel},
     jellyfin::{Mark, Media, Seen},
+    spot,
 };
 
 pub(super) struct TileMenu {
@@ -22,6 +23,17 @@ enum Choice {
 
 fn choices(media: &Media) -> Vec<Choice> {
     media.seen.marks().iter().map(|watched| Choice::Mark(*watched)).chain([Choice::Page]).collect()
+}
+
+impl TileMenu {
+    /// Clicked on: whether there is such a one, to press A on.
+    pub(super) fn point(&mut self, row: usize) -> bool {
+        let there = row < choices(&self.media).len();
+        if there {
+            self.choice = row;
+        }
+        there
+    }
 }
 
 /// Whether it stands for all its episodes.
@@ -114,7 +126,7 @@ impl Home {
                     Choice::Mark(watched) => menu.media.seen.mark_words(whole(&menu.media), watched),
                     Choice::Page => ("More about it", if menu.media.kind == "Movie" { "Other versions, or the trash" } else { "Its episodes, other versions, or the trash" }),
                 };
-                panel_row(label.into(), Some(sub.to_string()), index == menu.choice, LAVENDER, None, ROW, k)
+                spot::row(panel_row(label.into(), Some(sub.to_string()), index == menu.choice, LAVENDER, None, ROW, k), index, k)
             })
             .collect();
         Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.media)), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))

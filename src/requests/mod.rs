@@ -63,6 +63,7 @@ use crate::{
     input::Nav,
     motion::{self, Tween},
     sound::{self, Sound},
+    spot::{self, Spot},
 };
 
 /// A show or movie: its kind and TMDB id.

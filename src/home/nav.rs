@@ -15,6 +15,7 @@ impl Home {
     /// What it types is text, not commands: only the search page takes it.
     /// Escape exists only on a real keyboard; it puts the on-screen one away.
     pub(super) fn key_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.buttons_used(cx);
         self.repeating = false;
         self.from_keys = true;
         // Enter's binding runs on each key-down, repeats too, and stops the

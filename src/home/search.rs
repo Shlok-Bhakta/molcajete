@@ -47,6 +47,7 @@ use crate::{
     keyboard::{self, Action},
     library::{self, Item, Kind},
     sound::{self, Sound},
+    spot::Spot,
 };
 
 mod view;
@@ -950,6 +951,35 @@ impl Home {
     }
 
     /// A controller move or arrow key while the search page is open.
+    /// Puts the focus on what the mouse clicked: whether A is to be pressed
+    /// on it then.
+    pub(super) fn search_point(&mut self, spot: Spot, cx: &mut Context<Self>) -> bool {
+        let keyboard = self.keyboard.is_some();
+        let Some(search) = self.search.as_mut() else { return false };
+        match spot {
+            Spot::Field => {
+                if search.focus.is_some() || search.chip.is_some() {
+                    search.move_to(None);
+                }
+                // A there with the keyboard up goes on to the results.
+                !keyboard
+            }
+            Spot::Filter(at) if search.scope == Scope::Add && at < chip_words().len() => {
+                search.focus_chip(at);
+                self.close_keyboard(cx);
+                true
+            }
+            Spot::Tile(at) if at < search.results.len() => {
+                if search.focus != Some(at) || search.chip.is_some() {
+                    search.move_to(Some(at));
+                }
+                self.close_keyboard(cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn search_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.last_input = Instant::now();
         let keyboard = self.keyboard.is_some();

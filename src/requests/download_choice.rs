@@ -101,6 +101,7 @@ impl Requests {
                     .text_size(u(34.))
                     .text_color(if focused { rgb(TEXT).into() } else { color(TEXT, 0.6) })
                     .child(label)
+                    .child(spot::over(Spot::Choice(index), u(34.)))
             })))
     }
 }

@@ -515,7 +515,44 @@ impl Requests {
             Nav::Select => outcome = self.title_select(),
             _ => {}
         }
-        let Some(page) = self.title_mut() else { return outcome };
+        self.title_moved(before);
+        outcome
+    }
+
+    /// Clicked on the page: whether A is to be pressed on it then.
+    pub(super) fn title_point(&mut self, spot: Spot) -> bool {
+        let Some(page) = self.title_mut() else { return false };
+        let before = (page.row, page.button, page.season, page.like, page.episode);
+        match spot {
+            Spot::Button(at) if at < page.buttons().len() => (page.row, page.button) = (Row::Buttons, at),
+            Spot::Season(at) if at < page.seasons().len() => (page.row, page.season) = (Row::Seasons, at),
+            Spot::Episode(at) if at < page.episode_list().len() => (page.row, page.episode) = (Row::Episodes, at),
+            Spot::Like(at) if at < page.similar.len() => (page.row, page.like) = (Row::Like, at),
+            _ => return false,
+        }
+        // A season is shown first, and ticked by a click on it then.
+        let ticks = (before.0, before.2) == (page.row, page.season);
+        self.title_moved(before);
+        ticks || !matches!(spot, Spot::Season(_))
+    }
+
+    /// The wheel over one of its rows: the focus goes there.
+    pub(super) fn title_point_row(&mut self, spot: Spot) {
+        let row = match spot {
+            Spot::Season(_) => Row::Seasons,
+            Spot::Episode(_) => Row::Episodes,
+            Spot::Like(_) => Row::Like,
+            _ => return,
+        };
+        let Some(page) = self.title_mut().filter(|page| page.row != row && page.rows().contains(&row)) else { return };
+        let before = (page.row, page.button, page.season, page.like, page.episode);
+        page.row = row;
+        self.title_moved(before);
+    }
+
+    /// The focus went from `before` to where it is now: shows it.
+    fn title_moved(&mut self, before: (Row, usize, usize, usize, usize)) {
+        let Some(page) = self.title_mut() else { return };
         // Another season: its episodes, from the first.
         if page.season != before.2 {
             page.episode = 0;
@@ -536,7 +573,6 @@ impl Requests {
             self.fetcher.want(Size::Still, &still, false);
         }
         self.want_episodes();
-        outcome
     }
 
     fn title_select(&mut self) -> Outcome {

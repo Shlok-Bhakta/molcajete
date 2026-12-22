@@ -98,6 +98,7 @@ impl Home {
         if nav == Nav::PadGone {
             return self.pad_gone(cx);
         }
+        self.buttons_used(cx);
         self.repeating = repeat;
         self.from_keys = false;
         // In the sleep timer's last minute, a press where it
@@ -286,6 +287,7 @@ impl Home {
         self.keep_home();
         self.sync_pads();
         self.sync_browser(cx);
+        self.sync_pointer();
         self.sync_rest(cx);
         self.sync_tv(cx);
         self.sync_sharp();
