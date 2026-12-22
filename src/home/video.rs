@@ -21,6 +21,8 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+        self.sleep.playing(&media.kind);
+        let then = self.after_video_words();
         if let Some(old) = self.player.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
@@ -35,6 +37,7 @@ impl Home {
             cx.new(|cx| {
                 let mut view = PlayerView::new(view_media, cx);
                 view.in_front = in_front;
+                view.then = then;
                 view.starting_now();
                 view
             })
@@ -91,8 +94,16 @@ impl Home {
         }
     }
 
+    /// With the sleep timer to end with the video playing (sleep.rs): what
+    /// happens then, for its controls.
+    fn after_video_words(&self) -> Option<&'static str> {
+        let tv = self.timer_ends() == super::sleep::Ends::TvOff;
+        self.sleep.after_video().then_some(if tv { "then the TV goes off" } else { "then it sleeps" })
+    }
+
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
+        self.sleep.closed();
         // A test copy's playback never starts, so sends no reports.
         if let Some(playback) = self.playback.take().filter(|_| !crate::dry_launch()) {
             self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));
@@ -335,7 +346,9 @@ impl Home {
     pub(super) fn player_tick(&mut self, cx: &mut Context<Self>) {
         self.settle_scrub(cx);
         let Some(handle) = self.player else { return };
+        let then = self.after_video_words();
         let due = handle.update(cx, |view, _, cx| {
+            view.then = then;
             // This can be the tick that hides the controls. With nothing
             // else to paint for (a paused video, a stream that stands
             // still) they stayed on the screen for good.

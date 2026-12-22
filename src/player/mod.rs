@@ -286,6 +286,9 @@ pub struct PlayerView {
     skip_done: Vec<usize>,
     /// The episode after this one, once Jellyfin has said.
     pub up_next: Option<Episode>,
+    /// What happens when this one ends, with the sleep timer to end with it
+    /// (home/sleep.rs): the next episode is not offered then.
+    pub then: Option<&'static str>,
     next: Option<NextCard>,
     /// B on the next episode card: it stays away, and the end of the file
     /// does not start the next one either.
@@ -350,6 +353,7 @@ impl PlayerView {
             skip: None,
             skip_done: Vec::new(),
             up_next: None,
+            then: None,
             next: None,
             next_dismissed: false,
             demo: None,
@@ -611,6 +615,7 @@ impl PlayerView {
 
         // The next episode: up from the credits on, counting down.
         let wants = self.up_next.is_some()
+            && self.then.is_none()
             && !self.next_dismissed
             && self.credits_start().is_some_and(|at| self.position >= at);
         // The countdown waits while the home screen is in front, so the

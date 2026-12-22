@@ -157,7 +157,10 @@ impl PlayerView {
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
         let remaining = (length - shown).max(0.);
         // When it ends if played from here without stopping.
-        let ends = (length > 0.).then(|| format!("Ends at {}", wall_clock(length - self.position)));
+        let ends = (length > 0.).then(|| {
+            let then = self.then.map(|then| format!(", {then}")).unwrap_or_default();
+            format!("Ends at {}{then}", wall_clock(length - self.position))
+        });
         // Out of the way of the preview frame, which reaches up into it.
         let paused = self.pause_sign.value_at(now) * (1. - scrubbing);
 
