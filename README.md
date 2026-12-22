@@ -56,7 +56,8 @@ machine. Everything under "Planned" is not written yet.
   never looks.
 - A game or an app that is open has a tile at the front of the Home row,
   with a green ring: A goes back to it, X closes it. That goes for one
-  opened from All apps and for the Minecraft a launcher started too. Coming
+  opened from All apps and for the Minecraft a launcher started too, which
+  has the name and the pictures of the modpack Prism Launcher started. Coming
   back from it lands on that tile. A game closed with X has four seconds to
   go before it is ended for good; Minecraft has half a minute, to save its
   world.
@@ -175,7 +176,9 @@ drawn on a see-through layer that is only open meanwhile.
   when they next start. It is remembered for each game, whoever starts it
   (`~/.local/state/molcajete/4k-games.json`), and is in place before the
   window opens when the game is started from here. Big Picture, open behind
-  the game, is drawn at 4K then too, for some 0.6 GB more video memory.
+  the game, is drawn at 4K then too, for some 0.6 GB more video memory. Minecraft's
+  menus are half the size at 4K until its GUI Scale (Video Settings) is turned
+  up, which the row says.
 - **YouTube in the corner**, while YouTube is open: its video small, over
   anything (see [YouTube](#youtube)).
 - **Discord call**, while Discord is open: who is shown in the corner over

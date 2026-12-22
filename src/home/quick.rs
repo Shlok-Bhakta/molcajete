@@ -1118,7 +1118,14 @@ impl Home {
             Row::Sharp => {
                 let (on, sizes) = self.sharp_choice().unwrap_or_default();
                 let [layout, own] = sizes;
-                let sub = if on { "Some games need starting again".to_string() } else { format!("{own} is sharper, and more work") };
+                // Minecraft's menus are drawn so many pixels large, and half
+                // the size they were when there are twice as many.
+                let minecraft = self.screen.active.as_ref().is_some_and(crate::windows::is_minecraft);
+                let sub = match (on, minecraft) {
+                    (false, _) => format!("{own} is sharper, and more work"),
+                    (true, true) => "Small menus? Turn up its GUI Scale".to_string(),
+                    (true, false) => "Some games need starting again".to_string(),
+                };
                 ("Game's picture".into(), Some(sub), text(arrows(if on { own } else { layout })))
             }
             Row::Small => {

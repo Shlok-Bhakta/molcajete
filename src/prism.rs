@@ -1,6 +1,7 @@
 //! What Prism Launcher knows of its Minecraft instances, for those added to
-//! Steam (steam/shortcuts.rs), which knows none of it: when each was last
-//! played and for how long, its icon, and pictures for its tile. A modpack
+//! Steam (steam/shortcuts.rs), which knows none of it, and for the one being
+//! played: its name, when each was last played and for how long, its icon,
+//! and pictures for its tile. A modpack
 //! made with FancyMenu brings a title screen of its own, whose background
 //! and logo stand in for the ones Steam has of its games; any other has its
 //! newest screenshot behind it.
@@ -17,6 +18,7 @@ use crate::steam::read_text;
 /// One Minecraft, with its own mods, worlds and settings.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Instance {
+    pub name: String,
     /// Seconds since 1970 it was last started, 0 if never.
     pub last_played: u64,
     pub minutes: u64,
@@ -29,10 +31,34 @@ pub struct Instance {
 /// The instance in the folder called `folder`, if Prism Launcher has it.
 pub fn instance(folder: &str) -> Option<Instance> {
     let root = root()?;
+    read(&instances(&root), &root.join("icons"), folder)
+}
+
+/// The instance being played, and its folder: Minecraft's Java is at work in
+/// it. The newest, should there be two.
+pub fn playing() -> Option<(String, Instance)> {
+    let root = root()?;
+    let instances = instances(&root);
+    let folders = fs::read_dir("/proc").ok()?.flatten().filter_map(|entry| {
+        let process = entry.path();
+        // Only this user's can be read.
+        let java = fs::read_to_string(process.join("comm")).is_ok_and(|name| name.trim() == "java");
+        folder(&instances, &fs::read_link(process.join("cwd")).ok().filter(|_| java)?)
+    });
+    folders.filter_map(|folder| Some((folder.clone(), read(&instances, &root.join("icons"), &folder)?))).max_by_key(|(_, instance)| instance.last_played)
+}
+
+/// The folder, of those in `instances`, that `dir` is in.
+fn folder(instances: &Path, dir: &Path) -> Option<String> {
+    Some(dir.strip_prefix(instances).ok()?.components().next()?.as_os_str().to_str()?.to_string())
+}
+
+/// Where Prism Launcher keeps its instances.
+fn instances(root: &Path) -> PathBuf {
     let settings = read_text(&root.join("prismlauncher.cfg")).unwrap_or_default();
     let dir = value(&settings, "InstanceDir").filter(|dir| !dir.is_empty()).unwrap_or("instances");
     // An absolute one stands as it is.
-    read(&root.join(dir), &root.join("icons"), folder)
+    root.join(dir)
 }
 
 /// The instance a command line's options start: `--launch <folder>`, or `-l`.
@@ -77,6 +103,7 @@ fn read(instances: &Path, icons: &Path, folder: &str) -> Option<Instance> {
         named.into_iter().find(|path| path.is_file())
     });
     Some(Instance {
+        name: value(&settings, "name").filter(|name| !name.is_empty()).unwrap_or(folder).to_string(),
         last_played: number("lastLaunchTime") / 1000,
         minutes: number("totalTimePlayed") / 60,
         icon: chosen.or_else(|| game.map(|game| game.join("icon.png")).filter(|path| path.is_file())),
@@ -198,9 +225,12 @@ mod tests {
         }
         let look = |folder: &str| read(&dir.join("instances"), &dir.join("icons"), folder);
         assert_eq!(look("Pack"), None);
-        fs::write(dir.join("instances/Pack/instance.cfg"), "[General]\niconKey=default\nlastLaunchTime=1797649964705\nlastTimePlayed=18807\ntotalTimePlayed=23067\n").unwrap();
+        fs::write(dir.join("instances/Pack/instance.cfg"), "[General]\nname=My Pack\niconKey=default\nlastLaunchTime=1797649964705\nlastTimePlayed=18807\ntotalTimePlayed=23067\n").unwrap();
         let bare = look("Pack").unwrap();
-        assert_eq!((bare.last_played, bare.minutes), (1797649964, 384));
+        assert_eq!((bare.name.as_str(), bare.last_played, bare.minutes), ("My Pack", 1797649964, 384));
+        // The one a running Java belongs to.
+        assert_eq!(folder(&dir.join("instances"), &game).as_deref(), Some("Pack"));
+        assert_eq!(folder(&dir.join("instances"), &dir), None);
         assert_eq!((bare.icon, bare.hero, bare.logo), (None, None, None));
         // Its own icon, and its newest screenshot.
         for file in ["icon.png", "screenshots/2026-12-01_20.00.00.png", "screenshots/2026-12-13_23.48.01.png"] {
