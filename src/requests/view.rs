@@ -68,7 +68,9 @@ pub(super) fn state_tone(state: State) -> u32 {
 }
 
 impl Requests {
-    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<AnyElement> {
+    /// The page, and how much of it is there: under 1 while it comes and
+    /// goes, over what it was opened from.
+    pub fn view(&mut self, window: &mut Window, k: f32, dx: f32, dy: f32, clock: String) -> Option<(AnyElement, f32)> {
         if self.is_gone() {
             return None;
         }
@@ -133,7 +135,7 @@ impl Requests {
             page = page.child(self.title_view(title, front == Some(title.id), k, dx, dy));
         }
         let page = page.children(self.popup_view(k, dx, dy, hue));
-        Some(page.into_any_element())
+        Some((page.into_any_element(), shown))
     }
 
     fn tabs_view(&self, k: f32, dx: f32, dy: f32) -> Div {
