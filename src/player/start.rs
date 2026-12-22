@@ -7,6 +7,8 @@ use super::*;
 /// gets out of the way anyway: a video that plays but never reports (its
 /// control socket did not open) must not stay covered.
 pub(super) const START_CARD_FOR: Duration = Duration::from_secs(20);
+/// A press of A so soon after the first picture was made before it came.
+const JUST_PLAYED: Duration = Duration::from_millis(500);
 /// A video still starting after this long is probably a slow stream, and the
 /// card says so.
 const SLOW_AFTER: Duration = Duration::from_secs(8);
@@ -57,6 +59,10 @@ impl Start {
     /// Taking long enough for a word about it.
     pub(super) fn slow_at(&self, now: Instant) -> bool {
         !self.cancelled && now.saturating_duration_since(self.since) >= SLOW_AFTER
+    }
+
+    pub(super) fn just_played(&self, now: Instant) -> bool {
+        self.playing.is_some_and(|at| now.saturating_duration_since(at) < JUST_PLAYED)
     }
 
     /// mpv has reported its first position: the card goes.

@@ -96,7 +96,7 @@ impl Home {
         match &self.jellyfin_poke {
             Some(poke) => {
                 let _ = poke.try_send(());
-                self.notify("Jellyfin isn't answering yet", "Trying again now", YELLOW);
+                self.notify("Jellyfin is not answering yet", "Trying again now", YELLOW);
             }
             None => self.notify("Not signed in to Jellyfin", "A on Connect Jellyfin signs in", YELLOW),
         }

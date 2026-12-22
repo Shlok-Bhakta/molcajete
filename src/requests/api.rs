@@ -374,10 +374,13 @@ mod unreachable_tests {
 }
 
 /// No answer from `server`, in words for the TV: which it was is said
-/// around it, where it should be is what may need putting right.
+/// around it, where it should be is what may need putting right. (Not for
+/// one on this machine, which is only down or still starting.)
 pub fn no_answer(server: &Server, error: ureq::Error) -> String {
     let at = server.url.split_once("://").map_or(server.url.as_str(), |(_, at)| at).trim_end_matches('/');
+    let here = ["localhost", "127.0.0.1"].contains(&at.split([':', '/']).next().unwrap_or_default());
     match error {
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound if here => "No answer".into(),
         ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => format!("No answer from {at}"),
         other => redact(&format!("Could not ask {at}: {other}"), &server.key),
     }

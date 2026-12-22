@@ -9,15 +9,36 @@ use crate::trash;
 /// How long Jellyfin is given to look through the show or library again
 /// before the shelves are read once more.
 const JELLYFIN_CATCHES_UP: Duration = Duration::from_secs(5);
+/// How long something takes before it is said to be on its way.
+const SLOW: Duration = Duration::from_millis(1200);
 /// When a streamed version is usually in the library, to read it again.
 const NEW_VERSION_IN: Duration = Duration::from_secs(90);
 
 impl Home {
     pub(super) fn trash_media(&mut self, session: Session, ask: trash::Ask) {
-        let events = self.events.clone();
-        let _ = std::thread::Builder::new().name("trash-put".into()).spawn(move || {
+        self.do_apart("trash-put", ("Moving it to the trash…", ask.title.clone()), move || {
             let result = trash::throw_away(&session, &ask).map(|entry| entry.name());
-            let _ = events.unbounded_send(Event::Trashed(Box::new(ask), result));
+            Event::Trashed(Box::new(ask), result)
+        });
+    }
+
+    /// Does `work` on a thread of its own, whose outcome is its event. Where
+    /// it takes its time (a Jellyfin that does not answer is waited for),
+    /// `said` is, meanwhile.
+    pub(super) fn do_apart(&self, name: &str, said: (&'static str, String), work: impl FnOnce() -> Event + Send + 'static) {
+        let (events, slow) = (self.events.clone(), self.events.clone());
+        let done = Arc::new(AtomicBool::new(false));
+        let is_done = done.clone();
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let event = work();
+            done.store(true, Ordering::Relaxed);
+            let _ = events.unbounded_send(event);
+        });
+        std::thread::spawn(move || {
+            std::thread::sleep(SLOW);
+            if !is_done.load(Ordering::Relaxed) {
+                let _ = slow.unbounded_send(Event::Slow(said.0, said.1));
+            }
         });
     }
 

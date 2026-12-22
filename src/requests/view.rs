@@ -28,7 +28,12 @@ const LIST_LEFT: f32 = 110.;
 const LIST_TOP: f32 = 264.;
 const TAB_ROW: f32 = 72.;
 pub(super) const PANEL_LEFT: f32 = 600.;
-const PANEL_RIGHT: f32 = 1824.;
+
+/// The panel's right edge.
+fn panel_right() -> f32 {
+    crate::windows::right_edge(1824.)
+}
+
 pub(super) const TITLE_TOP: f32 = 80.;
 const BODY_TOP: f32 = 196.;
 /// Requests on screen at once.
@@ -117,7 +122,7 @@ impl Requests {
                             .absolute()
                             .left(u(PANEL_LEFT + dx + (1. - shown) * 40.))
                             .top(u(BODY_TOP + dy + (1. - changed) * 24.))
-                            .w(u(PANEL_RIGHT - PANEL_LEFT))
+                            .w(u(panel_right() - PANEL_LEFT))
                             .opacity(0.3 + 0.7 * changed)
                             .child(body),
                     )
@@ -270,7 +275,7 @@ impl Requests {
                             .child(div().flex_none().text_size(u(30.)).text_color(color(tone, 0.9)).child(words)),
                     )
                     .child(div().text_size(u(26.)).text_color(color(TEXT, 0.45)).truncate().child(sub.join("  ·  ")))
-                    .children(progress.filter(|progress| progress.size > 0).map(|progress| div().mt(u(8.)).child(bar(progress.done(), PANEL_RIGHT - PANEL_LEFT - 100., tone, k)))),
+                    .children(progress.filter(|progress| progress.size > 0).map(|progress| div().mt(u(8.)).child(bar(progress.done(), panel_right() - PANEL_LEFT - 100., tone, k)))),
             )
     }
 
@@ -382,7 +387,7 @@ impl Requests {
             .absolute()
             .left(u(PANEL_LEFT + dx))
             .top(u(968. + dy))
-            .w(u(PANEL_RIGHT - PANEL_LEFT))
+            .w(u(panel_right() - PANEL_LEFT))
             .flex()
             .justify_between()
             .items_center()
@@ -395,11 +400,11 @@ impl Requests {
         let u = |x: f32| px(x * k);
         let shown = ease(self.popup_at, POPUP_TIME);
         let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.94 * shown));
-        let (top, width) = (110., 1100.);
+        let (top, width): (f32, f32) = (110., 1100.);
         let card = div()
             .absolute()
             .top(u(top + dy + (1. - shown) * 28.))
-            .left(u((1920. - width) / 2. + dx))
+            .left(u(((1920. - width) / 2.).min(crate::windows::right_edge(1920.) - width) + dx))
             .w(u(width))
             .px(u(52.))
             .py(u(44.))
@@ -432,12 +437,12 @@ impl Requests {
             TextFor::Url(service) => (
                 format!("{} address", service.name()),
                 false,
-                format!("Leave it empty for {} or MOLCAJETE_{}_URL.", service.default_url(), service.name().to_uppercase()),
+                format!("Leave it empty for {}.", service.default_url()),
             ),
             TextFor::Key(service) => (
                 format!("{} API key", service.name()),
                 true,
-                format!("Find it in {}'s settings. Leave it empty to use MOLCAJETE_{}_KEY.", service.name(), service.name().to_uppercase()),
+                format!("Find it in {}'s settings.", service.name()),
             ),
         };
         let caret_on = (self.popup_at.elapsed().as_millis() / 530).is_multiple_of(2);

@@ -199,7 +199,12 @@ impl Detail {
         let facts = facts.opacity(arrived);
 
         let overview = details.map(|details| details.overview.clone()).filter(|text| !text.is_empty());
-        let message = self.failed.as_ref().filter(|_| self.details.is_none()).map(|error| format!("Could not read the details: {error}"));
+        let message = match (&self.failed, details) {
+            (_, Some(_)) => None,
+            (Some(error), None) => Some(format!("Could not read the details: {error}  ·  trying again")),
+            // Normally there at once. (A show says that its episodes are loading.)
+            (None, None) => (!series && self.opened_at.elapsed() >= Duration::from_secs(1)).then(|| "Reading…".to_string()),
+        };
         // A show's words share the page with its episodes; a movie has room
         // for all of nearly any description.
         let words = div()

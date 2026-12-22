@@ -60,6 +60,22 @@ pub struct Snapshot {
 /// The home screen's own video is given it too, while it is in the corner.
 pub const SMALL: &str = "Picture in picture";
 
+/// Whether one is in the corner, over everything (labwc's region "corner").
+static CORNER_TAKEN: AtomicBool = AtomicBool::new(false);
+
+pub fn take_corner(taken: bool) {
+    CORNER_TAKEN.store(taken, Ordering::Relaxed);
+}
+
+/// How far to the right a page, a panel or a question may go: `most`, unless
+/// a small video is in the corner. Then they stay beside it.
+pub fn right_edge(most: f32) -> f32 {
+    if CORNER_TAKEN.load(Ordering::Relaxed) { most.min(BESIDE_CORNER) } else { most }
+}
+
+/// The corner starts 65% of the way across.
+const BESIDE_CORNER: f32 = 1920. * 0.65 - 34.;
+
 fn is_small(app_id: &str, title: &str) -> bool {
     app_id.is_empty() && title == SMALL
 }
@@ -124,6 +140,14 @@ impl Snapshot {
 
     pub fn player_in_front(&self) -> bool {
         self.active.as_ref().is_some_and(|window| window.app_id == crate::jellyfin::PLAYER_APP_ID)
+    }
+
+    /// The window that has just opened (it was not there `before`) over the
+    /// home screen's video, which was in front, if one has.
+    pub fn over_the_video(&self, before: &Snapshot) -> Option<&Window> {
+        let is_new = |window: &Window| self.windows.iter().zip(&self.ids).any(|(other, id)| other == window && !before.ids.contains(id));
+        let others = [&self.active, &self.top].into_iter().flatten().filter(|window| ![HOME_APP_ID, crate::jellyfin::PLAYER_APP_ID].contains(&window.app_id.as_str()));
+        others.filter(|_| before.player_in_front()).find(|window| is_new(window))
     }
 
     /// True when nothing else covers the home screen: it has the focus (or
@@ -439,8 +463,9 @@ fn window(toplevel: &crate::toplevel::Toplevel) -> Window {
 /// does again: that one is on its way out of the corner, to be watched.
 #[derive(Default)]
 struct Under {
-    /// The window last in front, the picture aside.
-    active: Option<u64>,
+    /// The windows that have been in front, the last one first. More than
+    /// one, since that may be the video itself, before it was small.
+    active: Vec<u64>,
     /// When it was last given the focus back.
     returned: Option<Instant>,
 }
@@ -453,12 +478,15 @@ impl Under {
         let mut back_to = None;
         let mut others: Vec<_> = windows.iter().filter(|toplevel| !in_corner(toplevel)).cloned().collect();
         if let Some(active) = others.iter().find(|toplevel| toplevel.active) {
-            self.active = Some(active.id);
+            let id = active.id;
+            self.active.retain(|other| *other != id && windows.iter().any(|toplevel| toplevel.id == *other));
+            self.active.insert(0, id);
         } else if windows.iter().any(|toplevel| in_corner(toplevel) && toplevel.active && !toplevel.fullscreen)
             // Put away on purpose, it stays so (the home screen, as the
             // desktop starts).
-            && let Some(before) = others.iter_mut().find(|toplevel| Some(toplevel.id) == self.active && !toplevel.minimized)
+            && let Some(at) = self.active.iter().find_map(|id| others.iter().position(|toplevel| toplevel.id == *id && !toplevel.minimized))
         {
+            let before = &mut others[at];
             before.active = true;
             if self.returned.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                 self.returned = Some(Instant::now());
@@ -1249,6 +1277,29 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_opens_over_the_video_is_told_apart() {
+        let window = |app_id: &str| Window { app_id: app_id.into(), title: "It".into(), game: None };
+        let look = |open: &[(&str, u64)], active: &str, top: &str| Snapshot {
+            windows: open.iter().map(|(app_id, _)| window(app_id)).collect(),
+            ids: open.iter().map(|(_, id)| *id).collect(),
+            active: Some(window(active)),
+            top: Some(window(top)),
+            ..Default::default()
+        };
+        let before = look(&[(HOME_APP_ID, 1), ("mpv", 2), ("gimp", 3)], "mpv", "mpv");
+        let open = [(HOME_APP_ID, 1), ("mpv", 2), ("gimp", 3), ("slow", 4)];
+        assert_eq!(look(&open, "slow", "slow").over_the_video(&before), Some(&window("slow")));
+        // A game that covers it without taking the focus.
+        assert_eq!(look(&open, "mpv", "slow").over_the_video(&before), Some(&window("slow")));
+        // Opened behind it; one that was open, gone back to; the home screen.
+        assert_eq!(look(&open, "mpv", "mpv").over_the_video(&before), None);
+        assert_eq!(look(&open, "gimp", "gimp").over_the_video(&before), None);
+        assert_eq!(look(&open, HOME_APP_ID, HOME_APP_ID).over_the_video(&before), None);
+        // Not over a video.
+        assert_eq!(look(&open, "slow", "slow").over_the_video(&look(&open[..2], HOME_APP_ID, HOME_APP_ID)), None);
+    }
+
+    #[test]
     fn a_picture_in_picture_is_no_window_of_the_tvs() {
         let picture = |active: bool| Toplevel { title: "Picture in picture".into(), ..toplevel(9, "", active, false) };
         let mut under = super::Under::default();
@@ -1263,7 +1314,7 @@ mod tests {
         assert_eq!(under.see(&look).2, None);
         assert!(others[0].active && !others[1].active);
         // The home screen minimized, for the desktop: left so.
-        let mut under = super::Under { active: Some(1), returned: None };
+        let mut under = super::Under { active: vec![1], returned: None };
         assert_eq!(under.see(&[toplevel(1, HOME_APP_ID, false, true), picture(true)]).2, None);
         // Without it, nothing is made active that is not.
         let (_, others, back_to) = under.see(&[toplevel(1, HOME_APP_ID, false, false), picture(false)]);
@@ -1300,8 +1351,18 @@ mod tests {
         under.see(&[toplevel(1, HOME_APP_ID, true, false), Toplevel { active: false, ..video(super::SMALL) }]);
         let clicked = [toplevel(1, HOME_APP_ID, false, false), video(super::SMALL)];
         assert_eq!(under.see(&clicked).2, Some(Match::app(HOME_APP_ID)));
+        // Shrunk over another window, which had the focus before it: that
+        // one gets it, not one put away since.
+        let (home, foot) = (toplevel(1, HOME_APP_ID, false, true), |active| toplevel(2, "foot", active, false));
+        let mut under = super::Under::default();
+        under.see(&[toplevel(1, HOME_APP_ID, true, false)]);
+        under.see(&[home.clone(), foot(true), Toplevel { active: false, ..video("Frieren - mpv") }]);
+        under.see(&[home.clone(), foot(false), video("Frieren - mpv")]);
+        let (_, others, back_to) = under.see(&[home, foot(false), video(super::SMALL)]);
+        assert_eq!(back_to, Some(Match::titled("foot", "")));
+        assert!(others[1].active && !others[0].active);
         // Full screen again, it keeps it.
-        let mut under = super::Under { active: Some(1), returned: None };
+        let mut under = super::Under { active: vec![1], returned: None };
         let whole = [toplevel(1, HOME_APP_ID, false, false), Toplevel { fullscreen: true, ..video(super::SMALL) }];
         assert_eq!(under.see(&whole).2, None);
     }

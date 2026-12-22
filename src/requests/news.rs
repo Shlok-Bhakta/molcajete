@@ -3,6 +3,26 @@
 
 use super::*;
 
+impl Update {
+    /// How something asked for here turned out, for a notice once the page
+    /// that would say it is gone: the title, the detail, and whether it went
+    /// wrong. None for what only the page is about.
+    pub fn told(&self) -> Option<(String, String, bool)> {
+        let (went_well, not, title, result) = match self {
+            Update::Requested(_, _, title, true, result) => ("In a minute or so it is ready to play", "Could not ask for it", title, result),
+            Update::Requested(_, _, title, false, result) => ("Asked for", "Could not ask for it", title, result),
+            Update::Decided(_, _, title, true, result) => ("Approved", "Could not approve it", title, result),
+            Update::Decided(_, _, title, false, result) => ("Declined", "Could not decline it", title, result),
+            Update::TrashDone(text, error) => return Some((text.clone(), String::new(), *error)),
+            _ => return None,
+        };
+        Some(match result {
+            Ok(()) => (title.clone(), went_well.to_string(), false),
+            Err(error) => (title.clone(), format!("{not}: {error}"), true),
+        })
+    }
+}
+
 impl Requests {
     pub fn update(&mut self, update: Update) -> Outcome {
         match update {

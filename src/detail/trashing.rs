@@ -167,6 +167,7 @@ impl Detail {
         // An episode not in the library: A watches it, streamed, once it is out.
         let missing = self.current_episodes().get(self.episode).and_then(|episode| episode.missing).filter(|_| self.row == Row::Episodes);
         match (self.row, missing) {
+            (Row::Buttons, _) if self.buttons().is_empty() => {}
             (Row::Buttons, _) => hints.push((&[Pad::A], "choose")),
             (Row::Seasons, _) => hints.push((&[Pad::LeftRight], "season")),
             (Row::Episodes, Some(missing)) if self.missing_is_out(&missing) => hints.push((&[Pad::A], "watch")),

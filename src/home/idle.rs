@@ -80,6 +80,17 @@ impl Home {
         if self.shelves_in_front() { self.last_input.elapsed() } else { Duration::ZERO }
     }
 
+    /// Whether the shelves were dimmed. A press then only wakes them, as
+    /// everywhere else (rest.rs): they show another picture than the focused
+    /// tile's, and nobody means to start what they cannot see.
+    pub(super) fn shelves_woken(&mut self) -> bool {
+        let dimmed = self.idle_for() >= waits().dim;
+        if dimmed {
+            self.last_input = Instant::now();
+        }
+        dimmed
+    }
+
     /// Whether the shelves are what is seen, with no page or window over
     /// them (which rest.rs looks after).
     pub(super) fn shelves_in_front(&self) -> bool {

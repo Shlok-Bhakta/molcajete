@@ -31,7 +31,12 @@ const LIST_LEFT: f32 = 110.;
 const SECTION_ROW: f32 = 64.;
 /// The panel of rows.
 const PANEL_LEFT: f32 = 600.;
-const PANEL_RIGHT: f32 = 1824.;
+
+/// The panel's right edge.
+fn panel_right() -> f32 {
+    crate::windows::right_edge(1824.)
+}
+
 const TITLE_TOP: f32 = 92.;
 const ROWS_TOP: f32 = 236.;
 /// How far a row sits in under the one it belongs to.
@@ -146,7 +151,7 @@ impl Settings {
             let mut y = 0.;
             // The list reaches 60 left of the rows, so the focus mark there is
             // not cut off.
-            let width = PANEL_RIGHT - PANEL_LEFT;
+            let width = panel_right() - PANEL_LEFT;
             let mut list = div().relative().ml(u(-60.)).w(u(width + 60.)).h(u(ROWS_ROOM)).overflow_hidden();
             let mut below = 0;
             for (index, row) in rows.iter().enumerate() {
@@ -179,7 +184,7 @@ impl Settings {
             .absolute()
             .left(u(PANEL_LEFT + dx))
             .top(u(ROWS_TOP + dy + (1. - changed) * 24.))
-            .w(u(PANEL_RIGHT - PANEL_LEFT))
+            .w(u(panel_right() - PANEL_LEFT))
             .opacity(0.3 + 0.7 * changed)
             .child(body);
         div().absolute().top_0().left_0().size_full().child(title).child(rows)
@@ -196,7 +201,10 @@ impl Settings {
         let latest = history.latest().copied().unwrap_or_default();
         let percent = |value: Option<f32>| value.map_or("–".to_string(), |value| format!("{:.0}%", value * 100.));
         let degrees = |value: Option<f32>| value.map_or("–".to_string(), |value| format!("{value:.0}°"));
-        let (w, h, gap) = (596., 212., 28.);
+        // Beside a small video in the corner, lower ones: the first two leave
+        // it their right half.
+        let beside = panel_right() < 1824.;
+        let (w, h, gap) = (596., if beside { 150. } else { 212. }, 28.);
         let peak = |pick: &dyn Fn(&stats::Sample) -> Option<f32>| history.samples.iter().filter_map(pick).fold(0., f32::max);
         let net_peak = peak(&|s| s.down).max(peak(&|s| s.up));
         let net_top = stats::nice_ceiling(net_peak, 125_000.);
@@ -259,8 +267,11 @@ impl Settings {
             ),
         ];
         let mut grid = div().flex().flex_wrap().gap(u(gap)).w(u(w * 2. + gap));
-        for card in cards {
+        for (index, card) in cards.into_iter().enumerate() {
             grid = grid.child(card);
+            if beside && index < 2 {
+                grid = grid.child(div().w(u(w)).h(u(h)));
+            }
         }
         let note = if history.samples.len() < 2 { "Measuring…" } else { "The last two minutes" };
         div()
@@ -305,7 +316,7 @@ impl Settings {
             .absolute()
             .left(u(PANEL_LEFT + dx))
             .top(u(968. + dy))
-            .w(u(PANEL_RIGHT - PANEL_LEFT))
+            .w(u(panel_right() - PANEL_LEFT))
             .flex()
             .justify_between()
             .items_center()
@@ -327,7 +338,7 @@ impl Settings {
         let darkness = if matches!(popup, Popup::Text { .. }) { 0.94 } else { 0.8 };
         let backdrop = div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(darkness * shown));
         // Text boxes sit high, above the keyboard.
-        let (top, width) = match popup {
+        let (top, width): (f32, f32) = match popup {
             Popup::Text { .. } => (110., 1000.),
             Popup::List { .. } => (210., 760.),
             Popup::Phones { .. } => (230., 1180.),
@@ -336,7 +347,7 @@ impl Settings {
         let card = div()
             .absolute()
             .top(u(top + dy + (1. - shown) * 28.))
-            .left(u((1920. - width) / 2. + dx))
+            .left(u(((1920. - width) / 2.).min(crate::windows::right_edge(1920.) - width) + dx))
             .w(u(width))
             .px(u(52.))
             .py(u(44.))

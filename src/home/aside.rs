@@ -53,6 +53,8 @@ impl Home {
         };
         self.aside.take_if(|aside| aside.playback != playback);
         let Ok((starting, in_front)) = handle.read(cx).map(|view| (view.starting(), view.in_front)) else { return };
+        // Out of the corner to wait, it may have the focus for a moment.
+        let in_front = in_front && self.corner != Some(small_video::Corner::Growing { front: false });
         let elsewhere = !self.screen.player_in_front() && (self.screen.active.is_some() || windows::DESKTOP.load(Ordering::Relaxed));
         match step(self.aside.as_ref().map(|aside| aside.since.elapsed()), starting, in_front, elsewhere, self.corner.is_some()) {
             Step::Nothing => {}
@@ -65,6 +67,25 @@ impl Home {
             }
             Step::Close => self.close_aside(cx),
         }
+    }
+
+    /// An app or a game still on its way as the video was started, whose
+    /// window (`late`) lands on it now: it stays behind, with its tile on
+    /// the Home row, and the video plays on. Whether it was one.
+    pub(super) fn leave_behind(&mut self, late: &windows::Window, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = self.player.filter(|_| self.video_asked == self.launches && !self.on_desktop() && self.corner.is_none()) else { return false };
+        windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
+        let name = self.shelves.iter().flat_map(|shelf| &shelf.items).find(|item| item.window.as_ref().is_some_and(|find| find.finds(late))).map(|item| item.title.clone());
+        let name = name.or_else(|| Some(late.title.clone()).filter(|title| !title.is_empty())).unwrap_or_else(|| "An app".into());
+        let _ = handle.update(cx, |view, _, cx| {
+            view.say(format!("{name} is open, behind this"));
+            view.show();
+            cx.notify();
+        });
+        self.settle_opening();
+        self.place_running_games(true);
+        cx.notify();
+        true
     }
 
     /// Something else is in front of the video, or is about to be: it waits,
@@ -81,6 +102,7 @@ impl Home {
         let Ok((mut media, position, duration, was_paused)) = handle.read(cx).map(|view| (view.media.clone(), view.position, view.duration, view.paused)) else {
             return;
         };
+        self.lend_pictures(&mut media);
         if duration > 0. {
             media.progress = Some((position / duration).clamp(0., 1.) as f32);
         }
@@ -103,10 +125,24 @@ impl Home {
 
     /// The tile for the video that waits.
     pub(super) fn aside_tile(&self) -> Option<Item> {
-        let media = self.aside.as_ref()?.media.clone();
+        let mut media = self.aside.as_ref()?.media.clone();
+        self.lend_pictures(&mut media);
         // What it is, without the time that was left when it started.
         let line = media.which().to_string();
         Some(Item { line, window: Some(windows::Match::app(jellyfin::PLAYER_APP_ID)), ..library::media_item(media) })
+    }
+
+    /// What was started from a page came without its pictures, read there
+    /// apart: those of the tile that led to it.
+    fn lend_pictures(&self, media: &mut jellyfin::Media) {
+        let shelved = self.shelves.iter().flat_map(|shelf| &shelf.items).filter_map(|item| item.media.as_ref());
+        for same in shelved.chain(self.detail.as_ref().map(Detail::opened)).filter(|same| same.id == media.id) {
+            for (to, from) in [(&mut media.tile, &same.tile), (&mut media.hero, &same.hero)] {
+                if to.is_none() {
+                    to.clone_from(from);
+                }
+            }
+        }
     }
 
     /// Whether this tile is of the video that waits.
@@ -129,6 +165,7 @@ impl Home {
             aside.paused = true;
         }
         self.stay_home = None;
+        self.video_asked = self.launches;
         if self.corner.is_some() {
             return self.grow_video(true, cx);
         }

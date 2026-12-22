@@ -120,6 +120,8 @@ impl SleepTimer {
     pub fn words(&self) -> String {
         match self.video.filter(|_| self.after) {
             Some(video) => format!("After this {video}"),
+            // The last minute, with nobody here or after a video.
+            None if self.ends.is_some() && self.choice == 0 => "In a minute".into(),
             None => choice_words(self.choice()),
         }
     }
@@ -461,7 +463,7 @@ mod tests {
         let start = Instant::now();
         let mut timer = SleepTimer::default();
         timer.leave(start);
-        assert!(timer.left_alone() && timer.choice() == 0);
+        assert!(timer.left_alone() && timer.choice() == 0 && timer.words() == "In a minute");
         assert_eq!(timer.tick(start), Step::Warn);
         assert!(timer.snooze(start + secs(5)));
         assert_eq!((timer.left(start + secs(5)), timer.left_alone()), (None, false));

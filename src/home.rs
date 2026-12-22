@@ -372,6 +372,9 @@ pub struct Home {
     /// How many handoffs there have been (`hand_over`): an app's failure to
     /// start only undoes the latest.
     launches: u64,
+    /// `launches` as the video was asked for: with none since, a window that
+    /// opens over it was asked for before (aside.rs).
+    video_asked: u64,
     /// A Steam game's start waiting on its last run (apps.rs).
     steam: apps::SteamPending,
     /// Whether the press being handled came from a keyboard; whether Enter
@@ -493,6 +496,8 @@ enum Event {
     /// What a details page asked to put in the trash, and how it went: its
     /// name, or why not (trashing.rs).
     Trashed(Box<crate::trash::Ask>, Result<String, String>),
+    /// Something asked for that takes its time (`do_apart`): what to say.
+    Slow(&'static str, String),
     /// Something was marked watched or not, or why it could not be
     /// (tile_menu.rs).
     Marked(Box<jellyfin::Mark>, Result<(), String>),
@@ -708,6 +713,7 @@ impl Home {
             reports_pending: None,
             sleep_answer: Arc::new(AtomicU8::new(quick::SLEEP_ASKING)),
             launches: 0,
+            video_asked: 0,
             steam: Default::default(),
             from_keys: false,
             enter_down: false,

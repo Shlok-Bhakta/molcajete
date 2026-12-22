@@ -338,6 +338,9 @@ pub enum PlayerEvent {
     /// Handed to the spare mpv, whose window waits minimized: it has to be
     /// brought forward. Sent before the video's first position.
     Minimized,
+    /// The picture was clicked with the mouse. (While it has the whole
+    /// screen the controls over it take the clicks.)
+    Clicked,
 }
 
 /// The preview frame for a moment in a video, cut from Jellyfin's preview
@@ -617,6 +620,9 @@ fn mpv_args(socket: &std::path::Path, spare: bool) -> Vec<String> {
         // under a mouse left lying: it showed for a moment as each video
         // started, under ours.
         "--script-opts-append=osc-minmousemove=2",
+        // Small in the corner it stays where it was put: dragged from there
+        // it could not be made whole again.
+        "--window-dragging=no",
     ]
     .into_iter()
     .map(String::from)
@@ -701,8 +707,9 @@ fn reap(
 }
 
 /// Waits for mpv's control socket, giving up if it has exited, and asks it
-/// for what the controls follow. Tried at once: a quick mpv is not kept
-/// waiting for a first sleep. Returns the half the reader reads.
+/// for what the controls follow, and to say when it is clicked (twice would
+/// put it out of full screen, with no way back). Tried at once: a quick mpv
+/// is not kept waiting for a first sleep. Returns the half the reader reads.
 fn connect(mpv: &Mpv, socket: &std::path::Path, gone: &std::sync::atomic::AtomicBool) -> Option<UnixStream> {
     let asked = Instant::now();
     let stream = loop {
@@ -717,7 +724,8 @@ fn connect(mpv: &Mpv, socket: &std::path::Path, gone: &std::sync::atomic::Atomic
     let mut out = stream.try_clone().ok()?;
     let _ = out.write_all(
         b"{\"command\":[\"observe_property\",1,\"time-pos\"]}\n{\"command\":[\"observe_property\",2,\"pause\"]}\n{\"command\":[\"observe_property\",3,\"duration\"]}\n\
-          {\"command\":[\"observe_property\",4,\"track-list\"]}\n{\"command\":[\"observe_property\",5,\"paused-for-cache\"]}\n{\"command\":[\"observe_property\",6,\"seeking\"]}\n",
+          {\"command\":[\"observe_property\",4,\"track-list\"]}\n{\"command\":[\"observe_property\",5,\"paused-for-cache\"]}\n{\"command\":[\"observe_property\",6,\"seeking\"]}\n\
+          {\"command\":[\"keybind\",\"MBTN_LEFT\",\"script-message clicked\"]}\n{\"command\":[\"keybind\",\"MBTN_LEFT_DBL\",\"ignore\"]}\n",
     );
     // An mpv that stops reading must not hold up whoever writes to it.
     let _ = out.set_write_timeout(Some(WRITE_WAIT));

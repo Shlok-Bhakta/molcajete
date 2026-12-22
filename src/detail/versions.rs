@@ -333,7 +333,7 @@ pub(crate) fn side_panel(width: f32, title: &str, sub: Option<String>, rows: Vec
     let panel = div()
         .absolute()
         .top(u(64.))
-        .right(u(72. - (1. - shown) * 80.))
+        .right(u(1920. - crate::windows::right_edge(1920. - 72.) - (1. - shown) * 80.))
         .w(u(width))
         .h(u(952.))
         .px(u(56.))
