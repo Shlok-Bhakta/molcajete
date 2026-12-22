@@ -106,8 +106,13 @@ impl Requests {
             (false, _) => Vec::new(),
             (true, Row::Seasons) if page.stream.is_some() => vec![(&[Pad::A], "tick to download"), (&[Pad::UpDown], "episodes"), BACK],
             (true, Row::Seasons) => vec![(&[Pad::A], "tick or untick"), BACK],
-            (true, Row::Episodes) if !page.similar.is_empty() => vec![(&[Pad::A], "watch"), (&[Pad::UpDown], "more like this"), BACK],
-            (true, Row::Episodes) => vec![(&[Pad::A], "watch"), BACK],
+            (true, Row::Episodes) => {
+                // One that is not out yet cannot be watched.
+                let out = page.episode_list().get(page.episode).is_some_and(|episode| episode.out(&discover::today()));
+                let watch = (out && page.stream.is_some()).then_some((&[Pad::A][..], "watch"));
+                let more = (!page.similar.is_empty()).then_some((&[Pad::UpDown][..], "more like this"));
+                watch.into_iter().chain(more).chain([BACK]).collect()
+            }
             (true, Row::Like) => vec![(&[Pad::A], "open"), BACK],
             (true, Row::Buttons) if buttons.is_empty() => vec![BACK],
             (true, Row::Buttons) => vec![(&[Pad::A], "choose"), BACK],
@@ -214,8 +219,8 @@ impl Requests {
         });
         let out = info.release.as_ref().map(|date| discover::date_words(date));
         let sentence = match (state, &progress, &out) {
-            (State::New, _, Some(date)) => format!("Comes out {date}. Asked for now, it downloads once it is out."),
-            (State::New, _, None) => String::new(),
+            (State::New | State::Gone, _, Some(date)) => format!("Comes out {date}. Asked for now, it downloads once it is out."),
+            (State::New | State::Gone, _, None) => String::new(),
             (State::Pending, _, _) => "Waiting to be approved".into(),
             (State::Processing, Some(progress), _) => progress.words(),
             (State::Processing, None, Some(date)) => format!("It downloads once it is out, {date}"),
@@ -290,7 +295,8 @@ impl Requests {
         });
         div()
             .relative()
-            .w(u(SEASON_STEP * SEASONS_ACROSS as f32 + 60.))
+            // To the edge of the screen, as the rows under it.
+            .w(u(1920. - LEFT + 40.))
             .h(u(68.))
             .overflow_hidden()
             .child(div().absolute().top_0().left(u((start as f32 - scroll) * SEASON_STEP)).flex().gap(u(SEASON_STEP - SEASON_W)).children(pills))
@@ -445,13 +451,14 @@ fn season_pill(season: &Season, chosen: bool, focused: bool, k: f32) -> Div {
         div()
             .flex_none()
             .size(u(22.))
-            .rounded_full()
+            // Square: any number can be ticked.
+            .rounded(u(7.))
             .border_2()
             .border_color(if chosen { rgb(LAVENDER).into() } else { color(TEXT, 0.35) })
             .flex()
             .items_center()
             .justify_center()
-            .child(div().size(u(10.)).rounded_full().bg(if chosen { rgb(LAVENDER).into() } else { hsla(0., 0., 0., 0.) }))
+            .child(div().size(u(10.)).rounded(u(3.)).bg(if chosen { rgb(LAVENDER).into() } else { hsla(0., 0., 0., 0.) }))
     });
     div()
         .flex_none()

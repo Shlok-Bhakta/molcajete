@@ -831,7 +831,7 @@ pub fn request_item(found: crate::requests::api::Found, tile: Option<PathBuf>) -
 fn request_words(state: crate::requests::api::State) -> &'static str {
     use crate::requests::api::State;
     match state {
-        State::New | State::Declined | State::Failed => "Stream or ask for it",
+        State::New | State::Declined | State::Failed | State::Gone => "Stream or ask for it",
         State::Pending => "Asked for, waiting for approval",
         State::Processing => "On its way",
         State::Partial => "Partly here",

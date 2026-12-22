@@ -28,7 +28,6 @@ const GREEN: u32 = 0xa6e3a1;
 /// The list of sections: its left edge, where the focused one sits, and
 /// the height of each.
 const LIST_LEFT: f32 = 110.;
-const LIST_MIDDLE: f32 = 508.;
 const SECTION_ROW: f32 = 64.;
 /// The panel of rows.
 const PANEL_LEFT: f32 = 600.;
@@ -75,7 +74,7 @@ impl Settings {
             .child(
                 div()
                     .absolute()
-                    .top(u(TITLE_TOP + 26. + dy))
+                    .top(u(crate::home::CLOCK_TOP + dy))
                     .right(u(96. - dx))
                     .text_size(u(40.))
                     .text_color(rgb(SUBTEXT))
@@ -93,14 +92,9 @@ impl Settings {
         let entered = if self.in_rows { 1. } else { 0. };
         let mut list = div().absolute().left(u(LIST_LEFT + dx)).top(u(dy)).w(u(440.)).h_full();
         for (index, section) in SECTIONS.iter().enumerate() {
-            let offset = index as f32 - scroll;
-            let distance = offset.abs();
-            let focus = (1. - distance).max(0.);
-            let top = LIST_MIDDLE + offset * SECTION_ROW - SECTION_ROW / 2.;
-            // Far ones are dimmer, and the list fades out well inside the top
-            // and bottom edges.
-            let edge = (top - 64.).min(1016. - (top + SECTION_ROW));
-            let fade = (edge / SECTION_ROW).clamp(0., 1.) * if distance > 3. { 0.4 } else { 1. };
+            // They all fit, beside the rows: only the mark moves.
+            let focus = (1. - (index as f32 - scroll).abs()).max(0.);
+            let top = ROWS_TOP + index as f32 * SECTION_ROW;
             let size = 36. + 8. * focus;
             let words = if focus > 0.5 { if self.in_rows { color(TEXT, 0.6) } else { color(TEXT, 1.) } } else { color(TEXT, 0.55) };
             list = list.child(
@@ -112,7 +106,6 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(u(16.))
-                    .opacity(fade)
                     // Dimmed while focus is in the rows: one mark is where it is.
                     .child(div().w(u(24. * focus)).h(u(10.)).rounded(u(5.)).bg(color(ACCENT, 0.9 - 0.6 * entered)))
                     .child(icon(section.icon(), u(30. + 6. * focus), color(section.color(), 0.5 + 0.4 * focus)))

@@ -84,7 +84,7 @@ impl What {
     /// "My Hero Academia S1 E3", "Dune".
     pub fn name(&self) -> String {
         match self {
-            What::Episode { show, season, number, .. } => format!("{} S{season} E{number}", show.title),
+            What::Episode { show, season, number, .. } => format!("{} S{season}:E{number}", show.title),
             What::Movie { title, .. } => title.clone(),
         }
     }
@@ -841,7 +841,7 @@ mod tests {
     fn names() {
         let show = Show { title: "My Hero Academia".into(), tvdb: Some(305074), tmdb: Some(65930), anime: true };
         let what = What::Episode { show, season: 1, number: 3, aired: None };
-        assert_eq!(what.name(), "My Hero Academia S1 E3");
+        assert_eq!(what.name(), "My Hero Academia S1:E3");
         assert_eq!(What::Movie { title: "Dune".into(), tmdb: 438631, year: Some(2021) }.name(), "Dune");
     }
 

@@ -29,14 +29,14 @@ pub fn now() -> String {
 /// The time of day at `seconds` after 1970 in the local zone.
 pub fn at(seconds: i64) -> String {
     let (hour, minute) = local(seconds).unwrap_or((seconds.div_euclid(3600).rem_euclid(24), seconds.div_euclid(60).rem_euclid(60)));
-    words(hour, minute, full_day(), false)
+    words(hour, minute, full_day())
 }
 
-/// The local time `from_now` seconds from now, as `10:42 PM`. A nonsense
-/// length from mpv (years) is no time rather than an overflow.
+/// The local time `from_now` seconds from now. A nonsense length from
+/// mpv (years) is no time rather than an overflow.
 pub fn after(from_now: f64) -> String {
     let at = seconds().checked_add(from_now.max(0.) as i64);
-    at.and_then(local).map_or_else(String::new, |(hour, minute)| words(hour, minute, full_day(), true))
+    at.and_then(local).map_or_else(String::new, |(hour, minute)| words(hour, minute, full_day()))
 }
 
 /// The hour and minute there. The C library applies the zone's rules to each
@@ -59,17 +59,11 @@ fn local(seconds: i64) -> Option<(i64, i64)> {
     read.then_some((local.tm_hour as i64, local.tm_min as i64))
 }
 
-/// `half` names the half of the day, where the clock has halves.
-fn words(hour: i64, minute: i64, full_day: bool, half: bool) -> String {
+fn words(hour: i64, minute: i64, full_day: bool) -> String {
     if full_day {
         return format!("{hour}:{minute:02}");
     }
-    let half = match (half, hour < 12) {
-        (false, _) => "",
-        (true, true) => " AM",
-        (true, false) => " PM",
-    };
-    format!("{}:{minute:02}{half}", if hour % 12 == 0 { 12 } else { hour % 12 })
+    format!("{}:{minute:02}", if hour % 12 == 0 { 12 } else { hour % 12 })
 }
 
 #[cfg(test)]
@@ -95,13 +89,12 @@ mod tests {
 
     #[test]
     fn both_clocks_read_as_people_write_them() {
-        assert_eq!(words(0, 5, false, false), "12:05");
-        assert_eq!(words(0, 5, false, true), "12:05 AM");
-        assert_eq!(words(12, 0, false, true), "12:00 PM");
-        assert_eq!(words(22, 42, false, true), "10:42 PM");
-        assert_eq!(words(0, 5, true, true), "0:05");
-        assert_eq!(words(9, 0, true, false), "9:00");
-        assert_eq!(words(22, 42, true, true), "22:42");
+        assert_eq!(words(0, 5, false), "12:05");
+        assert_eq!(words(12, 0, false), "12:00");
+        assert_eq!(words(22, 42, false), "10:42");
+        assert_eq!(words(0, 5, true), "0:05");
+        assert_eq!(words(9, 0, true), "9:00");
+        assert_eq!(words(22, 42, true), "22:42");
     }
 
     #[test]

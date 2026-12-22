@@ -185,15 +185,8 @@ impl Render for Home {
         let leaving = self.ribbon.leaving(now);
         // The list of shelf names scrolls past `NAMES_SHOWN`, keeping the
         // focused one in the middle.
-        // A logo or a title on two lines stands taller than one line
-        // of title: a name fewer, so the last is not under it.
-        let tall = {
-            let focused = self.focused();
-            logo::of(focused).is_some() || text_width(&focused.title) > 22
-        };
-        let room = if tall { NAMES_SHOWN - 1 } else { NAMES_SHOWN };
-        let shown = room.min(self.shelves.len());
-        let first = self.shelf.saturating_sub(room / 2).min(self.shelves.len() - shown);
+        let shown = NAMES_SHOWN.min(self.shelves.len());
+        let first = self.shelf.saturating_sub(NAMES_SHOWN / 2).min(self.shelves.len() - shown);
         self.names_scroll.set(first as f32 * NAME_ROW);
         match dimmed_for {
             Some(dimmed_for) => self.dim.jump(idle::dimmed(dimmed_for)),
@@ -231,11 +224,11 @@ impl Render for Home {
 
         let art = div()
             .absolute()
-            .top(u(dy * 0.5))
-            .right(u(-dx * 0.5))
-            .w(u(1400.))
-            .h(u(1080.))
-            .child(self.backdrop.view(k, 1400., 1080., pan))
+            .top(u(dy * 0.5 - backdrop::SPILL.1))
+            .right(u(-dx * 0.5 - backdrop::SPILL.0))
+            .w(u(backdrop::SIZE.0))
+            .h(u(backdrop::SIZE.1))
+            .child(self.backdrop.view(k, backdrop::SIZE.0, backdrop::SIZE.1, pan))
             // Grade the picture into black on the left and along the bottom.
             .child(div().absolute().top_0().left_0().w(u(760.)).h_full().bg(linear_gradient(
                 90.,
@@ -265,7 +258,7 @@ impl Render for Home {
         // Names sliding out at either end of the list fade as they go.
         let scroll = self.names_scroll.now();
         let names_h = shown as f32 * NAME_ROW;
-        let shelf_names = div().relative().w(u(900.)).h(u(names_h)).overflow_hidden().children(self.shelves.iter().enumerate().map(|(index, other)| {
+        let shelf_names = div().absolute().left(u(96. + dx)).top(u(NAMES_BOTTOM - names_h + dy)).w(u(900.)).h(u(names_h)).overflow_hidden().children(self.shelves.iter().enumerate().map(|(index, other)| {
             let on = if index == self.shelf {
                 place.opacity
             } else {
@@ -316,19 +309,19 @@ impl Render for Home {
             .opacity(left)
             .child(readable)
             .children(connect)
+            // One shelf needs no list of shelves.
+            .children((self.shelves.len() > 1).then_some(shelf_names))
             .child(
                 div()
                     .absolute()
                     .left(u(96. + dx))
-                    .top(u(64. + dy))
+                    .top(u(CLOCK_TOP + dy))
                     .w(u(1728.))
                     .h(u(952.))
                     .flex()
                     .flex_col()
                     .justify_between()
                     .child(self.corner_view(k))
-                    // One shelf needs no list of shelves.
-                    .children((self.shelves.len() > 1).then_some(shelf_names))
                     .child(
                         div()
                             .flex()

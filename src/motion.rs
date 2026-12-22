@@ -169,15 +169,6 @@ impl Tween {
         self.glide_at(to, now, left, curve);
     }
 
-    /// How much of the way it still has to go at `now`: 1 just set off, 0
-    /// landed.
-    pub fn left_at(&self, now: Instant) -> f32 {
-        if self.from == self.to {
-            return 0.;
-        }
-        ((self.value_at(now) - self.to) / (self.from - self.to)).clamp(0., 1.)
-    }
-
     /// Goes straight to `value`, with no glide.
     pub fn jump(&mut self, value: f32) {
         self.from = value;
@@ -512,11 +503,10 @@ mod tests {
         // At rest, a nudge just moves it.
         tween.nudge_at(102., start + ms(300));
         assert_eq!(tween.value_at(start + ms(300)), 102.);
-        assert_eq!(tween.left_at(start + ms(300)), 0.);
         // And the next glide takes its usual time, not the nudge's.
         tween.set_at(500., start + ms(400));
-        assert_eq!(tween.left_at(start + ms(400)), 1.);
-        assert!(tween.left_at(start + ms(500)) > 0. && tween.left_at(start + ms(500)) < 0.2);
+        assert_eq!(tween.value_at(start + ms(400)), 102.);
+        assert!(tween.value_at(start + ms(500)) > 400. && tween.value_at(start + ms(500)) < 500.);
         tween.jump(102.);
         tween.set_at(500., start + ms(400));
         assert!(tween.moving_at(start + ms(599)));

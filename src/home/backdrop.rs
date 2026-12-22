@@ -12,6 +12,12 @@ use gpui::{AnyElement, ObjectFit, div, img, prelude::*, px};
 
 use crate::motion::{self, Tween};
 
+/// The picture behind the shelves, in 1080p pixels, and how far it reaches
+/// past the screen on the right and at the top: it drifts with everything
+/// else, and left a thin black line along the edge it drifted away from.
+pub(crate) const SIZE: (f32, f32) = (1408., 1092.);
+pub(crate) const SPILL: (f32, f32) = (8., 6.);
+
 /// How long focus must rest on a tile before its picture comes up, so moving
 /// along a shelf (or holding the stick) does not flash every picture past.
 pub(crate) const SETTLE: Duration = Duration::from_millis(250);

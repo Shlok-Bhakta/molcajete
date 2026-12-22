@@ -121,10 +121,14 @@ pub(super) fn shade(width: f32, k: f32, dx: f32, dy: f32) -> Div {
     div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(width)).h(u(240.)).shadow(vec![shadow])
 }
 
+/// How far down the clock is: in the same place on every page, so that it
+/// stays put as one opens over another.
+pub(crate) const CLOCK_TOP: f32 = 64.;
+
 /// The clock alone in the top right corner over a page's picture, in its
 /// shade.
 pub(crate) fn clock_over_art(k: f32, dx: f32, dy: f32) -> [Div; 2] {
     let u = |x: f32| px(x * k);
-    let time = div().absolute().right(u(96. - dx)).top(u(48. + dy)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock::now());
+    let time = div().absolute().right(u(96. - dx)).top(u(CLOCK_TOP + dy)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock::now());
     [shade(420., k, dx, dy), time]
 }

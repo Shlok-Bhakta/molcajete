@@ -900,6 +900,7 @@ impl Home {
         let (row_views, heights): (Vec<Div>, Vec<f32>) = rows.iter().map(|row| self.quick_row(*row, *row == focus, moved, k)).unzip();
         let at = rows.iter().position(|row| *row == focus).unwrap_or(0);
         let scroll = scroll_to(quick.scroll, &heights, at);
+        let below = rows_below(scroll, &heights);
         if let Some(quick) = self.quick.as_mut() {
             quick.scroll = scroll;
         }
@@ -964,7 +965,15 @@ impl Home {
                             .children((scroll < rows_tall(&heights) - ROWS_HEIGHT).then(|| fade(0., k).bottom_0())),
                     ),
             )
-            .child(icons::line([Button::B.into(), "or".into(), Button::Home.into(), "to close".into()], u(26.), rgb(OVERLAY)));
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(icons::line([Button::B.into(), "or".into(), Button::Home.into(), "to close".into()], u(26.), rgb(OVERLAY)))
+                    // Said too: between two rows the fade alone shows nothing.
+                    .children((below > 0).then(|| div().text_size(u(24.)).text_color(rgb(OVERLAY)).child(format!("{below} more below")))),
+            );
         // The screen behind steps back while the panel is up.
         Some(
             div()
@@ -1358,6 +1367,20 @@ fn rows_tall(heights: &[f32]) -> f32 {
     heights.iter().sum::<f32>() + ROW_GAP * heights.len().saturating_sub(1) as f32
 }
 
+/// How many rows are out of sight below, scrolled `scroll` down.
+fn rows_below(scroll: f32, heights: &[f32]) -> usize {
+    if scroll + ROWS_HEIGHT >= rows_tall(heights) {
+        return 0;
+    }
+    let mut top = -scroll;
+    let middles = heights.iter().map(|height| {
+        let middle = top + height / 2.;
+        top += height + ROW_GAP;
+        middle
+    });
+    middles.filter(|middle| *middle > ROWS_HEIGHT - FADE / 2.).count()
+}
+
 /// How far to scroll rows `heights` tall (with `ROW_GAP` between), from
 /// `scroll`, so the one `at` is all in view: as little as that takes.
 fn scroll_to(scroll: f32, heights: &[f32], at: usize) -> f32 {
@@ -1457,6 +1480,9 @@ mod tests {
         let total: f32 = heights.iter().sum::<f32>() + ROW_GAP * 9.;
         // Going down to the last one brings its bottom to the bottom.
         assert_eq!(scroll_to(0., &heights, 9), total - ROWS_HEIGHT);
+        // What is out of sight is counted: 648 is six and a half of them.
+        assert_eq!((rows_below(0., &heights), rows_below(total - ROWS_HEIGHT, &heights)), (4, 0));
+        assert_eq!(rows_below(0., &short), 0);
         // Coming back up a row still in view moves nothing.
         assert_eq!(scroll_to(total - ROWS_HEIGHT, &heights, 8), total - ROWS_HEIGHT);
         // The first row brings the top back.

@@ -64,7 +64,7 @@ const PAUSED_SHOW_FOR: Duration = Duration::from_secs(45);
 /// clear of the times over the bar and no further: a disc's own subtitles
 /// start inside a wide film's picture, and more than this put them under the
 /// pause sign.
-const SUBTITLES_UP: f64 = 84.;
+const SUBTITLES_UP: f64 = 82.;
 /// A stream that has run dry for this long gets a spinner: less is a hitch,
 /// or a seek.
 const DRY_AFTER: Duration = Duration::from_millis(500);
@@ -72,6 +72,9 @@ const DRY_AFTER: Duration = Duration::from_millis(500);
 const DRY_LONG: Duration = Duration::from_secs(8);
 /// A scrub is applied when the stick has been still this long.
 pub const SCRUB_SETTLE: Duration = Duration::from_millis(900);
+/// A pressed this soon after a scrub was applied by itself was still meant
+/// for "go there", which it did: it does not pause.
+const SCRUB_LATE: Duration = Duration::from_millis(700);
 /// Scrub steps grow while a direction is held: 10 s, then 30 s after 1.5 s,
 /// then 60 s after 3 s.
 const SCRUB_STEPS: [(Duration, f64); 3] =
@@ -175,6 +178,8 @@ struct Panel {
     column: usize,
     /// The row in each: its tracks, then the rows of comfort.rs.
     row: [usize; 2],
+    /// The first of its tracks that shows, in each.
+    first: [usize; 2],
     /// Left and right move the subtitles in time: A was pressed on that row.
     timing: bool,
     touched: Instant,
@@ -254,6 +259,8 @@ pub struct PlayerView {
     /// Where a scrub would land, while scrubbing.
     pub scrub: Option<f64>,
     pub scrubbed_at: Instant,
+    /// When a scrub was last applied without a press.
+    pub settled_at: Option<Instant>,
     /// When the current run of scrub presses began, and its direction.
     scrub_hold: Option<(Instant, f64)>,
     pub preview: Option<(f64, PathBuf)>,
@@ -350,6 +357,7 @@ impl PlayerView {
             paused: false,
             scrub: None,
             scrubbed_at: Instant::now(),
+            settled_at: None,
             scrub_hold: None,
             preview: None,
             last_scrub: position,
@@ -545,6 +553,12 @@ impl PlayerView {
         self.last_scrub = to;
         self.scrubbed_at = now;
         to
+    }
+
+    /// Whether A pressed now was meant for a scrub that has just been
+    /// applied by itself.
+    pub fn late_for_scrub(&mut self) -> bool {
+        self.settled_at.take().is_some_and(|at| at.elapsed() < SCRUB_LATE)
     }
 
     pub fn next_chapter(&self) -> Option<f64> {

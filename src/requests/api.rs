@@ -58,6 +58,8 @@ pub enum State {
     Declined,
     /// The request failed to reach Sonarr or Radarr.
     Failed,
+    /// It was there, and has been deleted since: as good as new.
+    Gone,
     /// Blocked on the server: it cannot be requested.
     Blocked,
 }
@@ -72,13 +74,14 @@ impl State {
             State::Available => "Available",
             State::Declined => "Declined",
             State::Failed => "Failed",
+            State::Gone => "Deleted since",
             State::Blocked => "Blocked",
         }
     }
 
     /// Whether A asks for it.
     pub fn requestable(self) -> bool {
-        matches!(self, State::New | State::Declined | State::Failed)
+        matches!(self, State::New | State::Declined | State::Failed | State::Gone)
     }
 
     /// Whether A plays it.
@@ -253,6 +256,7 @@ pub fn request_state(request: &Value) -> State {
             Some(5) => State::Available,
             Some(4) => State::Partial,
             Some(6) => State::Blocked,
+            Some(7) => State::Gone,
             // Approved, not there yet: being looked for or downloaded.
             _ => State::Processing,
         },
@@ -421,13 +425,24 @@ pub fn search(server: &Server, query: &str) -> Result<Vec<Found>> {
     call(server, "GET", &format!("/api/v1/search?query={}&page=1&language=en", encode(query.trim())), None).map(|body| parse_search(&body))
 }
 
-/// The sizes a request can ask for: what is shown, what it means, and the
-/// Sonarr and Radarr quality profile it stands for.
+/// The sizes a request can ask for: what is shown, what it means (for one
+/// it means more than its name, `size_words`), and the Sonarr and Radarr
+/// quality profile it stands for.
 pub const QUALITIES: [(&str, &str, &str); 3] = [
-    ("1080p", "The usual: about 1-3 GB an episode, 2-10 GB a movie", "HD-1080p"),
+    ("1080p", "The usual", "HD-1080p"),
     ("4K", "About four times that; only worth it on a 4K TV", "Ultra-HD"),
     ("720p", "Smaller and quicker", "HD-720p"),
 ];
+
+/// What the size at `index` of `QUALITIES` means for a movie, or a show.
+pub fn size_words(index: usize, kind: MediaType) -> String {
+    let (_, about, _) = QUALITIES[index];
+    match (index, kind) {
+        (0, MediaType::Movie) => format!("{about}: about 2 to 10 GB"),
+        (0, MediaType::Tv) => format!("{about}: about 1 to 3 GB an episode"),
+        _ => about.to_string(),
+    }
+}
 
 /// The id Jellyseerr's default Sonarr or Radarr gives the profile `name`.
 fn profile_id(server: &Server, kind: MediaType, name: &str) -> Option<u64> {
@@ -581,6 +596,17 @@ mod tests {
         assert_eq!(show.seasons, [1, 2, 3]);
         assert_eq!(show.state, State::New);
         assert_eq!(request_body(&show, None), json!({"mediaType": "tv", "mediaId": 202, "seasons": [1, 2, 3]}));
+    }
+
+    #[test]
+    fn a_request_for_something_deleted_since_is_not_on_its_way() {
+        let request = |status: u64, media: u64| request_state(&json!({"status": status, "media": {"status": media}}));
+        assert_eq!(request(5, 7), State::Gone);
+        assert_eq!(request(2, 3), State::Processing);
+        assert_eq!(request(5, 5), State::Available);
+        // Its page offers it as new.
+        assert_eq!(state(&json!({"status": 7, "requests": [{"status": 5}]})), State::New);
+        assert!(State::Gone.requestable());
     }
 
     #[test]

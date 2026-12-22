@@ -108,6 +108,7 @@ impl Detail {
     fn art(&self, k: f32, dx: f32, dy: f32, lift: f32, place: f32) -> AnyElement {
         let u = |x: f32| px(x * k);
         let at = |shelves: f32, page: f32| shelves + (page - shelves) * place;
+        use crate::home::backdrop::{SIZE, SPILL};
         let black = hsla(0., 0., 0., 1.);
         let clear = hsla(0., 0., 0., 0.);
         let picture = self.picture();
@@ -121,10 +122,10 @@ impl Detail {
         };
         div()
             .absolute()
-            .right(u(at(0., -24.) - dx * 0.5))
-            .top(u(at(0., -16.) + dy * 0.5))
-            .w(u(at(1400., 1560.)))
-            .h(u(at(1080., 1112.)))
+            .right(u(at(-SPILL.0, -24.) - dx * 0.5))
+            .top(u(at(-SPILL.1, -16.) + dy * 0.5))
+            .w(u(at(SIZE.0, 1560.)))
+            .h(u(at(SIZE.1, 1112.)))
             // The page's own picture fades in over the tile's, and one layer
             // of black over both dims them.
             .children(self.opened.hero.clone().filter(|hero| art_shown < 1. && picture != Some(hero)).map(|path| {

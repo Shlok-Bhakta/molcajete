@@ -43,7 +43,7 @@ pub(super) fn color(hex: u32, alpha: f32) -> Hsla {
 /// poster's corner and a title's page say it.
 pub(super) fn standing(state: State) -> Option<&'static str> {
     match state {
-        State::New | State::Failed | State::Blocked => None,
+        State::New | State::Failed | State::Gone | State::Blocked => None,
         State::Pending => Some("Requested"),
         // Approved: being looked for, or downloading (a title's page and a
         // request's row say which, from the queues).
@@ -63,7 +63,7 @@ pub(super) fn state_tone(state: State) -> u32 {
         State::Partial => 0x94e2d5,
         State::Available => 0xa6e3a1,
         State::Declined | State::Failed => RED,
-        State::Blocked => OVERLAY,
+        State::Gone | State::Blocked => OVERLAY,
     }
 }
 
@@ -124,7 +124,7 @@ impl Requests {
             };
             page = page
                 .child(self.tabs_view(k, dx, dy))
-                .child(div().absolute().top(u(TITLE_TOP + 20. + dy)).right(u(96. - dx)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock))
+                .child(div().absolute().top(u(crate::home::CLOCK_TOP + dy)).right(u(96. - dx)).text_size(u(40.)).text_color(rgb(SUBTEXT)).child(clock))
                 .child(self.foot_view(k, dx, dy));
         }
         // Title pages over it, the newest last; only the one in front and

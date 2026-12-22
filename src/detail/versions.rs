@@ -287,13 +287,13 @@ impl Detail {
         match &panel.shown {
             Shown::Looking => {
                 let dots = ".".repeat(1 + (panel.at.elapsed().as_millis() / 400 % 3) as usize);
-                rows.push(line(format!("Asking the indexers{dots}")));
+                rows.push(line(format!("Looking for other versions{dots}")));
             }
             Shown::Failed(error) => rows.push(line(format!("Could not look: {error}"))),
             Shown::Found(found) if found.versions.is_empty() => {
                 // What taking one would do is nothing to say with none to take.
                 rows.extend(found.now.clone().filter(|_| found.place.id != 0).map(line));
-                rows.push(line("The indexers have no other versions of it.".into()));
+                rows.push(line("There are no other versions of it to be had right now.".into()));
             }
             Shown::Found(found) => {
                 rows.extend(found.now.clone().map(|now| div().pb(u(10.)).text_size(u(28.)).text_color(rgb(SUBTEXT)).child(now)));

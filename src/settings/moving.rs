@@ -390,9 +390,9 @@ impl Settings {
 
     pub(super) fn ask(&mut self, title: &str, body: Vec<String>, mut buttons: Vec<(String, Act)>) {
         sound::play(Sound::Select);
-        buttons.push(("Close".into(), Act::Close));
+        buttons.push(("Cancel".into(), Act::Close));
         // A stray A must not drop the connection or turn the machine off:
-        // when the first choice is one of those, Close is chosen to start.
+        // when the first choice is one of those, Cancel is chosen to start.
         let at = if buttons[0].1.risky() { buttons.len() - 1 } else { 0 };
         self.popup = Some(Popup::Ask { title: title.into(), body, buttons, at });
         self.popup_at = Instant::now();

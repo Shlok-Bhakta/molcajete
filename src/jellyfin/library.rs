@@ -157,14 +157,22 @@ pub fn shelves(session: &Session, previous: &[MediaShelf]) -> Result<Vec<MediaSh
     let resume = ask(format!("/UserItems/Resume?userId={user}&limit=12&mediaTypes=Video&{fields}"), &session.token);
     let next = ask(format!("/Shows/NextUp?userId={user}&limit=12&{fields}"), &session.token);
     let latest = ask(format!("/Items/Latest?userId={user}&limit=16&{fields}"), &session.token);
+    let resume = answer(resume).map(|reply| list(&reply["Items"]));
+    let next = answer(next).map(|reply| not_among(list(&reply["Items"]), resume.as_deref().unwrap_or_default()));
     let lists = [
-        ("Continue watching", answer(resume).map(|reply| list(&reply["Items"]))),
-        ("Next up", answer(next).map(|reply| list(&reply["Items"]))),
+        ("Continue watching", resume),
+        ("Next up", next),
         ("Recently added", answer(latest).map(|reply| list(&reply))),
     ];
     // Without waiting for pictures not kept yet: the shelves show at once,
     // and their pictures are fetched after (home/browse.rs).
     merge_lists(lists.map(|(name, answer)| (name, answer.map(|items| items.iter().filter_map(|item| media(item, token, false)).collect()))), previous)
+}
+
+/// The episodes that are next, less those already started: Jellyfin lists one
+/// of these on both shelves.
+fn not_among(next: Vec<Value>, started: &[Value]) -> Vec<Value> {
+    next.into_iter().filter(|item| started.iter().all(|other| other["Id"] != item["Id"])).collect()
 }
 
 /// The short lists from what each read gave. One that could not be read
@@ -718,6 +726,13 @@ mod tests {
     /// Seconds in Jellyfin's ticks.
     fn ticks(seconds: u64) -> u64 {
         seconds * 10_000_000
+    }
+
+    #[test]
+    fn what_is_started_is_not_next_too() {
+        let of = |ids: &[&str]| ids.iter().map(|id| json!({ "Id": id })).collect::<Vec<_>>();
+        assert_eq!(super::not_among(of(&["a", "b", "c"]), &of(&["b", "film"])), of(&["a", "c"]));
+        assert_eq!(super::not_among(of(&["a"]), &[]), of(&["a"]));
     }
 
     #[test]
