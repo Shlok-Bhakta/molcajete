@@ -162,6 +162,22 @@ pub fn options(choice: &Choice) -> Vec<(&'static str, String)> {
     options
 }
 
+/// The subtitles to read when the language picked for the sound is not in
+/// the file: that language's, in full rather than only signs and songs.
+/// None when the file has the sound, or has a track that does not say.
+fn instead_of_sound<'a>(choice: &Choice, tracks: &'a [Track]) -> Option<&'a Track> {
+    let wanted = choice.audio.as_ref()?.lang.as_deref()?;
+    let is = |track: &Track| track.lang.as_deref().filter(|lang| *lang != "und").map(|lang| same_language(base(wanted), base(lang)));
+    if tracks.iter().filter(|track| track.audio).any(|track| is(track) != Some(false)) {
+        return None;
+    }
+    let partial = |track: &Track| {
+        let title = track.title.as_deref().unwrap_or("").to_lowercase();
+        track.forced || ["sign", "song", "forced"].iter().any(|word| title.contains(word))
+    };
+    tracks.iter().filter(|track| !track.audio && is(track) == Some(true)).min_by_key(|track| partial(track))
+}
+
 /// The mpv commands that change what it picked to what was saved, once the
 /// file's tracks are known: the language options cannot ask for a title or
 /// a forced track (signs and songs rather than full subtitles, say). Nothing
@@ -180,6 +196,13 @@ pub fn commands(choice: &Choice, tracks: &[Track]) -> Vec<Value> {
     }
     match &choice.subtitles {
         Some(Subtitles::Track(wanted)) => pick(false, wanted),
+        // Subtitles were turned off for sound they understand. This file has
+        // none of it (a new episode, before its dub), so it needs them.
+        Some(Subtitles::Off) if let Some(track) = instead_of_sound(choice, tracks) => {
+            if !track.selected {
+                commands.push(Pick { audio: false, track: Some(track.clone()) }.command());
+            }
+        }
         Some(Subtitles::Off) if tracks.iter().any(|track| !track.audio && track.selected) => {
             commands.push(Pick { audio: false, track: None }.command());
         }
@@ -252,6 +275,23 @@ mod tests {
 
     fn track(id: i64, audio: bool, lang: Option<&str>, title: Option<&str>, forced: bool, selected: bool) -> Track {
         Track { id, audio, title: title.map(String::from), lang: lang.map(String::from), channels: None, forced, selected }
+    }
+
+    #[test]
+    fn subtitles_come_back_for_an_episode_without_the_sound_that_was_picked() {
+        let english = |subtitles| Choice { audio: Some(want(Some("eng"), None, false)), subtitles: Some(subtitles) };
+        let japanese = track(1, true, Some("ja-JP"), None, false, true);
+        let subs = [track(1, false, Some("en-US"), Some("Signs & Songs"), false, false), track(2, false, Some("en-US"), Some("English"), false, false), track(3, false, Some("fr-FR"), None, false, false)];
+        let file: Vec<Track> = std::iter::once(japanese.clone()).chain(subs.clone()).collect();
+        assert_eq!(commands(&english(Subtitles::Off), &file), [json!(["set_property", "sid", 2])]);
+        // With the dub there, off is off.
+        let dubbed: Vec<Track> = file.iter().cloned().chain([track(2, true, Some("eng"), None, false, false)]).collect();
+        assert_eq!(commands(&english(Subtitles::Off), &dubbed), [json!(["set_property", "aid", 2])]);
+        // Off with sound that does not say what it is: it may well be English.
+        let unsaid: Vec<Track> = std::iter::once(track(1, true, None, None, false, true)).chain(subs).collect();
+        assert_eq!(commands(&english(Subtitles::Off), &unsaid), Vec::<Value>::new());
+        // Nothing to read in it: nothing to do.
+        assert_eq!(commands(&english(Subtitles::Off), &[japanese]), Vec::<Value>::new());
     }
 
     #[test]

@@ -498,7 +498,7 @@ pub(crate) fn episode_name(name: &str, number: Option<u64>) -> String {
 
 /// A release's file name rather than a title: words joined by dots or
 /// underscores, or an S01E02 code in it.
-fn looks_like_a_file(name: &str) -> bool {
+pub(super) fn looks_like_a_file(name: &str) -> bool {
     // Two or more real words joined, not initials ("S.O.S.").
     let joined = !name.contains(' ') && name.split(['.', '_']).filter(|word| word.chars().filter(|c| c.is_alphabetic()).count() >= 2).count() >= 2;
     let lower = name.to_lowercase();

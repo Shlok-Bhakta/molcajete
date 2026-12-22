@@ -78,19 +78,52 @@ pub fn language_codes(code: &str) -> Option<&'static [&'static str]> {
     LANGUAGES.iter().find(|(codes, _)| codes.contains(&code.as_str())).map(|(codes, _)| *codes)
 }
 
-pub fn language(code: &str) -> Option<&'static str> {
-    let code = code.to_lowercase();
-    LANGUAGES.iter().find(|(codes, _)| codes.contains(&code.as_str())).map(|(_, name)| *name)
+/// Regions worth telling apart, as language tags carry them (`pt-BR`): the
+/// ones a language is dubbed or subtitled in more than once.
+const REGIONS: &[(&str, &str)] = &[
+    ("419", "Latin America"),
+    ("br", "Brazil"),
+    ("ca", "Canada"),
+    ("cn", "Simplified"),
+    ("es", "Spain"),
+    ("fr", "France"),
+    ("gb", "UK"),
+    ("hans", "Simplified"),
+    ("hant", "Traditional"),
+    ("hk", "Hong Kong"),
+    ("mx", "Mexico"),
+    ("pt", "Portugal"),
+    ("tw", "Taiwan"),
+];
+
+/// A language tag's name, and its region's when that is worth saying:
+/// `en-US` is English, `pt-BR` Portuguese from Brazil.
+fn language(tag: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let tag = tag.to_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let code = parts.next()?;
+    let name = LANGUAGES.iter().find(|(codes, _)| codes.contains(&code)).map(|(_, name)| *name)?;
+    let region = parts.next().and_then(|region| REGIONS.iter().find(|(code, _)| *code == region)).map(|(_, name)| *name);
+    Some((name, region))
+}
+
+/// A track title that is only whoever made the file saying so.
+fn signature(title: &str) -> bool {
+    let title = title.to_lowercase();
+    ["www.", "http", ".com", ".net", ".org", "galaxytv", "galaxyrg", "encoded by", "ripped by"].iter().any(|word| title.contains(word))
 }
 
 /// How a track is named on screen: "English · 5.1", "Spanish · Latin America".
 pub fn track_label(track: &Track) -> String {
     let lang = track.lang.as_deref().filter(|code| *code != "und");
-    let language = lang.map(|code| language(code).map(String::from).unwrap_or_else(|| code.to_uppercase()));
-    let mut parts = match (language, &track.title) {
+    let known = lang.and_then(language);
+    let region = known.and_then(|(_, region)| region);
+    let language = lang.map(|code| known.map(|(name, _)| name.to_string()).unwrap_or_else(|| code.to_uppercase()));
+    let title = track.title.as_ref().filter(|title| !signature(title));
+    let mut parts = match (language, title) {
         (Some(language), Some(title)) if title.to_lowercase().contains(&language.to_lowercase()) => vec![title.clone()],
         (Some(language), Some(title)) => vec![language, title.clone()],
-        (Some(language), None) => vec![language],
+        (Some(language), None) => std::iter::once(language).chain(region.map(String::from)).collect(),
         (None, Some(title)) => vec![title.clone()],
         (None, None) => vec![format!("Track {}", track.id)],
     };
