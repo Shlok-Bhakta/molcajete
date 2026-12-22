@@ -93,6 +93,7 @@ impl Home {
             Event::Logo => {}
             Event::Found(asked, result) => self.on_found(asked, result),
             Event::FoundMore(asked, found) => self.on_found_more(asked, found),
+            Event::SearchAgain(asked) => self.search_again(asked),
             Event::MorePictures(asked, pictures) => self.on_more_pictures(asked, pictures),
             // Reloading watch data is right whichever playback stopped.
             Event::Player(playback, PlayerEvent::Stopped) => {

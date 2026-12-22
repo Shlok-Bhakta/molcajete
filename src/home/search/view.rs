@@ -47,6 +47,7 @@ impl Home {
             Looking::Found if search.query.trim().is_empty() => format!("{} in all", search.results.len()),
             Looking::Found if search.results.len() == 1 => "1 found".into(),
             Looking::Found => format!("{} found", search.results.len()),
+            Looking::Failed(_) if search.query.trim().is_empty() => String::new(),
             Looking::Failed(_) => "Search failed".into(),
         };
         let field = div()
@@ -226,6 +227,8 @@ impl Home {
                     "No matches",
                     vec![format!("Nothing is called “{}”. Try fewer letters or another spelling.", search.query.trim()).into()],
                 ),
+                // The Add page looks before anything is typed.
+                Looking::Failed(error) if search.query.trim().is_empty() => ("Nothing to show yet", vec![error.clone().into()]),
                 Looking::Failed(error) => ("Search did not work", vec![error.clone().into()]),
             };
             div()

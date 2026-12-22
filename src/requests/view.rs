@@ -277,6 +277,8 @@ impl Requests {
         let mut rows = div().flex().flex_col().gap(u(6.));
         match &self.downloads {
             None => rows = rows.child(message("Reading the queues…", k)),
+            // Not known to be nothing with some of them not answering.
+            Some(items) if items.is_empty() && !self.download_errors.is_empty() => rows = rows.child(message("Could not look at all the downloads", k)),
             Some(items) if items.is_empty() => rows = rows.child(message("Nothing is downloading", k)),
             Some(items) => {
                 let first = self.download_row.saturating_sub(4).min(items.len().saturating_sub(5));

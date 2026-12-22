@@ -72,6 +72,9 @@ const TAB_STEP: f32 = TAB_W + 12.;
 /// Tabs shown in full; the next one is dimmed to say there are more.
 const TABS_SHOWN: usize = 7;
 
+/// How long after a read that failed the page reads again.
+const AGAIN: Duration = Duration::from_secs(5);
+
 /// How many episode pictures download at once.
 const STILL_FETCHERS: usize = 4;
 
@@ -96,6 +99,8 @@ pub enum Update {
     Failed(u64, String),
     /// A season's episodes could not be read.
     SeasonFailed(u64, String, String),
+    /// Time to read again what could not be read.
+    Again(u64),
     /// The other versions of the item with this id, or why not.
     Versions(u64, String, Result<Box<crate::versions::Found>, String>),
     /// How the version on its way for this episode is doing.
@@ -182,6 +187,8 @@ pub struct Detail {
     failed: Option<String>,
     /// Seasons whose episodes could not be read (until read again).
     season_failed: RefCell<HashSet<String>>,
+    /// Whether what could not be read is about to be read again.
+    trying: bool,
     /// The chosen season, as an index into `details.seasons`.
     season: usize,
     /// Episodes by season id, kept as they arrive so going back to a season
@@ -250,6 +257,7 @@ impl Detail {
             info_at: now,
             failed: None,
             season_failed: RefCell::default(),
+            trying: false,
             season: 0,
             episodes: HashMap::new(),
             loaded: RefCell::default(),
@@ -376,6 +384,33 @@ impl Detail {
         });
     }
 
+    /// After a read that failed: again in a moment, for as long as it does
+    /// and the page is up, so a Jellyfin that starts late or a network that
+    /// was gone for a minute fills it in by itself.
+    fn try_again(&mut self) {
+        if std::mem::replace(&mut self.trying, true) {
+            return;
+        }
+        let (page, send) = (self.page, self.send.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(AGAIN);
+            send(Update::Again(page));
+        });
+    }
+
+    /// What failed and is on the page, read again. It goes on saying that it
+    /// failed until there is something to show.
+    fn read_failed_again(&mut self) {
+        self.trying = false;
+        if self.failed.is_some() && self.details.is_none() {
+            self.load_details(Duration::ZERO, self.early_season.is_none());
+        }
+        let season = self.season_id().or_else(|| self.early_season.clone());
+        if let (Some(season), Some(series)) = (season.filter(|season| self.season_failed.borrow().contains(season)), self.series_id()) {
+            fetch_season(self.page, self.session.clone(), series, season, Duration::ZERO, self.send.clone());
+        }
+    }
+
     fn load_season(&self, season: String, delay: Duration) {
         // Only Sonarr has it: its episodes are made from Sonarr's list.
         if is_sonarr_season(&season) {
@@ -454,6 +489,7 @@ impl Detail {
                 Update::Still(_, id, ..) => format!("still {id}"),
                 Update::Failed(_, error) => format!("failed {error}"),
                 Update::SeasonFailed(_, season, error) => format!("season {season} failed {error}"),
+                Update::Again(_) => "again".to_string(),
                 Update::Versions(_, id, found) => format!("versions {id} {}", if found.is_ok() { "found" } else { "failed" }),
                 Update::Coming(_, id, state) => format!("coming {id} {state:?}"),
                 Update::Schedule(_, schedule) => format!("schedule {}", if schedule.is_ok() { "read" } else { "failed" }),
@@ -545,10 +581,17 @@ impl Detail {
                     }
                 }
             }
-            Update::Failed(page, error) if page == self.page => self.failed = Some(error),
+            Update::Failed(page, error) if page == self.page => {
+                self.failed = Some(error);
+                if self.details.is_none() {
+                    self.try_again();
+                }
+            }
             Update::SeasonFailed(page, season, _) if page == self.page => {
                 self.season_failed.borrow_mut().insert(season);
+                self.try_again();
             }
+            Update::Again(page) if page == self.page => self.read_failed_again(),
             Update::Versions(page, id, found) if page == self.page => self.versions_arrived(&id, found),
             Update::Coming(page, id, state) if page == self.page => self.coming_news(&id, state),
             Update::Schedule(page, schedule) if page == self.page => self.schedule_arrived(schedule),

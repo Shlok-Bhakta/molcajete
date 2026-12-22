@@ -71,6 +71,8 @@ const RESULTS_BOTTOM: f32 = 1016.;
 const ABOVE_KEYBOARD: f32 = 1080. - keyboard::HEIGHT - 16.;
 /// How long the text has to be still before Jellyfin is asked.
 const DEBOUNCE: Duration = Duration::from_millis(300);
+/// How long after a question that failed it is asked again.
+const AGAIN: Duration = Duration::from_secs(5);
 /// Longer than any title; keeps the field from overflowing.
 const MAX_QUERY: usize = 48;
 /// Shows and movies offered from Jellyseerr, at most: three rows.
@@ -219,6 +221,7 @@ impl Line {
     }
 }
 
+#[derive(Clone)]
 enum Looking {
     /// Nothing typed yet.
     Idle,
@@ -603,6 +606,7 @@ fn ask_add(query: String, filters: (usize, usize), page: u32, typed: bool, asked
         }
         let (only, order) = (discover::ONLY[filters.0.min(discover::ONLY.len() - 1)], discover::ORDER[filters.1.min(discover::ORDER.len() - 1)]);
         let found = if query.is_empty() { discover::browse(&server, only, order, page) } else { discover::search(&server, &query, only, order, page) };
+        let found = found.map_err(|error| format!("Jellyseerr: {error}"));
         let wanted: Vec<(u64, String)> = match &found {
             Ok(found) => found.items.iter().filter_map(|found| Some((found.tmdb_id, found.backdrop.clone()?))).filter(|(_, path)| cached_backdrop(path).is_none()).collect(),
             Err(_) => Vec::new(),
@@ -763,7 +767,7 @@ impl Home {
                 search.pool = pool;
                 // Only into an empty grid: one being browsed is not swapped
                 // under the focus (the next opening shows what is new).
-                if search.query.trim().is_empty() && search.results.is_empty() {
+                if search.scope != Scope::Add && search.query.trim().is_empty() && search.results.is_empty() {
                     search.show_everything();
                     search.changed = Instant::now();
                 }
@@ -1181,6 +1185,7 @@ impl Home {
                 }
                 None => Looking::Failed("Not signed in to Jellyfin".into()),
             };
+            self.ask_again_soon();
             return;
         };
         // What is really in the libraries now: Jellyseerr's word ("in
@@ -1217,6 +1222,28 @@ impl Home {
                 browse::fetch_tiles(&session, missing, &events, current);
             }
         });
+    }
+
+    /// The question that failed is asked again in a moment, for as long as
+    /// it fails and nothing else is typed: a server that is only starting
+    /// fills the page in by itself.
+    fn ask_again_soon(&self) {
+        let Some(search) = self.search.as_ref().filter(|search| matches!(search.looking, Looking::Failed(_))) else { return };
+        let (asked, events) = (search.asked.load(Ordering::Relaxed), self.events.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(AGAIN);
+            let _ = events.unbounded_send(Event::SearchAgain(asked));
+        });
+    }
+
+    pub(super) fn search_again(&mut self, asked: u64) {
+        let Some(search) = self.search.as_mut().filter(|search| search.asked.load(Ordering::Relaxed) == asked) else { return };
+        let Looking::Failed(error) = search.looking.clone() else { return };
+        self.ask();
+        // It goes on saying what went wrong until it does not.
+        if let Some(search) = self.search.as_mut().filter(|search| matches!(search.looking, Looking::Waiting)) {
+            search.looking = Looking::Failed(error);
+        }
     }
 
     /// A title Jellyseerr found, from A or Y: one in the library opens its
@@ -1288,6 +1315,7 @@ impl Home {
         if read_on {
             self.ask_more();
         }
+        self.ask_again_soon();
     }
 
     /// Fetches the pictures that results kept from an earlier visit are missing.
@@ -1333,6 +1361,7 @@ impl Home {
         search.changed = Instant::now();
         search.top_row = 0;
         search.scroll.jump(0.);
+        self.ask_again_soon();
     }
 
     /// Shows and movies not in the library for question number `asked`:
