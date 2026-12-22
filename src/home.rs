@@ -21,6 +21,7 @@ mod over;
 mod previews;
 mod quick;
 mod requests;
+pub(crate) mod rest;
 mod ribbon;
 mod search;
 mod settings;
@@ -234,6 +235,8 @@ pub struct Home {
     level: Option<over::Level>,
     /// Desktop mode, while it is on (desktop.rs).
     desktop: Option<desktop::Desktop>,
+    /// The shade over a screen nobody is at (rest.rs).
+    rest: rest::Rest,
     /// The Discord call and the window that shows it (talking.rs).
     talking: talking::Talking,
     /// YouTube's video in the corner (small.rs).
@@ -418,6 +421,8 @@ enum Event {
     /// From the panel whose `alive` flag this is: a closed panel's reads
     /// do not reach the next one.
     QuickAudio(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
+    /// Whether anything but the home screen can be heard (rest.rs).
+    Sounding(bool),
     /// The volume, for the level shown over anything, by its `alive` flag
     /// (over.rs).
     Level(Arc<AtomicBool>, Result<crate::settings::audio::Audio, String>),
@@ -554,6 +559,7 @@ impl Home {
         follow(controllers.browse, cx, Home::on_browse);
         follow(controllers.nav, cx, |this, (nav, repeat), cx| this.on_pad(nav, repeat, cx));
 
+        follow(crate::seat::watch(rest::seat_after()), cx, Home::on_seat);
         follow(update::watch(), cx, Home::on_update);
 
         // Repaint twice a second (a few times while the idle pan runs):
@@ -614,6 +620,7 @@ impl Home {
             level: None,
             desktop: None,
             talking: talking::Talking::saved(),
+            rest: rest::Rest::default(),
             small: small::Small::default(),
             handed_over: None,
             stay_home,

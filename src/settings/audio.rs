@@ -156,6 +156,24 @@ pub fn read_all() -> Result<Audio, String> {
     Ok(audio)
 }
 
+/// Whether any program but this one can be heard, or could be: its sound is
+/// running, though it may be playing silence. An error when PipeWire does
+/// not say.
+pub fn sounding() -> Result<bool, String> {
+    sounding_in(&run::read("pw-dump", &[])?).ok_or_else(|| "pw-dump could not be read".into())
+}
+
+fn sounding_in(dump: &str) -> Option<bool> {
+    let nodes: serde_json::Value = serde_json::from_str(dump).ok()?;
+    Some(nodes.as_array()?.iter().map(|node| &node["info"]).any(|info| {
+        let props = &info["props"];
+        props["media.class"] == "Stream/Output/Audio"
+            && info["state"] == "running"
+            // The home screen's own stream stays open for its bubbles.
+            && !props["node.name"].as_str().is_some_and(|name| name.contains("molcajete"))
+    }))
+}
+
 /// Made-up sound for screenshots (`MOLCAJETE_PREVIEW_PHONE`, phone.rs).
 fn preview(what: &str) -> Audio {
     let output = |id, name: &str, default| Output { id, name: name.into(), default };
@@ -251,6 +269,17 @@ Video\n \
 │  *   49. Integrated Camera (V4L2)\n\n\
 Settings\n \
 └─ Default Configured Devices:\n         0. Audio/Sink    sink-sunshine-stereo\n";
+
+    #[test]
+    fn only_other_programs_sounds_count_as_playing() {
+        let stream = |name: &str, state: &str| format!(r#"{{"info": {{"state": "{state}", "props": {{"media.class": "Stream/Output/Audio", "node.name": "{name}"}}}}}}"#);
+        let sink = r#"{"info": {"state": "running", "props": {"media.class": "Audio/Sink", "node.name": "hdmi"}}}, {"id": 0}"#;
+        let ours = stream("alsa_playback..molcajete-wrapped", "running");
+        assert_eq!(sounding_in(&format!("[{sink}, {ours}]")), Some(false));
+        assert_eq!(sounding_in(&format!("[{sink}, {ours}, {}]", stream("Steam", "idle"))), Some(false));
+        assert_eq!(sounding_in(&format!("[{sink}, {ours}, {}]", stream("Google Chrome", "running"))), Some(true));
+        assert_eq!(sounding_in(""), None);
+    }
 
     #[test]
     fn outputs_are_the_audio_sinks() {

@@ -109,6 +109,7 @@ pub enum Key {
     Volume,
     Mute,
     UiSounds,
+    RestScreen,
     Screen,
     Resolution,
     Rate,

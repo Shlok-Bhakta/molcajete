@@ -84,6 +84,14 @@ machine. Everything under "Planned" is not written yet.
   brings it all back. `MOLCAJETE_IDLE_FAST=1` shortens these waits for testing.
   With the TV off it is drawn only every ten seconds, so the machine rests
   too.
+- Anything else left up rests too: Big Picture, a page in the browser, the
+  desktop, a paused video, Settings. With no controller, keyboard or mouse
+  touched for ten minutes and nothing playing, the screen dims, and after
+  half an hour it goes black but for the time, somewhere else every minute.
+  A game that plays its music to nobody gets 30 minutes, then an hour; a
+  video, or anything else that can be heard, is left alone, and so is a
+  Discord call. Whatever wakes it does nothing else: the press is not the
+  game's. "Rest the screen" in Settings > Picture turns it off.
 - Plays short, soft "bubble" sounds when focus moves or something opens.
   `MOLCAJETE_MUTE=1` turns them off, and so does Settings > Sound.
 - Shows, beside the clock in the top right, how the machine is on the
@@ -210,8 +218,9 @@ a device's battery stand quieter on the right.
   Bluetooth one, and the buttons worth knowing, drawn as the controller's own
   buttons.
 - **Sound:** the output, the volume, mute, and the interface sounds.
-- **Picture:** resolution, refresh rate, scale and variable refresh. Each
-  change is tried first and goes back by itself after 15 seconds unless A
+- **Picture:** resolution, refresh rate, scale and variable refresh, and
+  whether a screen nobody is at rests. Each change to the picture
+  is tried first and goes back by itself after 15 seconds unless A
   keeps it. The session's own display setup applies again when it restarts.
   The HDR row says whether HDR is possible and, if not, what is missing: it
   reads the TV's EDID for HDR10 or HLG and asks the compositor for colour
@@ -707,7 +716,7 @@ a dry one, so none of them can act on the TV's own copy.
 | `DRY_LAUNCH` | A test copy: starts no apps or videos, changes no settings, only says what it would do |
 | `NO_CONTROLLERS` | Leaves the real controllers alone (and plays real videos when not dry) |
 | `MUTE` | No interface sounds |
-| `IDLE_FAST` | `1`, in a test copy: the idle pan after 10 s, dimming after 20 |
+| `IDLE_FAST` | `1`, in a test copy: the idle pan after 10 s, dimming after 20; `home/rest.rs`'s minutes are seconds |
 | `TIMING` | `1`: how long start-up, requests and pages take; `frames`: every frame too |
 | `SOUND_OUT` | In `cargo test` only: a folder the sound test also writes every interface sound to, as WAV files |
 | `TEST_HEALTH` | Lets a dry copy set aside its cache after a crash (ARCHITECTURE's Starting up) |
