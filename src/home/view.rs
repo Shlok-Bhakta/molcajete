@@ -54,7 +54,7 @@ impl Home {
                     .flex_col()
                     .overflow_hidden()
                     .tails(u(24.))
-                    .child(div().text_size(u(32.)).text_color(rgb(TEXT)).child(notice.title.clone()))
+                    .child(div().text_size(u(32.)).text_color(rgb(TEXT)).line_clamp(2).text_ellipsis().child(notice.title.clone()))
                     .children((!notice.detail.is_empty()).then(|| {
                         div().text_size(u(24.)).text_color(rgb(SUBTEXT)).line_height(gpui::relative(1.25)).line_clamp(2).text_ellipsis().tails(u(24.)).child(format!("{}{hint}", notice.detail))
                     })),

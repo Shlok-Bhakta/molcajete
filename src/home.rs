@@ -32,6 +32,7 @@ mod small;
 mod small_video;
 pub(crate) mod talking;
 mod tile_menu;
+mod told;
 mod trashing;
 mod tv_off;
 mod video;
@@ -164,6 +165,8 @@ struct Notice {
     shown: Presence,
     /// Said while a game or an app was in front: shown over it (over.rs).
     over: bool,
+    /// The number of the app's message it is (told.rs), if it is one.
+    from: Option<u32>,
 }
 
 /// The Quick Connect code as drawn: kept while it fades away.
@@ -247,6 +250,8 @@ pub struct Home {
     rest: rest::Rest,
     /// The Discord call and the window that shows it (talking.rs).
     talking: talking::Talking,
+    /// Other apps' messages (told.rs).
+    told: told::Told,
     /// YouTube's video in the corner (small.rs).
     small: small::Small,
     /// When the screen was last handed to an app or game from here.
@@ -451,6 +456,8 @@ enum Event {
     /// The session has put the video in the corner, or back, if it could
     /// (small_video.rs).
     VideoPlaced { small: bool, worked: bool },
+    /// An app has something to say, or takes back what it said (told.rs).
+    Message(Result<crate::messages::Message, u32>),
     /// The session would not switch to the desktop (desktop.rs).
     NoDesktop,
     /// An app started from the desktop's menu did not start, and why.
@@ -641,6 +648,7 @@ impl Home {
             level: None,
             desktop: None,
             talking: talking::Talking::saved(),
+            told: told::Told::default(),
             rest: rest::Rest::default(),
             small: small::Small::default(),
             handed_over: None,
@@ -713,6 +721,8 @@ impl Home {
         status::watch(move |status| events.unbounded_send(Event::Status(status)).is_ok());
         let events = home.events.clone();
         crate::discord::voice::listen(move |call| events.unbounded_send(Event::Voice(call)).is_ok());
+        let events = home.events.clone();
+        home.told.closer = Some(crate::messages::serve(move |message| _ = events.unbounded_send(Event::Message(message))));
         home.open_previews(cx);
         home
     }
@@ -751,7 +761,7 @@ impl Home {
             }
         };
         let over = !self.screen.home_in_front();
-        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, since_boot: sleep::since_boot(), shown, over });
+        self.notice = Some(Notice { title: title.into(), detail: detail.into(), color, nudge, since: now, since_boot: sleep::since_boot(), shown, over, from: None });
     }
 
     /// The corner's news, and a notice for a controller running low.

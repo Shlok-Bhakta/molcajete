@@ -31,6 +31,8 @@ pub struct Prefs {
     /// Openings are skipped by themselves, and when the next episode starts.
     pub skip_openings: bool,
     pub next_episode: Next,
+    /// Other apps' messages are shown (home/told.rs).
+    pub messages: bool,
 }
 
 impl Default for Prefs {
@@ -46,6 +48,7 @@ impl Default for Prefs {
             even_volume: false,
             skip_openings: false,
             next_episode: Next::default(),
+            messages: true,
         }
     }
 }
@@ -84,6 +87,7 @@ pub fn apply() {
     crate::home::rest::set_left_alone(prefs.left_alone);
     comfort::set(prefs.subtitle_size, prefs.even_volume);
     comfort::set_episodes(prefs.skip_openings, prefs.next_episode);
+    crate::messages::set_enabled(prefs.messages);
 }
 
 /// Changes one choice and keeps the others as saved.
@@ -110,6 +114,11 @@ pub fn save_episodes(skips: bool, next: Next) {
         prefs.skip_openings = skips;
         prefs.next_episode = next;
     });
+}
+
+pub fn save_messages(on: bool) {
+    crate::messages::set_enabled(on);
+    change(|prefs| prefs.messages = on);
 }
 
 pub fn save_sounds(on: bool) {

@@ -253,8 +253,9 @@ a device's battery stand quieter on the right.
   [A phone as a controller](#a-phone-as-a-controller)), and the buttons worth
   knowing, drawn as the controller's own buttons.
 - **Sound:** the output, the volume, mute, and the interface sounds.
-- **Picture:** resolution, refresh rate, scale and variable refresh, and
-  whether a screen nobody is at rests. Each change to the picture
+- **Picture:** resolution, refresh rate, scale and variable refresh,
+  whether a screen nobody is at rests, and whether apps' messages are shown
+  (see [Discord](#discord)). Each change to the picture
   is tried first and goes back by itself after 15 seconds unless A
   keeps it. The session's own display setup applies again when it restarts.
   The HDR row says whether HDR is possible and, if not, what is missing: it
@@ -1128,6 +1129,17 @@ passes on what that sees to the home screen. It only reads, and nothing
 leaves the machine; pictures come from Discord's own server and are kept
 in `~/.cache/molcajete/discord`. If Discord changes its app so the script no
 longer finds its way about, the list stays empty and nothing else changes.
+
+A message is shown as a notice in the top right, over a game too, when
+Discord is set to say so (its own settings, Notifications, **Enable Desktop
+Notifications**): discord.com is allowed to in this profile, unless it has
+been blocked there. The same goes for every app (a finished download in the
+browser, a site that was allowed to notify): the home screen is the session's
+notification service (`org.freedesktop.Notifications`), as part of a desktop
+would be. Without one Chrome draws windows of its own in the middle of the
+screen. They come one after the other, in plain words and without a sound of
+ours, never over a video, and not on a screen resting with nobody there.
+Settings, Picture has a switch for them (**Messages from apps**).
 
 ## Updates
 
