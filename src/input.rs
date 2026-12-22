@@ -36,7 +36,11 @@ use std::{
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, LinuxGamepadExt};
 
-use crate::pointer::{self, Browse, Click, Pointer};
+use crate::{
+    away::{self, Away},
+    home::sleep::since_boot,
+    pointer::{self, Browse, Click, Pointer},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
@@ -67,6 +71,8 @@ pub enum Nav {
     /// A pad went away: the mouse ends. Sent in order after any Select + B
     /// still on its way, so one handled late cannot turn it back on.
     MouseOff,
+    /// A controller in use went away and has not come back (away.rs).
+    PadGone,
     /// Anything at all pressed while the screen rests: it wakes, no more.
     Wake,
     /// Start (the menu button) pressed and let go on its own: search.
@@ -82,9 +88,12 @@ pub enum Nav {
 impl Nav {
     /// One that means something over a game too.
     fn anywhere(self) -> bool {
-        matches!(self, Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::Wake | Nav::Quick | Nav::Volume { .. })
+        matches!(self, Nav::Home | Nav::HomeButton | Nav::Keyboard | Nav::Mouse | Nav::MouseOff | Nav::PadGone | Nav::Wake | Nav::Quick | Nav::Volume { .. })
     }
 }
+
+/// What the made-up pad is called.
+const PREVIEW_NAME: &str = "8BitDo Ultimate 2C Wireless Controller";
 
 /// Which pad an event came from: a real one, or the made-up one a test copy
 /// can be driven with (`MOLCAJETE_PREVIEW_PAD`).
@@ -738,6 +747,10 @@ fn read_pads(
     let mut gone_with_keyboard: Option<Instant> = None;
     // When each controller, by name, last went away (`back_again`).
     let mut gone: HashMap<String, Instant> = HashMap::new();
+    let mut away = Away::default();
+    if preview.is_some() {
+        away.came(PREVIEW_NAME, true);
+    }
     // Pads this thread holds exclusively.
     let mut held: HashMap<GamepadId, Hold> = HashMap::new();
     // Button changes written to a pad as it was let go of, still to come
@@ -756,6 +769,12 @@ fn read_pads(
     let mut last_event = Instant::now();
 
     loop {
+        if let Some(name) = away.missed(Instant::now(), since_boot()) {
+            away::set_last(crate::settings::controllers::tidy(&name));
+            if send.unbounded_send((Nav::PadGone, false)).is_err() {
+                return;
+            }
+        }
         // The pointer is in use while the browser (or Discord) is in front,
         // or anywhere while the controller is a mouse, and the keyboard does
         // not have the pads.
@@ -825,10 +844,12 @@ fn read_pads(
             {
                 held.remove(&id);
                 pad_files();
-                if event == Ev::Disconnected {
-                    if let Some(gilrs) = &gilrs {
-                        gone.insert(gilrs.gamepad(id).os_name().to_string(), Instant::now());
-                    }
+                let name = gilrs.as_ref().map(|gilrs| gilrs.gamepad(id).os_name().to_string()).unwrap_or_default();
+                if event == Ev::Connected {
+                    away.came(&name, someone_arrived(&name));
+                } else {
+                    away.went(&name, pads.get(&PadId::Real(id)).and_then(|pad| pad.pressed_at), Instant::now(), since_boot());
+                    gone.insert(name, Instant::now());
                     gone_with_keyboard = Some(Instant::now());
                     if send.unbounded_send((Nav::MouseOff, false)).is_err() {
                         return;
@@ -943,20 +964,28 @@ fn read_pads(
                         held.remove(&id);
                         pad_files();
                         let name = gilrs.as_ref().map(|gilrs| gilrs.gamepad(id).os_name().to_string()).unwrap_or_default();
+                        let someone = event == Ev::Connected && someone_arrived(&name);
+                        if event == Ev::Connected {
+                            away.came(&name, someone);
+                        } else {
+                            away.went(&name, pad.pressed_at, now, since_boot());
+                        }
                         // A controller turned on (its receiver shows it as a
                         // new pad) turns the TV on. Not the pads gilrs finds
                         // as it starts, nor ones a program made (tv.rs), nor
                         // one whose receiver only reset.
                         if event == Ev::Disconnected {
                             gone.insert(name, now);
-                        } else if pads_since.elapsed() >= PADS_SETTLING && someone_arrived(&name) {
+                        } else if pads_since.elapsed() >= PADS_SETTLING && someone {
                             if back_again(&gone, &name, now) {
                                 eprintln!("molcajete: {name} went and came straight back: the TV is left as it is");
                             } else {
                                 crate::tv::ask(crate::tv::Ask::Pad(true));
                             }
                         }
-                    };
+                    } else if event == Ev::Disconnected {
+                        away.went(PREVIEW_NAME, pad.pressed_at, now, since_boot());
+                    }
                     if debug {
                         eprintln!("molcajete: pad {id:?} {event:?}");
                     }
