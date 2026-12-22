@@ -56,6 +56,7 @@ impl Home {
                 }
             });
         }
+        self.sync_aside(cx);
         self.watch_game_from_home(cx);
         // Back home: the spare opens again at once, not at the next tick.
         self.let_go_while_away(cx);
@@ -233,6 +234,10 @@ impl Home {
                 self.hidden = Some((playback, false));
             }
             self.player_behind(cx);
+            // One still starting waits once it has started.
+            if !self.player.is_some_and(|handle| handle.read(cx).is_ok_and(PlayerView::starting)) {
+                self.put_aside(cx);
+            }
         }
     }
 
@@ -244,6 +249,7 @@ impl Home {
             cx.notify();
         }
         self.player_tick(cx);
+        self.sync_aside(cx);
         self.sleep_tick(cx);
         self.expire_leftover_question();
         self.keep_home();

@@ -350,7 +350,10 @@ open their details page. While it plays: A pauses, left and right scrub (10
 second steps, growing to 30 and then 60 seconds while held), up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
 the controls and then stops: the home screen is back at once, while the player
-closes behind it (more B presses in that second do nothing). Tracks are
+closes behind it (more B presses in that second do nothing). The home button
+(or an app coming up over it) leaves it for something else: it waits, paused,
+as the first tile on the Home row, where A goes back to it and X closes it.
+After ten minutes it closes by itself, with its place kept. Tracks are
 listed by what they are for ("English · Signs & songs", "Spanish · Latin
 America", "Japanese · 5.1"), whatever the file titles them. Under the tracks
 are two choices that hold for every video, kept with the settings: **Even
@@ -823,8 +826,8 @@ a dry one, so none of them can act on the TV's own copy.
 | A, Enter | Open |
 | B, Escape | Back |
 | Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
-| Select + Start together | Back here from anywhere, Steam included; things keep running. Here already: out of any page, to the start of the Home row |
-| X on a running tile | Close that game or app |
+| Select + Start together | Back here from anywhere, Steam included; things keep running, and a video waits, paused. Here already: out of any page, to the start of the Home row |
+| X on a running tile | Close that game, app or video |
 | X on a show, movie or episode | Mark it watched or not, or start it over next time |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | LB / RB | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads |

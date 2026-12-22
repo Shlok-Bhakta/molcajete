@@ -1,0 +1,152 @@
+//! A video left for something else: the home button over it, or an app that
+//! came up in front. It waits, paused where it was, rather than playing on
+//! unseen (it could be heard, nothing said what it was or how to stop it,
+//! and at its end it counted as watched). Like an app that is still open it
+//! has a tile at the front of the Home row: A goes back to it and it plays
+//! on, X closes it. Left for longer it closes by itself, since Jellyfin
+//! keeps the place and it holds memory a game may want.
+
+use super::*;
+
+/// How long it waits before it closes.
+const WAITS: Duration = Duration::from_secs(10 * 60);
+
+pub(super) struct Aside {
+    playback: u64,
+    media: jellyfin::Media,
+    since: Instant,
+    /// It plays on once it is back: it was paused here, not by hand before.
+    paused: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    /// Something else is in front of it now.
+    Leave,
+    /// It is in front again.
+    Back,
+    Close,
+}
+
+/// What to do about the video now. `aside` is for how long it has been left,
+/// `in_front` whether it is what is seen, and `elsewhere` whether something
+/// else is: for a moment, as windows change over, neither may be.
+fn step(aside: Option<Duration>, starting: bool, in_front: bool, elsewhere: bool) -> Step {
+    match aside {
+        None if !starting && !in_front && elsewhere => Step::Leave,
+        Some(_) if in_front => Step::Back,
+        Some(since) if since >= WAITS => Step::Close,
+        _ => Step::Nothing,
+    }
+}
+
+impl Home {
+    /// Called whenever what is in front may have changed, and every tick.
+    pub(super) fn sync_aside(&mut self, cx: &mut Context<Self>) {
+        // A made-up playback, for screenshots, has no number.
+        let Some((playback, handle)) = self.playback.zip(self.player) else {
+            self.aside = None;
+            return;
+        };
+        self.aside.take_if(|aside| aside.playback != playback);
+        let Ok((starting, in_front)) = handle.read(cx).map(|view| (view.starting(), view.in_front)) else { return };
+        let elsewhere = !self.screen.player_in_front() && (self.screen.active.is_some() || windows::DESKTOP.load(Ordering::Relaxed));
+        match step(self.aside.as_ref().map(|aside| aside.since.elapsed()), starting, in_front, elsewhere) {
+            Step::Nothing => {}
+            Step::Leave => self.put_aside(cx),
+            Step::Back => {
+                if self.aside.take().is_some_and(|aside| aside.paused) {
+                    pause(false);
+                }
+                self.place_running_games(true);
+            }
+            Step::Close => self.close_aside(cx),
+        }
+    }
+
+    /// Something else is in front of the video, or is about to be: it waits.
+    pub(super) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        let Some((playback, handle)) = self.playback.zip(self.player).filter(|_| self.aside.is_none()) else { return };
+        let Ok((mut media, position, duration, was_paused)) = handle.read(cx).map(|view| (view.media.clone(), view.position, view.duration, view.paused)) else {
+            return;
+        };
+        if duration > 0. {
+            media.progress = Some((position / duration).clamp(0., 1.) as f32);
+        }
+        if !was_paused {
+            pause(true);
+        }
+        self.aside = Some(Aside { playback, media, since: Instant::now(), paused: !was_paused });
+        self.place_running_games(!self.screen.home_in_front());
+        cx.notify();
+    }
+
+    /// The tile for the video that waits.
+    pub(super) fn aside_tile(&self) -> Option<Item> {
+        let media = self.aside.as_ref()?.media.clone();
+        // What it is, without the time that was left when it started.
+        let line = media.which().to_string();
+        Some(Item { line, window: Some(windows::Match::app(jellyfin::PLAYER_APP_ID)), ..library::media_item(media) })
+    }
+
+    /// Whether this tile is of the video that waits.
+    pub(super) fn waits(&self, item: &Item) -> bool {
+        item.media.as_ref().is_some_and(|media| self.waits_for(media))
+    }
+
+    fn waits_for(&self, media: &jellyfin::Media) -> bool {
+        self.aside.as_ref().is_some_and(|aside| aside.media.id == media.id)
+    }
+
+    /// Plays `media`, or goes back to it if it is the one that waits.
+    pub(super) fn play_or_go_back(&mut self, session: Session, media: jellyfin::Media, cx: &mut Context<Self>) {
+        if !self.waits_for(&media) {
+            return self.play(session, media, cx);
+        }
+        // It plays on once it is seen in front (`sync_aside`), asked for like
+        // this also if it was paused by hand before.
+        if let Some(aside) = &mut self.aside {
+            aside.paused = true;
+        }
+        self.stay_home = None;
+        windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
+    }
+
+    /// X on its tile, or it waited long enough. What is in front stays.
+    pub(super) fn close_aside(&mut self, cx: &mut Context<Self>) {
+        jellyfin::stop_player();
+        self.close_player(cx);
+        self.place_running_games(!self.screen.home_in_front());
+        cx.notify();
+    }
+}
+
+fn pause(on: bool) {
+    jellyfin::player_command(serde_json::json!(["set_property", "pause", on]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_waits_while_something_else_is_in_front() {
+        // Playing, seen; and starting, with the home screen still up.
+        assert_eq!(step(None, false, true, false), Step::Nothing);
+        assert_eq!(step(None, true, false, true), Step::Nothing);
+        // No window in front for a moment is nobody leaving.
+        assert_eq!(step(None, false, false, false), Step::Nothing);
+        assert_eq!(step(None, false, false, true), Step::Leave);
+        // Left once, not again and again, until it is back.
+        let left = Some(Duration::from_secs(5));
+        assert_eq!(step(left, false, false, true), Step::Nothing);
+        assert_eq!(step(left, false, true, false), Step::Back);
+    }
+
+    #[test]
+    fn a_video_nobody_goes_back_to_closes() {
+        assert_eq!(step(Some(WAITS), false, false, true), Step::Close);
+        assert_eq!(step(Some(WAITS), false, true, false), Step::Back, "just in time");
+    }
+}

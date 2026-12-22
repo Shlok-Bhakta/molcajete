@@ -25,6 +25,7 @@ impl Home {
             let _ = events.unbounded_send(Event::Player(playback, event));
         });
         self.playback = Some(playback);
+        self.aside = None;
         self.sleep.playing(&media.kind);
         let then = self.after_video_words();
         if let Some(old) = self.player.take() {
@@ -108,6 +109,7 @@ impl Home {
     /// Takes the controls away.
     pub(super) fn close_player(&mut self, cx: &mut Context<Self>) {
         self.sleep.closed();
+        self.aside = None;
         // A test copy's playback never starts, so sends no reports.
         if let Some(playback) = self.playback.take().filter(|_| !crate::dry_launch()) {
             self.reports_pending = Some((playback, Instant::now() + super::REPORTS_WAIT));

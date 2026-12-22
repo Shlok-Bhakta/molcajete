@@ -142,6 +142,8 @@ impl Home {
             }
         }
         running.extend(self.open_without_a_tile());
+        // A video that was left for something else, first of all.
+        running.splice(0..0, self.aside_tile());
         let shelf = &mut self.shelves[0];
         let focused_title = shelf.items.get(self.item[0]).map(|item| item.title.clone());
         let before = shelf.items.iter().take_while(|item| item.is_running_game).count();
@@ -325,7 +327,7 @@ impl Home {
 
     /// Whether the item's app or game has a window open.
     pub(super) fn running(&self, item: &Item) -> bool {
-        item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
+        self.waits(item) || item.window.as_ref().is_some_and(|find| self.screen.windows.iter().any(|window| find.finds(window)))
     }
 }
 

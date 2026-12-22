@@ -183,6 +183,7 @@ impl Home {
                         && let Some((_, reveal)) = hidden
                     {
                         self.hidden = None;
+                        self.sync_aside(cx);
                         if reveal {
                             windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
                         }
