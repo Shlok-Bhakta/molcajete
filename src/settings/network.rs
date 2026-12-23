@@ -265,9 +265,14 @@ pub fn speed_words(speed: &str) -> String {
     }
 }
 
-/// Reads everything the section shows. `rescan` asks the Wi-Fi to look
-/// again first if its list is old (nmcli's "auto").
-pub fn read(rescan: bool, ssids: &mut HashMap<String, String>) -> Result<Network, String> {
+/// Has the Wi-Fi look for networks again if its list is old (nmcli's
+/// "auto"), and waits until it has.
+pub fn look_again() {
+    let _ = run::read("nmcli", &["-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "auto"]);
+}
+
+/// Reads everything the section shows, the networks as last seen.
+pub fn read(ssids: &mut HashMap<String, String>) -> Result<Network, String> {
     let devices = parse_devices(&run::read("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"])?);
     let mut profiles = parse_profiles(&run::read("nmcli", &["-t", "-f", "NAME,UUID,TYPE,DEVICE", "con", "show"]).unwrap_or_default());
     fill_ssids(&mut profiles, ssids);
@@ -287,11 +292,7 @@ pub fn read(rescan: bool, ssids: &mut HashMap<String, String>) -> Result<Network
         }
     };
     let networks = if wifi_on && wifi_device.is_some() {
-        let list = run::read(
-            "nmcli",
-            &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", if rescan { "auto" } else { "no" }],
-        )
-        .unwrap_or_default();
+        let list = run::read("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"]).unwrap_or_default();
         parse_wifi_list(&list, &profiles)
     } else {
         Vec::new()
