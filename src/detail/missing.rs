@@ -23,7 +23,7 @@ use crate::{
 
 /// What a missing episode's Jellyfin-like id starts with. Nothing on the
 /// server has an id like it.
-const PREFIX: &str = "sonarr-";
+pub(super) const PREFIX: &str = "sonarr-";
 
 /// Whether an episode id is one of these (not on the server).
 pub fn is_missing(id: &str) -> bool {
@@ -39,6 +39,10 @@ pub fn is_sonarr_season(id: &str) -> bool {
 }
 
 /// A season's number from its name ("Season 3" is 3, "Specials" 0).
+fn number_of(season: &jellyfin::Season) -> Option<u64> {
+    season.number.or_else(|| season_number(&season.name))
+}
+
 fn season_number(name: &str) -> Option<u64> {
     if name.eq_ignore_ascii_case("specials") {
         return Some(0);
@@ -68,7 +72,7 @@ impl Detail {
         for (season, list) in lists.iter_mut() {
             // Those made from Sonarr are made again below.
             if !is_sonarr_season(season) {
-                self.fill_in(list);
+                self.fill_in(season, list);
             }
         }
         self.episodes = lists;
@@ -88,14 +92,14 @@ impl Detail {
         let focused = details.seasons.get(self.season).map(|season| season.id.clone());
         let counted = jellyfin::seasons_fact(&details.seasons);
         details.seasons.retain(|season| !is_sonarr_season(&season.id));
-        let here: Vec<u64> = details.seasons.iter().filter_map(|season| season_number(&season.name)).collect();
+        let here: Vec<u64> = details.seasons.iter().filter_map(number_of).collect();
         let mut numbers: Vec<u64> = schedule.episodes.iter().map(|planned| planned.season).filter(|season| !here.contains(season)).collect();
         numbers.sort_unstable();
         numbers.dedup();
         for number in numbers {
             let id = format!("{SEASON_PREFIX}{number}");
-            let at = details.seasons.iter().position(|season| season_number(&season.name).is_some_and(|other| other > number)).unwrap_or(details.seasons.len());
-            details.seasons.insert(at, jellyfin::Season { id: id.clone(), name: format!("Season {number}") });
+            let at = details.seasons.iter().position(|season| number_of(season).is_some_and(|other| other > number)).unwrap_or(details.seasons.len());
+            details.seasons.insert(at, jellyfin::Season { id: id.clone(), name: format!("Season {number}"), number: Some(number), ..Default::default() });
             let list: Vec<Episode> = schedule.missing(number, &[]).into_iter().filter_map(|planned| episode_for(&series, planned)).collect();
             self.episodes.insert(id, list);
         }
@@ -110,10 +114,11 @@ impl Detail {
 
     /// Puts a season's missing episodes in its list, in order, and Sonarr's
     /// names where Jellyfin has only a file's. A season Jellyfin has no
-    /// episode of is left: its number is not known.
-    pub(super) fn fill_in(&self, list: &mut Vec<Episode>) {
+    /// episode of and gives no number is left.
+    pub(super) fn fill_in(&self, season: &str, list: &mut Vec<Episode>) {
         let (Some(schedule), Some(series)) = (&self.schedule, self.series_id()) else { return };
-        fill(schedule, &series, list);
+        let number = self.details.as_ref().and_then(|details| details.seasons.iter().find(|other| other.id == season)).and_then(number_of);
+        fill(schedule, &series, number, list);
     }
 
     /// The Sonarr episode behind a missing episode's id.
@@ -190,10 +195,12 @@ impl Detail {
 /// `fill_in`, apart from the page: missing episodes in, Sonarr's names in
 /// for the file-named ones. Missing episodes already in the list (an
 /// earlier answer's) go first, so the list never has one twice.
-fn fill(schedule: &Schedule, series: &str, list: &mut Vec<Episode>) {
+fn fill(schedule: &Schedule, series: &str, season: Option<u64>, list: &mut Vec<Episode>) {
     list.retain(|episode| episode.missing.is_none());
-    let Some(season) = list.iter().find_map(|episode| episode.season_number) else { return };
-    for episode in list.iter_mut() {
+    let Some(season) = season.or_else(|| list.iter().find_map(|episode| episode.season_number)) else { return };
+    // A special shown among a season's episodes is not one of its own.
+    let own = |episode: &Episode| episode.season_number.is_none_or(|number| number == season);
+    for episode in list.iter_mut().filter(|episode| own(episode)) {
         let Some(number) = episode.number else { continue };
         if episode.name == format!("Episode {number}")
             && let Some(name) = schedule.name_of(season, number)
@@ -212,7 +219,7 @@ fn fill(schedule: &Schedule, series: &str, list: &mut Vec<Episode>) {
             episode.overview.clone_from(&planned.overview);
         }
     }
-    let here: Vec<u64> = list.iter().filter_map(|episode| episode.number).collect();
+    let here: Vec<u64> = list.iter().filter(|episode| own(episode)).filter_map(|episode| episode.number).collect();
     let missing: Vec<Episode> = schedule.missing(season, &here).into_iter().filter_map(|planned| episode_for(series, planned)).collect();
     if missing.is_empty() {
         return;
@@ -292,7 +299,7 @@ mod tests {
     #[test]
     fn missing_episodes_go_in_their_place_once_and_file_names_get_sonarrs() {
         let mut list = vec![here(8, "Episode 8"), here(10, "The Western Capital")];
-        fill(&schedule(), "show", &mut list);
+        fill(&schedule(), "show", None, &mut list);
         let row: Vec<(u64, &str, bool)> = list.iter().map(|episode| (episode.number.unwrap(), episode.name.as_str(), episode.missing.is_some())).collect();
         assert_eq!(
             row,
@@ -303,12 +310,12 @@ mod tests {
         assert!(is_missing(&list[1].media.id) && !is_missing(&list[0].media.id));
         assert_eq!(list[3].missing.unwrap().sonarr, 89);
         // Filled in again (a second answer): still one of each.
-        fill(&schedule(), "show", &mut list);
+        fill(&schedule(), "show", None, &mut list);
         assert_eq!(list.len(), 5);
         // Episode 9 arrives in Jellyfin: its stand-in goes.
         list.retain(|episode| episode.number != Some(9));
         list.push(here(9, "Episode 9"));
-        fill(&schedule(), "show", &mut list);
+        fill(&schedule(), "show", None, &mut list);
         assert!(list.iter().filter(|episode| episode.number == Some(9)).all(|episode| episode.missing.is_none()));
         assert_eq!(list.iter().filter(|episode| episode.number == Some(9)).count(), 1);
     }
@@ -316,7 +323,7 @@ mod tests {
     #[test]
     fn a_season_jellyfin_has_nothing_of_is_left_alone() {
         let mut list = Vec::new();
-        fill(&schedule(), "show", &mut list);
+        fill(&schedule(), "show", None, &mut list);
         assert!(list.is_empty());
     }
 

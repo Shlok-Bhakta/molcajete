@@ -331,8 +331,7 @@ impl Detail {
                     .border_color(if focus > 0.01 { lavender.opacity(focus) } else { clear })
                     .text_size(u(29.))
                     .text_color(rgb(if chosen { TEXT } else { SUBTEXT }))
-                    .whitespace_nowrap()
-                    .child(season.name.clone())
+                    .child(div().max_w(u(TAB_W - 24.)).truncate().tails(u(29.)).child(season.name.clone()))
                     .when(shown > 0.5, |tab| tab.child(spot::over(Spot::Season(index), u(27.))))
                     // The chosen season is underlined when focus is elsewhere.
                     .child(

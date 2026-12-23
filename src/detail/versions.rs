@@ -306,25 +306,27 @@ impl Detail {
         let line = |text: String| div().text_size(u(30.)).text_color(rgb(SUBTEXT)).child(text);
         let mut rows: Vec<gpui::Div> = Vec::new();
         let mut hints: &[(Button, &str)] = &[(Button::B, "back")];
+        // Of one not in the library, any version is the first.
+        let first = panel.ask.id.starts_with(super::missing::PREFIX);
         match &panel.shown {
             Shown::Looking => {
                 let dots = ".".repeat(1 + (panel.at.elapsed().as_millis() / 400 % 3) as usize);
-                rows.push(line(format!("Looking for other versions{dots}")));
+                rows.push(line(format!("Looking for {}{dots}", if first { "versions" } else { "other versions" })));
             }
             Shown::Failed(error) => rows.push(line(format!("Could not look: {error}"))),
             Shown::Found(found) if found.versions.is_empty() => {
                 // What taking one would do is nothing to say with none to take.
                 rows.extend(found.now.clone().filter(|_| found.place.id != 0).map(line));
-                rows.push(line("There are no other versions of it to be had right now.".into()));
+                rows.push(line(if first { "There is no version of it to be had right now." } else { "There are no other versions of it to be had right now." }.into()));
             }
             Shown::Found(found) => {
                 rows.extend(found.now.clone().map(|now| div().pb(u(10.)).text_size(u(28.)).text_color(rgb(SUBTEXT)).child(now)));
-                let first = panel.focus.saturating_sub(SHOWN - 1).min(found.versions.len().saturating_sub(SHOWN));
-                for (index, version) in found.versions.iter().enumerate().skip(first).take(SHOWN) {
+                let top = panel.focus.saturating_sub(SHOWN - 1).min(found.versions.len().saturating_sub(SHOWN));
+                for (index, version) in found.versions.iter().enumerate().skip(top).take(SHOWN) {
                     rows.push(version_row(version, index, index == panel.focus, panel.choosing.filter(|_| index == panel.focus), k));
                 }
-                if found.versions.len() > first + SHOWN {
-                    rows.push(div().text_size(u(24.)).text_color(rgb(OVERLAY)).child(format!("{} more below", found.versions.len() - first - SHOWN)));
+                if found.versions.len() > top + SHOWN {
+                    rows.push(div().text_size(u(24.)).text_color(rgb(OVERLAY)).child(format!("{} more below", found.versions.len() - top - SHOWN)));
                 }
                 hints = if panel.choosing.is_some() {
                     &[(Button::LeftRight, "stream or download"), (Button::A, "go"), (Button::B, "back")]
@@ -333,7 +335,7 @@ impl Detail {
                 };
             }
         }
-        Some(side_panel(VERSIONS_W, "Other versions", Some(name_of(&panel.ask)), rows, hints, shown, k))
+        Some(side_panel(VERSIONS_W, if first { "Find a version" } else { "Other versions" }, Some(name_of(&panel.ask)), rows, hints, shown, k))
     }
 }
 

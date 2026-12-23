@@ -27,10 +27,20 @@ pub struct Details {
     pub seen: Seen,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Season {
     pub id: String,
     pub name: String,
+    pub number: Option<u64>,
+    /// Folders the server has as seasons too, whose episodes this one lists.
+    pub folders: Vec<String>,
+}
+
+impl Season {
+    /// Whether an episode's `SeasonId` means this one.
+    pub fn is(&self, id: &str) -> bool {
+        self.id == id || self.folders.iter().any(|folder| folder == id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -117,7 +127,7 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
     let mut early = None;
     if let Some((seasons, up_next)) = show.take() {
         let up_next = first_episode(up_next, token);
-        let seasons = read_seasons(seasons);
+        let seasons = read_seasons(seasons, session, &root);
         if opened.kind == "Series"
             && let Some(id) = season_to_show(opened, seasons.as_deref().unwrap_or(&[]), up_next.as_ref())
         {
@@ -130,7 +140,7 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
     if series && early.is_none() {
         // The tile did not say it was a show after all.
         let (seasons, up_next) = show_asks();
-        early = Some((read_seasons(seasons), first_episode(up_next, token)));
+        early = Some((read_seasons(seasons, session, &root), first_episode(up_next, token)));
     }
 
     let (seasons, up_next) = match early.filter(|_| series) {
@@ -160,11 +170,56 @@ pub fn details(session: &Session, opened: &Media, words: impl FnOnce(&Details), 
     Ok(details)
 }
 
-pub(super) fn read_seasons(asked: mpsc::Receiver<Result<Value>>) -> Result<Vec<Season>> {
-    Ok(list(&answer(asked)?["Items"])
+pub(super) fn read_seasons(asked: mpsc::Receiver<Result<Value>>, session: &Session, root: &str) -> Result<Vec<Season>> {
+    let reply = answer(asked)?;
+    let items = list(&reply["Items"]);
+    let seasons: Vec<Season> = items
         .iter()
-        .filter_map(|season| Some(Season { id: season["Id"].as_str()?.to_string(), name: season["Name"].as_str().unwrap_or("Season").to_string() }))
-        .collect())
+        .filter_map(|season| {
+            Some(Season {
+                id: season["Id"].as_str()?.to_string(),
+                name: season["Name"].as_str().unwrap_or("Season").to_string(),
+                number: season["IndexNumber"].as_u64(),
+                folders: Vec::new(),
+            })
+        })
+        .collect();
+    // Folders whose files say another season than the folder does: both are
+    // seasons to the server, and both list those episodes.
+    let made_up = |season: &Value| season["LocationType"] == "Virtual";
+    let mixed = items.iter().any(made_up) && !items.iter().all(made_up);
+    if !mixed && seasons.iter().all(|season| season.number.is_some()) {
+        return Ok(seasons);
+    }
+    let user = &session.user_id;
+    let Ok(reply) = get(&format!("/Shows/{root}/Episodes?userId={user}&isMissing=false&enableUserData=false&enableImages=false"), Some(&session.token)) else {
+        return Ok(seasons);
+    };
+    let episodes = list(&reply["Items"]);
+    let held: Vec<(Option<u64>, &str)> = episodes.iter().filter_map(|episode| Some((episode["ParentIndexNumber"].as_u64(), episode["SeasonId"].as_str()?))).collect();
+    Ok(without_folders(seasons, &held))
+}
+
+/// The seasons without those that are only a folder of another's episodes:
+/// "Show S01P01 1080p BluRay" beside Season 1, or a Season 2 folder with
+/// Season 1's files in it. `held` is each episode's season number and the
+/// season it is filed under.
+fn without_folders(seasons: Vec<Season>, held: &[(Option<u64>, &str)]) -> Vec<Season> {
+    let numbered = |number: Option<u64>| number.is_some() && seasons.iter().any(|season| season.number == number);
+    let folder = |season: &Season| {
+        let mut filed = held.iter().filter(|(_, id)| *id == season.id).map(|(number, _)| *number);
+        let mut filed_elsewhere = filed.clone();
+        let own = season.number.is_some() && held.iter().any(|(number, _)| *number == season.number);
+        !own && filed.next().is_some() && filed_elsewhere.all(numbered)
+    };
+    let (folders, mut kept): (Vec<Season>, Vec<Season>) = seasons.iter().cloned().partition(folder);
+    for folder in folders {
+        let number = held.iter().find(|(_, id)| *id == folder.id).and_then(|(number, _)| *number);
+        if let Some(season) = kept.iter_mut().find(|season| season.number == number) {
+            season.folders.push(folder.id);
+        }
+    }
+    kept
 }
 
 /// The first of the asks from `ask_up_next`, best first, that found an
@@ -181,10 +236,11 @@ pub(super) fn first_episode(asks: Vec<(mpsc::Receiver<Result<Value>>, bool)>, to
 /// The season a show's page shows first: the one opened, else the one with
 /// what Play starts, else the first.
 pub(super) fn season_to_show(opened: &Media, seasons: &[Season], up_next: Option<&Episode>) -> Option<String> {
+    let named = |id: &str| seasons.iter().find(|season| season.is(id)).map_or_else(|| id.to_string(), |season| season.id.clone());
     if opened.kind == "Season" {
-        return Some(opened.id.clone());
+        return Some(named(&opened.id));
     }
-    up_next.and_then(|next| next.media.season_id.clone()).or_else(|| seasons.first().map(|season| season.id.clone()))
+    up_next.and_then(|next| next.media.season_id.as_deref()).map(named).or_else(|| seasons.first().map(|season| season.id.clone()))
 }
 
 /// The requests for what Play starts on a show's page, best first, each
@@ -615,7 +671,7 @@ mod tests {
         let seasons = ["Specials", "Season 1", "Season 2"]
             .iter()
             .enumerate()
-            .map(|(at, name)| Season { id: format!("s{at}"), name: name.to_string() })
+            .map(|(at, name)| Season { id: format!("s{at}"), name: name.to_string(), ..Season::default() })
             .collect::<Vec<_>>();
         let next = episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "s2" }), None);
 
@@ -635,6 +691,31 @@ mod tests {
         assert_eq!(describe(&item, &opened, seasons.clone(), None).season_id.as_deref(), Some("s1"));
         let opened = from_tile(json!({ "Id": "show", "Type": "Series" }));
         assert_eq!(describe(&item, &opened, seasons, None).season_id.as_deref(), Some("s0"));
+    }
+
+    #[test]
+    fn a_folder_of_another_seasons_episodes_is_no_season() {
+        let season = |id: &str, number: Option<u64>| Season { id: id.into(), name: id.into(), number, ..Season::default() };
+        let ids = |seasons: &[Season]| seasons.iter().map(|season| season.id.clone()).collect::<Vec<_>>();
+
+        // Season 1's file in a folder called Season 2.
+        let tidy = without_folders(vec![season("one", Some(1)), season("two", Some(2))], &[(Some(1), "two")]);
+        assert_eq!(ids(&tidy), ["one"]);
+        assert!(tidy[0].is("two") && tidy[0].is("one"));
+        // What Play starts is filed under the folder: its season is shown.
+        let opened = from_tile(json!({ "Id": "show", "Type": "Series" }));
+        let next = episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "two" }), None);
+        assert_eq!(season_to_show(&opened, &tidy, next.as_ref()).as_deref(), Some("one"));
+
+        // Two halves of a season in folders of their own names, and specials
+        // numbered in a season.
+        let seasons = vec![season("sp", Some(0)), season("one", Some(1)), season("two", Some(2)), season("S01P01", None), season("S01P02", None)];
+        let held = [(Some(2), "sp"), (Some(2), "two"), (Some(1), "S01P01"), (Some(1), "S01P02")];
+        assert_eq!(ids(&without_folders(seasons, &held)), ["one", "two"]);
+
+        // Kept: the only place an episode is, and one with nothing in it.
+        let seasons = vec![season("one", Some(1)), season("extras", None), season("three", Some(3))];
+        assert_eq!(ids(&without_folders(seasons, &[(Some(1), "one"), (None, "extras")])), ["one", "extras", "three"]);
     }
 
     #[test]
@@ -689,7 +770,7 @@ mod tests {
             "BackdropImageTags": ["b"],
         });
         let opened = from_tile(json!({ "Id": "show", "Type": "Series", "Name": "The Show" }));
-        let seasons = vec![Season { id: "s1".into(), name: "Season 1".into() }];
+        let seasons = vec![Season { id: "s1".into(), name: "Season 1".into(), ..Season::default() }];
         let sample_episode = json!({
             "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "s1", "IndexNumber": 3, "ParentIndexNumber": 1,
             "Name": "Three", "Overview": "<i>x</i>", "RunTimeTicks": 14_400_000_000u64, "ImageTags": {"Primary": "p"},

@@ -36,10 +36,11 @@ impl Detail {
             episodes.iter_mut().filter(|episode| episode.missing.is_none() && (whole || episode.media.id == mark.id)).for_each(set);
         }
         if let Some(details) = self.details.as_mut() {
+            let season = details.seasons.iter().find(|season| season.id == mark.id).cloned().unwrap_or_default();
             if show {
                 details.seen = if mark.watched { Seen::Yes } else { Seen::No };
             }
-            if let Some(next) = details.up_next.as_mut().filter(|next| show || next.media.id == mark.id || next.media.season_id.as_ref() == Some(&mark.id)) {
+            if let Some(next) = details.up_next.as_mut().filter(|next| show || next.media.id == mark.id || next.media.season_id.as_deref().is_some_and(|id| season.is(id))) {
                 set(next);
             }
         }
@@ -62,7 +63,7 @@ mod tests {
                 "UserData": { "PlaybackPositionTicks": ticks, "Played": played } })).unwrap()
         };
         let mut details = crate::detail::tests::details(Some(episode("e2", 50, false)));
-        details.seasons = ["s1", "s2"].map(|id| jellyfin::Season { id: id.into(), name: id.into() }).into();
+        details.seasons = ["s1", "s2"].map(|id| jellyfin::Season { id: id.into(), name: id.into(), ..Default::default() }).into();
         details.season_id = Some("s1".into());
         details.seen = Seen::Partly;
         let number = page.page;
