@@ -306,8 +306,10 @@ impl Home {
         if self.quick_in_front() {
             self.close_quick();
         } else {
-            // The panel and the mouse each want the pads to themselves.
+            // The panel, the mouse and the keyboard each want the pads to
+            // themselves, and the keyboard would be drawn over it.
             self.set_mouse(false, cx);
+            self.close_keyboard(cx);
             self.open_quick(Row::Volume, cx);
         }
         self.sync_pads();

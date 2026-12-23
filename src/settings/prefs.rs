@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{home::talking::Show, player::comfort::{self, Next, Size}};
+use crate::{home::{on_row::Chosen, talking::Show}, player::comfort::{self, Next, Size}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +35,8 @@ pub struct Prefs {
     pub full_day: bool,
     /// Other apps' messages are shown (home/told.rs).
     pub messages: bool,
+    /// Which apps are on the Home row (home/on_row.rs).
+    pub row: Chosen,
 }
 
 impl Default for Prefs {
@@ -52,6 +54,7 @@ impl Default for Prefs {
             next_episode: Next::default(),
             full_day: false,
             messages: true,
+            row: Chosen::default(),
         }
     }
 }
@@ -128,6 +131,10 @@ pub fn save_full_day(on: bool) {
 pub fn save_messages(on: bool) {
     crate::messages::set_enabled(on);
     change(|prefs| prefs.messages = on);
+}
+
+pub fn save_row(edit: impl FnOnce(&mut Chosen)) {
+    change(|prefs| edit(&mut prefs.row));
 }
 
 pub fn save_sounds(on: bool) {

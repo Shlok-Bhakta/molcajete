@@ -1,7 +1,10 @@
 //! X on a show, movie or episode: a small menu over the shelves or the
 //! search page, to mark it watched or not without opening its page (which
 //! is how something begun and given up on leaves Continue watching). Its
-//! page has the same in X's menu there (detail/versions.rs).
+//! page has the same in X's menu there (detail/versions.rs). X on an app
+//! that is not open, on the Home row or under All apps, has one to put it
+//! on that row, first on it, or to take it off (on_row.rs), and under All
+//! apps to close one that is open.
 
 use super::*;
 use crate::{
@@ -9,26 +12,65 @@ use crate::{
     jellyfin::{Mark, Media, Seen},
     spot,
 };
+use on_row::Change;
 
 pub(super) struct TileMenu {
-    media: Media,
+    about: About,
     choice: usize,
+}
+
+enum About {
+    Media(Box<Media>),
+    /// An app, whether it is open, and what can be done about its place on
+    /// the Home row.
+    App(Box<Item>, bool, Vec<Change>),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Mark(bool),
     Page,
+    Close,
+    Row(Change),
 }
 
 fn choices(media: &Media) -> Vec<Choice> {
     media.seen.marks().iter().map(|watched| Choice::Mark(*watched)).chain([Choice::Page]).collect()
 }
 
+impl About {
+    fn choices(&self) -> Vec<Choice> {
+        match self {
+            About::Media(media) => choices(media),
+            About::App(_, open, changes) => open.then_some(Choice::Close).into_iter().chain(changes.iter().copied().map(Choice::Row)).collect(),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            About::Media(media) => name_of(media),
+            About::App(item, ..) => item.title.clone(),
+        }
+    }
+
+    /// A choice's name, and a line about it.
+    fn words(&self, choice: Choice) -> (&'static str, &'static str) {
+        match (choice, self) {
+            (Choice::Mark(watched), About::Media(media)) => media.seen.mark_words(whole(media), watched),
+            (Choice::Page, About::Media(media)) if media.kind == "Movie" => ("More about it", "Other versions, or the trash"),
+            (Choice::Page | Choice::Mark(_), _) => ("More about it", "Its episodes, other versions, or the trash"),
+            (Choice::Close, _) => ("Close it", "Anything not saved is lost"),
+            (Choice::Row(Change::First), _) => ("Put it first", "Before the other apps on the Home row"),
+            (Choice::Row(Change::On), _) => ("Put it on the Home row", "After the apps already there"),
+            (Choice::Row(Change::Off), _) => ("Take it off the Home row", "It stays under All apps"),
+        }
+    }
+}
+
 impl TileMenu {
     /// Clicked on: whether there is such a one, to press A on.
     pub(super) fn point(&mut self, row: usize) -> bool {
-        let there = row < choices(&self.media).len();
+        let there = row < self.about.choices().len();
         if there {
             self.choice = row;
         }
@@ -57,14 +99,26 @@ impl Home {
             return self.jellyfin_not_yet();
         }
         sound::play(Sound::Open);
-        self.tile_menu.open(TileMenu { media, choice: 0 });
+        self.tile_menu.open(TileMenu { about: About::Media(Box::new(media)), choice: 0 });
+    }
+
+    /// Opens it for `item`, if that is an app: whether it is.
+    pub(super) fn open_app_menu(&mut self, item: Item) -> bool {
+        let changes = self.row_changes(&item);
+        if changes.is_empty() {
+            return false;
+        }
+        sound::play(Sound::Open);
+        let open = self.running(&item);
+        self.tile_menu.open(TileMenu { about: About::App(Box::new(item), open, changes), choice: 0 });
+        true
     }
 
     /// A press while it is up: it takes them all.
     pub(super) fn tile_menu_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         let Some(menu) = self.tile_menu.as_mut() else { return };
         self.last_input = Instant::now();
-        let choices = choices(&menu.media);
+        let choices = menu.about.choices();
         match nav {
             Nav::Up | Nav::Left if menu.choice > 0 => {
                 menu.choice -= 1;
@@ -76,7 +130,25 @@ impl Home {
             }
             Nav::Up | Nav::Left | Nav::Down | Nav::Right => sound::play(Sound::Bump),
             Nav::Select => {
-                let (choice, media) = (choices[menu.choice], menu.media.clone());
+                let choice = choices[menu.choice];
+                let media = match &menu.about {
+                    About::Media(media) => media.as_ref().clone(),
+                    About::App(item, ..) => {
+                        let item = item.as_ref().clone();
+                        self.tile_menu.close();
+                        match choice {
+                            Choice::Row(change) => {
+                                sound::play(Sound::Select);
+                                self.change_row(item, change);
+                            }
+                            _ => {
+                                sound::play(Sound::Back);
+                                self.stop_item(&item);
+                            }
+                        }
+                        return cx.notify();
+                    }
+                };
                 self.tile_menu.close();
                 match (choice, self.jellyfin.clone()) {
                     (_, None) => self.jellyfin_not_yet(),
@@ -85,7 +157,7 @@ impl Home {
                         let mark = Mark { name: name_of(&media), id: media.id, series: media.series_id, watched };
                         self.mark_media(session, mark);
                     }
-                    (Choice::Page, Some(session)) => {
+                    (Choice::Page | Choice::Close | Choice::Row(_), Some(session)) => {
                         sound::play(Sound::Select);
                         self.open_detail(session, media);
                     }
@@ -97,7 +169,8 @@ impl Home {
             }
             // Y opens its page from the tile; from here too.
             Nav::Details => {
-                let media = menu.media.clone();
+                let About::Media(media) = &menu.about else { return };
+                let media = media.as_ref().clone();
                 self.tile_menu.close();
                 if let Some(session) = self.jellyfin.clone() {
                     sound::play(Sound::Select);
@@ -118,18 +191,17 @@ impl Home {
         if self.tile_menu.moving() {
             window.request_animation_frame();
         }
-        let rows = choices(&menu.media)
+        let rows = menu
+            .about
+            .choices()
             .into_iter()
             .enumerate()
             .map(|(index, choice)| {
-                let (label, sub) = match choice {
-                    Choice::Mark(watched) => menu.media.seen.mark_words(whole(&menu.media), watched),
-                    Choice::Page => ("More about it", if menu.media.kind == "Movie" { "Other versions, or the trash" } else { "Its episodes, other versions, or the trash" }),
-                };
+                let (label, sub) = menu.about.words(choice);
                 spot::row(panel_row(label.into(), Some(sub.to_string()), index == menu.choice, LAVENDER, None, ROW, k), index, k)
             })
             .collect();
-        Some(side_panel(PANEL_W, "What to do", Some(name_of(&menu.media)), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))
+        Some(side_panel(PANEL_W, "What to do", Some(menu.about.name()), rows, &[(Button::A, "choose"), (Button::B, "back")], shown, k))
     }
 
     /// Tells Jellyfin, on a thread of its own (a long show takes a moment).

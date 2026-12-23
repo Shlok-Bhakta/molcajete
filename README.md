@@ -23,7 +23,10 @@ machine.
   settings panels, system tools and monitors, text editors and archive tools,
   Steam's own game shortcuts and mpv (which only plays a file it is given)
   are left out; other apps are only under All apps. **All apps** (or Start on the Home row) opens a grid
-  of every app, A to Z; typing narrows it down. An app whose program is not
+  of every app, A to Z; typing narrows it down. One that is open is marked there. X on an app there puts it on
+  the Home row or takes it off, and closes it if it is open, and X on an app on that row that is not open
+  puts it first or takes it off (All apps still has it). The row is kept that
+  way in `~/.config/molcajete/settings.json`. An app whose program is not
   installed (a stale `.desktop` file) says it did not start, and why.
   **Desktop**, where the session has one, switches to windows and a pointer
   (see [The desktop](#the-desktop)).
@@ -868,11 +871,12 @@ a dry one, so none of them can act on the TV's own copy.
 | Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
 | Select + Start together | Back here from anywhere, Steam included; things keep running, and a video waits, paused. Here already: out of any page, to the start of the Home row |
 | X on a running tile | Close that game, app or video |
+| X on an app that is not open | Its place on the Home row: first, off it, or on it (from All apps) |
 | X on a show, movie or episode | Mark it watched or not, or start it over next time |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
 | LB / RB | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads |
 | B on the shelves | The start of the shelf, then the first shelf |
-| Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row |
+| Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row. On a search page: type |
 | Select + home button | Quick settings over anything: a game, Big Picture, a video |
 | Select + d-pad up / down | The volume, anywhere |
 | Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |

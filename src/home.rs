@@ -19,6 +19,7 @@ mod listen;
 mod logo;
 mod mouse;
 mod nav;
+pub mod on_row;
 mod over;
 mod previews;
 mod quick;
@@ -345,7 +346,7 @@ pub struct Home {
     detail: Option<Detail>,
     /// A mouse over it (mouse.rs).
     pointed: mouse::Mouse,
-    /// X's menu on a show, movie or episode (tile_menu.rs).
+    /// X's menu on a show, movie or episode, or an app (tile_menu.rs).
     tile_menu: motion::Fading<tile_menu::TileMenu>,
     /// How far the list of shelf names is scrolled, in 1080p units.
     names_scroll: Tween,
@@ -789,9 +790,10 @@ impl Home {
             }
             _ => {
                 self.notices_shown += 1;
-                // Spread over a few spots without anything random.
+                // Spread over a few spots without anything random, none
+                // nearer the edge, or a panel's, than the clock is.
                 let n = self.notices_shown as f32;
-                (((n * 2.399).sin() * 36., (n * 1.731).cos() * 22.), Presence::entering_at(motion::ENTER, motion::LEAVE, now))
+                ((((n * 2.399).sin() + 1.) * 24., (n * 1.731).cos() * 22.), Presence::entering_at(motion::ENTER, motion::LEAVE, now))
             }
         };
         let over = !self.screen.home_in_front();

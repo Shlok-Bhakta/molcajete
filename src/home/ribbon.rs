@@ -50,6 +50,9 @@ pub(super) struct Row {
     /// Tiles with some focus, 0 to 1: the focused one growing, the ones
     /// that had focus shrinking back.
     grow: Vec<(usize, Tween)>,
+    /// The room a tile taken away left, closing up: before which tile, and
+    /// how much is left of it.
+    gap: Option<(usize, Tween)>,
 }
 
 impl Row {
@@ -63,6 +66,7 @@ impl Row {
     fn x(&self, index: usize, now: Instant) -> f32 {
         index as f32 * SLOT
             + self.grow.iter().filter(|(at, _)| *at < index).map(|(_, grow)| GROW * grow.value_at(now)).sum::<f32>()
+            + self.gap.iter().filter(|(at, _)| *at <= index).map(|(_, gap)| gap.value_at(now)).sum::<f32>()
     }
 }
 
@@ -117,7 +121,7 @@ impl Ribbon {
         Ribbon {
             shelf: None,
             focused: 0,
-            row: Row { scroll: Tween::new(0., SLIDE_TIME), grow: Vec::new() },
+            row: Row { scroll: Tween::new(0., SLIDE_TIME), grow: Vec::new(), gap: None },
             rise: Tween::new(1., MOVE_TIME),
             rise_from: 1.,
             rise_top: 0.,
@@ -134,6 +138,7 @@ impl Ribbon {
             return;
         }
         let moved = |index: usize| if index < front { None } else { index.checked_add_signed(by) };
+        self.row.gap = None;
         // Growth on the replaced tiles goes with them; the tiles after them
         // are kept in place for it too.
         let removed: f32 =
@@ -147,6 +152,26 @@ impl Ribbon {
         self.focused = moved(self.focused).unwrap_or(usize::MAX);
         let scroll = self.row.scroll.value_at(now);
         self.row.scroll.jump(scroll + by as f32 * SLOT - removed);
+    }
+
+    /// The tile at `at` of `shelf` was taken away: the ones after it close
+    /// up, and the ones before it stay where they are.
+    pub(super) fn remove(&mut self, shelf: usize, at: usize, now: Instant) {
+        if self.shelf != Some(shelf) {
+            return;
+        }
+        let mut gap = Tween::new(self.row.x(at + 1, now) - self.row.x(at, now), SLIDE_TIME);
+        gap.set_at(0., now);
+        self.row.gap = Some((at, gap));
+        self.row.grow.retain(|(index, _)| *index != at);
+        for (index, _) in self.row.grow.iter_mut().filter(|(index, _)| *index > at) {
+            *index -= 1;
+        }
+        self.focused = match self.focused {
+            focused if focused == at => usize::MAX,
+            focused if focused > at && focused != usize::MAX => focused - 1,
+            focused => focused,
+        };
     }
 
     /// Brings the row in step with the focus. Called on every frame.
@@ -174,7 +199,7 @@ impl Ribbon {
                     // only the focused tile grows, in time with the rise.
                     let mut grow = Tween::new(if first { 1. } else { 0. }, MOVE_TIME);
                     grow.set_at(1., now);
-                    (Row { scroll: Tween::new(target, SLIDE_TIME), grow: vec![(focused, grow)] }, focused)
+                    (Row { scroll: Tween::new(target, SLIDE_TIME), grow: vec![(focused, grow)], gap: None }, focused)
                 }
             };
             // The row in front goes from wherever it had got to.
@@ -220,6 +245,7 @@ impl Ribbon {
             self.focused = focused;
         }
         self.row.scroll.set_at(target, now);
+        self.row.gap = self.row.gap.take().filter(|(_, gap)| gap.moving_at(now));
         self.row.grow.retain(|(index, grow)| *index == focused || grow.moving_at(now) || grow.value_at(now) > 0.);
     }
 
@@ -234,6 +260,7 @@ impl Ribbon {
     pub(super) fn moving(&self, now: Instant) -> bool {
         self.row.scroll.moving_at(now)
             || self.row.grow.iter().any(|(_, grow)| grow.moving_at(now))
+            || self.row.gap.iter().any(|(_, gap)| gap.moving_at(now))
             || self.rise.moving_at(now)
             || self.leaving.iter().any(|left| left.shown.moving_at(now))
     }
@@ -411,18 +438,14 @@ impl Home {
             .border_color(ring)
             .bg(black.opacity(focus))
             .child(face)
-            .children(running.then(|| {
-                div()
-                    .absolute()
-                    .top(u(14.))
-                    .right(u(14.))
-                    .size(u(18.))
-                    .rounded_full()
-                    .bg(green.opacity(edge))
-                    .border_2()
-                    .border_color(black)
-            }))
+            .children(running.then(|| open_dot(k).opacity(edge)))
     }
+}
+
+/// The mark in the corner of the tile of something open.
+pub(super) fn open_dot(k: f32) -> gpui::Div {
+    let u = |x: f32| px(x * k);
+    div().absolute().top(u(14.)).right(u(14.)).size(u(18.)).rounded_full().bg(rgb(GREEN)).border_2().border_color(gpui::black())
 }
 
 /// How big a banner's name is beside its icon (`on`: with focus). A long one
@@ -603,6 +626,21 @@ mod tests {
         ribbon.follow(0, 0, 4, start);
         let grow = |index| ribbon.row.grow.iter().find(|(at, _)| *at == index).map(|(_, grow)| (grow.value_at(start), grow.target()));
         assert_eq!(grow(0), Some((0., 1.)), "the game left grows in, it does not inherit full focus");
+    }
+
+    #[test]
+    fn the_tiles_after_one_taken_away_close_up() {
+        let start = Instant::now();
+        let mut ribbon = Ribbon::new();
+        ribbon.follow(0, 2, 10, start);
+        let places = |ribbon: &Ribbon, tiles: &[usize], now| tiles.iter().map(|at| ribbon.row.x(*at, now) - ribbon.row.scroll.value_at(now)).collect::<Vec<_>>();
+        let before = places(&ribbon, &[0, 1, 3, 4], start);
+        ribbon.remove(0, 2, start);
+        ribbon.follow(0, 2, 9, start);
+        assert_eq!(places(&ribbon, &[0, 1, 2, 3], start), before, "everything is where it was at first");
+        assert_eq!(places(&ribbon, &[2], start + ms(5000)), [2. * SLOT - SLOT]);
+        ribbon.follow(0, 2, 9, start + ms(5000));
+        assert!(ribbon.row.gap.is_none() && !ribbon.moving(start + ms(5000)));
     }
 
     #[test]

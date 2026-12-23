@@ -199,13 +199,13 @@ impl Home {
     }
 
     /// Tiles for the windows no tile on the Home row stands for: an app
-    /// opened from All apps, or the Minecraft a launcher outside Steam
+    /// opened from All apps, one taken off the row, or the Minecraft a launcher outside Steam
     /// started. Without one there was no way back to it, or to close it.
     fn open_without_a_tile(&mut self) -> Vec<Item> {
         self.open_tiles.retain(|(app_id, _)| self.screen.windows.iter().any(|window| window.app_id == *app_id));
         let row = &self.shelves[0].items;
         let mut tiles: Vec<Item> = Vec::new();
-        for window in self.screen.windows.iter().filter(|window| windows::someones_app(window)) {
+        for window in self.screen.windows.iter().filter(|window| windows::someones_app(window) || library::taken_off(window)) {
             let shown = row.iter().filter(|item| !item.is_running_game).chain(&tiles);
             if shown.filter_map(|item| item.window.as_ref()).any(|find| find.finds(window)) {
                 continue;
@@ -363,7 +363,7 @@ impl Home {
 /// Whether closing it can lose something: a game, or whatever was opened from
 /// All apps. The home screen's own apps (YouTube, the browser) hold nothing.
 fn loses(item: &Item) -> bool {
-    item.game.is_some() || item.is_running_game
+    item.game.is_some() || item.is_running_game && !item.window.as_ref().is_some_and(|find| library::own(&find.app_id))
 }
 
 /// A game started or brought forward from here through Steam, followed until

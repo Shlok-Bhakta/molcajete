@@ -92,18 +92,20 @@ pub fn shelves() -> Vec<Shelf> {
         .into_iter()
         .filter(|(app, _)| app.categories.iter().any(|category| FRONT_ROW.contains(&category.as_str())));
     apps.extend(front.take(ROW_APPS).map(|(_, item)| item));
-    apps.push(all_apps_tile());
-    // Only in a session that can switch to one.
-    if crate::home::desktop::offered() {
-        apps.push(desktop_tile());
-    }
-    apps.push(add_tile());
     // Behind the Steam tile goes a picture from an installed game, a
     // different one each start.
     let heroes: Vec<PathBuf> = games.iter().filter(|game| game.installed).filter_map(|game| steam::art(&game.id, "library_hero.jpg")).collect();
     if !heroes.is_empty() {
         apps[0].hero = Some(heroes[steam::now() as usize % heroes.len()].clone());
     }
+    // As changed since with X's menu.
+    let mut apps = crate::settings::prefs::load().row.row(apps, all_apps);
+    apps.push(all_apps_tile());
+    // Only in a session that can switch to one.
+    if crate::home::desktop::offered() {
+        apps.push(desktop_tile());
+    }
+    apps.push(add_tile());
     // The game shelves come a moment later from the home screen's watcher
     // (home/games.rs), which may first have tile pictures to make.
     apps.push(requests_tile());
@@ -113,8 +115,9 @@ pub fn shelves() -> Vec<Shelf> {
 
 /// How many of the installed apps get a tile on the Home row.
 const ROW_APPS: usize = 4;
-/// The kinds of installed app that get a tile on the row. Anything else
-/// (a tool for a mouse or a headset, say) is only under All apps.
+/// The kinds of installed app that get a tile on the row by themselves.
+/// Anything else (a tool for a mouse or a headset, say) is only under All
+/// apps, until it is put on (home/on_row.rs).
 const FRONT_ROW: &[&str] = &["AudioVideo", "Video", "Audio", "Game", "Network"];
 
 /// Every app that can be opened from here, A to Z, for the All apps page:
@@ -518,13 +521,27 @@ pub fn open_window(window: &crate::windows::Window) -> Item {
     if crate::windows::is_minecraft(window) {
         return minecraft_window(window, crate::prism::playing());
     }
-    let known = installed_apps().into_iter().map(|(_, item)| item);
-    let known = known.into_iter().find(|item| item.window.as_ref().is_some_and(|find| find.app_id.eq_ignore_ascii_case(&window.app_id)));
+    let its = |item: &Item| item.window.as_ref().is_some_and(|find| find.finds(window) || find.app_id.eq_ignore_ascii_case(&window.app_id));
     let find = Some(Match::app(&window.app_id));
-    match known {
+    match apps().into_iter().find(its).or_else(|| installed_apps().into_iter().map(|(_, item)| item).find(its)) {
+        // Steam's other windows are not Big Picture.
+        Some(item) if item.window.as_ref().is_some_and(|find| find.title.is_some()) => item,
         Some(item) => Item { window: find, ..item },
         None => unknown_window(window, icon_path(&window.app_id.to_lowercase())),
     }
+}
+
+/// Whether an app is one of the ones in `apps`.
+pub fn own(app_id: &str) -> bool {
+    let own = [steam::WINDOWS[0], "org.jellyfin.JellyfinDesktop", crate::youtube::APP_ID, crate::windows::BROWSER_APP_ID, crate::discord::APP_ID];
+    own.contains(&app_id)
+}
+
+/// Whether `window` is one of the home screen's own apps that the row always
+/// has a tile for, unless that was taken off (home/on_row.rs): the browser
+/// and the like are found as anyone's app.
+pub fn taken_off(window: &crate::windows::Window) -> bool {
+    [crate::youtube::APP_ID, crate::discord::APP_ID].contains(&window.app_id.as_str()) || big_picture().finds(window)
 }
 
 /// Minecraft's tile while it runs: the modpack Prism Launcher started, with
@@ -1041,6 +1058,12 @@ fn icon_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_app_with_a_tile_of_its_own_is_known() {
+        assert!(apps().iter().all(|item| item.window.as_ref().is_some_and(|find| own(&find.app_id))));
+        assert!(!own("thunar"));
+    }
 
     #[test]
     fn a_running_minecraft_goes_by_its_modpack() {
