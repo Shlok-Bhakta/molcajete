@@ -349,6 +349,9 @@ impl Settings {
                 vec!["Games and videos stop. Turn it on again with its power button.".into()],
                 vec![("Turn off".into(), Act::TurnOff)],
             ),
+            (Key::RestartHome, _) if !self.ends_with_home.is_empty() => {
+                self.ask("Restart the home screen?", self.ends_with_home.clone(), vec![("Restart".into(), Act::RestartHome)]);
+            }
             (Key::RestartHome, _) => return self.act(Act::RestartHome),
             (Key::TvPair, _) => {
                 self.spawn(row.key.clone(), "Looking for the TV…".into(), "Connected to the TV".into(), part::TV, Failed::Say, || {

@@ -163,7 +163,13 @@ impl Settings {
                 y += height + ROW_GAP;
                 // A row going past either end fades, gone before its words
                 // are cut through.
-                let shown = nav::shown(top, height, ROWS_ROOM);
+                let mut shown = nav::shown(top, height, ROWS_ROOM);
+                // A heading at the end is nothing without a row under it.
+                if matches!(row.kind, Kind::Heading)
+                    && let Some(next) = rows.get(index + 1)
+                {
+                    shown = shown.min(nav::shown(y - scroll, nav::Place::height(next), ROWS_ROOM));
+                }
                 if top + height > ROWS_ROOM && shown < 0.5 && !matches!(row.kind, Kind::Heading) {
                     below += 1;
                 }
@@ -570,7 +576,7 @@ fn row_view(row: &Row, (index, clicks): (usize, bool), focused: bool, grow: f32,
         div().text_size(u(34.)).text_color(rgb(accent)).opacity(pulse).child(busy.clone()).into_any_element()
     } else {
         match &row.kind {
-            Kind::Info(value) => div().text_size(u(34.)).text_color(color(TEXT, 0.55)).child(value.clone()).into_any_element(),
+            Kind::Info(value) => div().text_size(u(34.)).text_color(color(TEXT, 0.55)).truncate().child(value.clone()).into_any_element(),
             Kind::Toggle(on) => switch(*on, accent, k).into_any_element(),
             Kind::Choose { options, at } => {
                 let value = options.get(*at).cloned().unwrap_or_default();
@@ -670,7 +676,8 @@ fn row_view(row: &Row, (index, clicks): (usize, bool), focused: bool, grow: f32,
         .child(div().absolute().left(u(-46.)).top(u(height / 2. - 5.)).w(u(24. * grow)).h(u(10.)).rounded(u(5.)).bg(rgb(accent)))
         .children(tree)
         .child(div().flex().items_center().gap(u(ICON_GAP)).pl(u(indent)).min_w_0().flex_1().children(lead).child(label))
-        .child(div().flex_none().child(right))
+        // A long value leaves its name room, beside a video in the corner too.
+        .child(div().flex_none().when(matches!(row.kind, Kind::Info(_)), |value| value.max_w(relative(0.64))).child(right))
 }
 
 /// An on/off switch: a thin ring with a dot that sits right when on.

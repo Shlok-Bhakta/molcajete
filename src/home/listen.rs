@@ -28,6 +28,10 @@ impl Home {
         if let Some(window) = self.screen.active.as_ref().filter(|window| window.app_id != windows::HOME_APP_ID) {
             self.left = Some(window.clone());
         }
+        // What was started from a search page is here.
+        if !self.screen.home_in_front() && self.search_waits.take_if(|launch| *launch == self.launches).is_some() {
+            self.put_search_away(cx);
+        }
         // Something else came forward over quick settings (a phone's cast
         // opening YouTube): the panel goes rather than wait behind it, still
         // open on coming back and holding an update's restart meanwhile.

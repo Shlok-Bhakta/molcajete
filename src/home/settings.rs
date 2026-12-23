@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{AnyElement, Context, KeyDownEvent, Window};
 
-use super::{Event, Home};
+use super::{Event, Home, Item};
 use crate::{
     input::Nav,
     settings::{Outcome, Settings, Update},
@@ -30,6 +30,11 @@ impl Home {
                 cx.background_executor().timer(Duration::from_millis(66)).await;
                 let open = this.update(cx, |this, cx| {
                     let Some(page) = this.settings.as_mut() else { return false };
+                    // Closed, with an app back in front of its last frames.
+                    if page.is_gone() {
+                        this.settings = None;
+                        return false;
+                    }
                     if page.tick() || page.moving() {
                         cx.notify();
                     }
@@ -41,6 +46,38 @@ impl Home {
             }
         })
         .detach();
+    }
+
+    /// What the page, just opened from quick settings, was opened over: a
+    /// video, or an app's tile. B goes back to it.
+    pub(super) fn settings_over(&mut self, under: Option<(bool, Option<Item>)>) {
+        let under = match under {
+            Some((true, _)) => Some(None),
+            Some((false, app)) => app.map(Some),
+            None => None,
+        };
+        self.settings_from = self.settings.as_ref().map(|page| page.id).zip(under);
+    }
+
+    /// The page closed: back to what it was opened over, if that is still
+    /// open.
+    fn back_from_settings(&mut self, cx: &mut Context<Self>) {
+        let Some((page, under)) = self.settings_from.take() else { return };
+        if self.settings.as_ref().is_none_or(|open| open.id != page) {
+            return;
+        }
+        match under {
+            Some(app) if self.running(&app) => self.open_item(&app),
+            Some(_) => {}
+            None => self.go_back_to_video(cx),
+        }
+    }
+
+    /// What restarting the home screen would put an end to, in words.
+    fn ends_with_home(&self) -> Vec<String> {
+        let timer = self.sleep.left(std::time::Instant::now()).is_some() || self.sleep.after_video();
+        let video = self.playback.is_some().then(|| "The video stops. It goes on from the same place next time.".to_string());
+        video.into_iter().chain(timer.then(|| "The sleep timer is turned off.".to_string())).collect()
     }
 
     /// For screenshots: the page open at a section (see `Settings::preview`).
@@ -67,15 +104,20 @@ impl Home {
     pub(super) fn settings_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.last_input = std::time::Instant::now();
         let keyboard = self.keyboard.is_some();
+        let ends = self.ends_with_home();
         let Some(page) = self.settings.as_mut() else { return };
         if page.is_gone() {
             self.settings = None;
             return;
         }
         page.repeating = self.repeating;
+        page.ends_with_home = ends;
         match page.nav(nav, keyboard) {
             Outcome::Stay => {}
-            Outcome::Close => self.close_keyboard(cx),
+            Outcome::Close => {
+                self.close_keyboard(cx);
+                self.back_from_settings(cx);
+            }
             Outcome::OpenKeyboard => self.open_keyboard(cx),
             Outcome::CloseKeyboard => self.close_keyboard(cx),
             Outcome::RestartHome => {

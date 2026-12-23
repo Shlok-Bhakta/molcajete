@@ -139,7 +139,7 @@ impl PlayerView {
         } else if self.skip_up() {
             vec![(&[Button::A][..], "skip opening"), (&[Button::B], "dismiss")]
         } else if self.next_up() {
-            vec![(&[Button::A][..], "next episode"), (&[Button::B], "dismiss")]
+            vec![(&[Button::A][..], "play now"), (&[Button::B], "not now")]
         } else {
             vec![(&[Button::A][..], if self.paused { "play" } else { "pause" })]
         };

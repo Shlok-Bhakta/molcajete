@@ -401,7 +401,7 @@ impl Search {
             _ => "Shows and movies",
         };
         let mut lines = Vec::new();
-        for (group, name, named) in [(0..split, name, both), (split..more, "Episodes", both), (more..self.results.len(), NOT_HERE, true)] {
+        for (group, name, named) in [(0..split, name, both), (split..more, "Episodes", true), (more..self.results.len(), NOT_HERE, true)] {
             for start in group.clone().step_by(columns) {
                 lines.push(Line {
                     tiles: ROW_H,
@@ -1115,16 +1115,21 @@ impl Home {
                         None => self.jellyfin_not_yet(),
                     },
                     Some(media) => self.open_details(media, cx),
-                    // A game or an app starts, and the page goes: coming
-                    // back finds the home screen, with the search kept.
+                    // A game or an app starts, and the page goes with it in
+                    // front: coming back finds the home screen, with the
+                    // search kept.
                     // Already on its way (a second press): nothing to do.
                     None if self.opening_now(&item) => {}
-                    // The page goes, so a notice says it is on its way.
                     None => {
-                        self.close_search(cx);
                         self.open_item(&item);
                         if self.opening_now(&item) {
+                            // The page is there until its window is
+                            // (`on_screen`): one that does not start leaves
+                            // the place among the others.
+                            self.search_waits = Some(self.launches);
                             self.show_notice(format!("Opening {}", item.title), super::apps::ON_ITS_WAY, LAVENDER);
+                        } else {
+                            self.put_search_away(cx);
                         }
                     }
                 }
