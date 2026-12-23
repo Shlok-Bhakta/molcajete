@@ -103,6 +103,11 @@ impl Home {
             return;
         };
         self.lend_pictures(&mut media);
+        // None to lend (an episode started from its show's page): fetched.
+        if let Some(session) = self.jellyfin.clone().filter(|_| media.tile.is_none() && media.art.tile.is_some()) {
+            let (wanted, events) = (vec![media.clone()], self.events.clone());
+            std::thread::spawn(move || browse::fetch_tiles(&session, wanted, &events, || true));
+        }
         if duration > 0. {
             media.progress = Some((position / duration).clamp(0., 1.) as f32);
         }
@@ -142,6 +147,14 @@ impl Home {
                     to.clone_from(from);
                 }
             }
+        }
+    }
+
+    /// Pictures that arrived, if one is its tile's.
+    pub(super) fn aside_picture(&mut self, pictures: &[browse::Picture]) {
+        let Some(media) = self.aside.as_mut().map(|aside| &mut aside.media) else { return };
+        if let Some(picture) = pictures.iter().find(|picture| picture.tile.is_some() && picture.id == media.id && picture.from == media.art.tile) {
+            media.tile.clone_from(&picture.tile);
         }
     }
 

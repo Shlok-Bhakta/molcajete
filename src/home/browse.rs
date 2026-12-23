@@ -199,6 +199,7 @@ impl Home {
         if let Some(search) = self.search.as_mut() {
             search.apply_pictures(&pictures);
         }
+        self.aside_picture(&pictures);
         crate::timing::note(|| {
             let missing = self
                 .shelves
