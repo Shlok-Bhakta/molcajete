@@ -64,7 +64,7 @@ use gpui::{
 };
 
 use crate::{
-    Back, Details, Down, Find, Left, Right, Secondary, Select, Up,
+    Back, Details, Down, Find, JumpBack, JumpOn, Left, Right, Secondary, Select, Up,
     cursor::{self, CursorView},
     detail::{self, Detail},
     grab::{self, Key},

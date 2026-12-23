@@ -59,7 +59,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
-actions!(molcajete, [Left, Right, Up, Down, Select, Back, Secondary, Details, Find, Quit]);
+actions!(molcajete, [Left, Right, Up, Down, JumpBack, JumpOn, Select, Back, Secondary, Details, Find, Quit]);
 
 /// `MOLCAJETE_DRY_LAUNCH`: a test copy, which must not start apps or videos.
 /// Steam and Chrome hand a launch to the copy already running in the real
@@ -140,6 +140,8 @@ fn main() {
             KeyBinding::new("right", Right, None),
             KeyBinding::new("up", Up, None),
             KeyBinding::new("down", Down, None),
+            KeyBinding::new("pageup", JumpBack, None),
+            KeyBinding::new("pagedown", JumpOn, None),
             KeyBinding::new("enter", Select, None),
             KeyBinding::new("escape", Back, None),
             KeyBinding::new("x", Secondary, None),
