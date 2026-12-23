@@ -30,7 +30,7 @@ pub struct Window {
 impl Window {
     /// `steam_app_<id>` if this is a Steam game's window.
     pub fn steam_game(&self) -> Option<&str> {
-        if self.app_id.starts_with("steam_app_") { Some(&self.app_id) } else { self.game.as_deref() }
+        if self.app_id.starts_with("steam_app_") { Some(&self.app_id) } else { self.game.as_deref().filter(|game| game.starts_with("steam_app_")) }
     }
 }
 
@@ -185,6 +185,11 @@ pub fn made_for_mouse(window: &Window) -> bool {
         let short = app.rsplit('.').next().unwrap_or(app);
         window.app_id.eq_ignore_ascii_case(app) || window.app_id.eq_ignore_ascii_case(short)
     })
+}
+
+/// Whether `window` is Prism Launcher's own.
+pub fn is_prism(window: &Window) -> bool {
+    same_app(&window.app_id, "org.prismlauncher.PrismLauncher")
 }
 
 /// Whether `window` is Minecraft's, whichever launcher started it, Steam's or
@@ -907,9 +912,12 @@ impl Games {
                 // A window that was open before the game started (Kodi, say)
                 // is not one of its own.
                 let since = self.added_since.is_some_and(|since| self.seen.get(&window.app_id).is_some_and(|seen| *seen >= since));
-                let guess = added_game(game.is_some() || !since, &added);
+                // Started by Prism Launcher, and not by way of Steam: not
+                // put down to another game that is still running.
+                let own = is_minecraft(window).then(crate::prism::playing_id).flatten();
+                let guess = added_game(game.is_some() || own.is_some() || !since, &added);
                 self.guessed |= guess.is_some();
-                self.named.insert(window.app_id.clone(), game.or(guess));
+                self.named.insert(window.app_id.clone(), own.or(game).or(guess));
             }
         }
         // Forget windows that have closed: the same program may be another
@@ -983,7 +991,7 @@ fn game_programs() -> (Vec<(String, String)>, Vec<String>) {
 /// The game a process belongs to, from its environment: `SteamAppId`, or
 /// for a game added to Steam from outside its store, whose `SteamAppId` is
 /// only half of it, `SteamGameId`, the id its tile and Steam start it by.
-fn game_id(environ: &[u8]) -> Option<String> {
+pub fn game_id(environ: &[u8]) -> Option<String> {
     let var = |name: &[u8]| {
         environ.split(|&byte| byte == 0).find_map(|var| var.strip_prefix(name)).and_then(|id| std::str::from_utf8(id).ok())
     };
@@ -1026,7 +1034,7 @@ fn answer(code: Option<i32>, stdout: &str) -> Option<Vec<Window>> {
     )
 }
 
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

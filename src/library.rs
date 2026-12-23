@@ -484,7 +484,12 @@ fn shortcut_item(shortcut: &steam::Shortcut, line: String) -> Item {
     let tile = shortcut.hero.as_deref().zip(shortcut.logo.as_deref()).and_then(|(hero, logo)| made_tile(&shortcut.game.id, hero, logo));
     let (from, to) = colours_for(&shortcut.game.name);
     let brand = tile.is_none().then(|| Brand { icon: shortcut.icon.clone(), from, to });
-    Item { tile, hero: shortcut.hero.clone(), brand, ..game_item(&shortcut.game, line) }
+    let item = Item { tile, hero: shortcut.hero.clone(), brand, ..game_item(&shortcut.game, line) };
+    // Prism Launcher's own, which Steam does not know (windows.rs finds it).
+    match &shortcut.command {
+        Some(command) => Item { command: command.clone(), window: Some(Match::app(&shortcut.game.id)), ..item },
+        None => item,
+    }
 }
 
 /// A tile for a Steam game that has a window open, so it can be returned to
@@ -531,8 +536,7 @@ fn minecraft_window(window: &crate::windows::Window, playing: Option<(String, cr
     let title = if title.starts_with("Minecraft") { title } else { "Minecraft".into() };
     let item = unknown_window(&crate::windows::Window { title, ..window.clone() }, None);
     let Some((folder, instance)) = playing else { return item };
-    let id: String = folder.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-    let tile = instance.hero.as_deref().zip(instance.logo.as_deref()).and_then(|(hero, logo)| made_tile(&format!("prism-{id}"), hero, logo));
+    let tile = instance.hero.as_deref().zip(instance.logo.as_deref()).and_then(|(hero, logo)| made_tile(&crate::prism::id(&folder), hero, logo));
     let (from, to) = colours_for(&instance.name);
     let brand = tile.is_none().then_some(Brand { icon: instance.icon, from, to });
     Item { title: instance.name, line: item.title.clone(), tile, hero: instance.hero, brand, ..item }

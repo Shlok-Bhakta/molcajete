@@ -4,6 +4,7 @@
 //! nothing is left in front.
 
 use super::*;
+use crate::prism;
 
 impl Home {
     /// Lets the app being opened have the controllers. It must not get the
@@ -83,7 +84,8 @@ impl Home {
                 self.leave_steam = Some(Instant::now() + LEAVE_STEAM);
                 let shelved = self.shelves.iter().flat_map(|shelf| &shelf.items);
                 let tile = shelved.filter(|item| !item.is_running_game && !item.command.is_empty()).find(|item| item.window.as_ref() == Some(&find));
-                if let (Some(tile), Some(id)) = (tile, find.app_id.strip_prefix("steam_app_")) {
+                if let Some(tile) = tile {
+                    let id = find.app_id.strip_prefix("steam_app_").unwrap_or(&find.app_id);
                     self.keep_loading(find.clone(), tile.command.clone(), id.to_string(), cx);
                 }
             }
@@ -98,10 +100,16 @@ impl Home {
         let launch = self.launches;
         self.opening.push((find.clone(), command.clone(), started));
         cx.spawn(async move |this, cx| {
+            // Prism Launcher has no window and no game yet for a while.
+            let mut preparing = prism::is(&id);
             loop {
                 cx.background_executor().timer(LOADING_LOOK).await;
                 let id = id.clone();
-                let up = cx.background_executor().spawn(async move { !crate::leftovers::find(&id).is_empty() }).await;
+                preparing &= started.elapsed() < PREPARING_WAIT;
+                let look = move || if prism::is(&id) { (prism::up(&id), preparing && prism::running()) } else { (!crate::leftovers::find(&id).is_empty(), false) };
+                let (loading, still) = cx.background_executor().spawn(async move { look() }).await;
+                preparing &= !loading;
+                let up = loading || still;
                 let look = this.update(cx, |home, cx| {
                     let mark = home.opening.iter_mut().find(|(opening, started, _)| *opening == find && *started == command);
                     // Its window came, X gave up on it, or something else
@@ -133,7 +141,7 @@ impl Home {
         };
         let mut running: Vec<Item> = self.screen.windows.iter().filter_map(|window| library::running_game(window, name)).collect();
         // Downloads make way for a game (requests/giving_way.rs).
-        crate::requests::giving_way::games_running(!running.is_empty());
+        crate::requests::giving_way::games_running(self.screen.windows.iter().any(windows::is_game));
         // One tile for each game, however many windows it has open (Prism
         // Launcher and the Minecraft it started).
         let mut seen = std::collections::HashSet::new();
@@ -229,7 +237,7 @@ impl Home {
         match &item.window {
             Some(find) if self.running(item) => {
                 self.hand_over(Some(find));
-                self.game_from_home = through_steam(item, find).then(|| FromHome::new(find.clone()));
+                self.game_from_home = followed(item, find).then(|| FromHome::new(find.clone()));
                 windows::bring_forward(find.front(&self.screen.windows))
             }
             // Already on its way: a second press would start it twice. So
@@ -246,7 +254,7 @@ impl Home {
                     self.sync_sharp();
                 }
                 self.hand_over(item.window.as_ref());
-                self.game_from_home = item.window.clone().filter(|find| through_steam(item, find)).map(FromHome::new);
+                self.game_from_home = item.window.clone().filter(|find| followed(item, find)).map(FromHome::new);
                 self.launch_app(item);
             }
             _ => {}
@@ -386,7 +394,10 @@ impl FromHome {
     }
 
     fn look(&mut self, open: &[windows::Window]) -> Went {
-        let mut its = open.iter().filter(|window| self.find.finds(window)).peekable();
+        // Steam's number is on its launcher too, and Prism Launcher's own
+        // name for it only on the game.
+        let launcher = |window: &windows::Window| prism::is(&self.find.app_id) && windows::is_prism(window);
+        let mut its = open.iter().filter(|window| self.find.finds(window) || launcher(window)).peekable();
         if its.peek().is_some() {
             self.seen = true;
             self.launcher = its.all(windows::made_for_mouse);
@@ -405,6 +416,9 @@ const LOADING_LOOK: Duration = Duration::from_secs(2);
 /// The longest a game can take to show its window after its launcher's went
 /// and still be shown as opening.
 const LOADING_WAIT: Duration = Duration::from_secs(300);
+/// How long Prism Launcher may take to start the game once its window has
+/// gone: it is looking through the mods.
+const PREPARING_WAIT: Duration = Duration::from_secs(45);
 
 /// Said under "Opening …" until its window is there (`settle_opening`).
 pub(super) const ON_ITS_WAY: &str = "One moment";
@@ -575,7 +589,13 @@ fn fresh_select(from_keys: bool, repeating: bool, enter_held: bool) -> bool {
 /// Steam: a Steam game, or one added to Steam from outside its store, whose
 /// window has a name of its own.
 pub(super) fn through_steam(item: &Item, find: &windows::Match) -> bool {
-    item.game.is_some() || find.app_id.starts_with("steam_app_")
+    !prism::is(&find.app_id) && (item.game.is_some() || find.app_id.starts_with("steam_app_"))
+}
+
+/// Whether what becomes of it is followed (`FromHome`): a game's launcher
+/// goes before the game is there.
+fn followed(item: &Item, find: &windows::Match) -> bool {
+    prism::is(&find.app_id) || through_steam(item, find)
 }
 
 /// The Steam game (its id) whose last run to look for before `item`

@@ -1,6 +1,7 @@
-//! What Prism Launcher knows of its Minecraft instances, for those added to
-//! Steam (steam/shortcuts.rs), which knows none of it, and for the one being
-//! played: its name, when each was last played and for how long, its icon,
+//! What Prism Launcher knows of its Minecraft instances: each has a tile of
+//! its own among the games, started by Prism Launcher itself or, once added
+//! to Steam (steam/shortcuts.rs), which knows none of this, by Steam. Of
+//! each, and of the one being played: its name, when each was last played and for how long, its icon,
 //! and pictures for its tile. A modpack
 //! made with FancyMenu brings a title screen of its own, whose background
 //! and logo stand in for the ones Steam has of its games; any other has its
@@ -34,18 +35,80 @@ pub fn instance(folder: &str) -> Option<Instance> {
     read(&instances(&root), &root.join("icons"), folder)
 }
 
-/// The instance being played, and its folder: Minecraft's Java is at work in
-/// it. The newest, should there be two.
-pub fn playing() -> Option<(String, Instance)> {
-    let root = root()?;
+/// Every instance, with its folder.
+pub fn all() -> Vec<(String, Instance)> {
+    let Some(root) = root() else { return Vec::new() };
     let instances = instances(&root);
-    let folders = fs::read_dir("/proc").ok()?.flatten().filter_map(|entry| {
+    let folders = fs::read_dir(&instances).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    // Not where it makes a new one.
+    let folders = folders.filter(|folder| !folder.ends_with("LAUNCHER_TEMP") && !folder.ends_with("MMC_TEMP"));
+    folders.filter_map(|folder| Some((folder.clone(), read(&instances, &root.join("icons"), &folder)?))).collect()
+}
+
+/// What stands for the instance in `folder` where a Steam game has its
+/// number: on its tile, its pictures and its window.
+pub fn id(folder: &str) -> String {
+    let plain: String = folder.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    format!("{ID}{plain}")
+}
+
+const ID: &str = "prism-";
+
+/// Whether `id` is one of those.
+pub fn is(id: &str) -> bool {
+    id.starts_with(ID)
+}
+
+/// The command that has Prism Launcher start the instance in `folder`.
+pub fn command(folder: &str) -> String {
+    let own = root().is_some_and(|root| root.components().any(|part| part.as_os_str() == ".var"));
+    let launcher = if own { "flatpak run org.prismlauncher.PrismLauncher" } else { "prismlauncher" };
+    format!("{launcher} --launch {}", crate::windows::quote(folder))
+}
+
+/// The folders of the instances being played: Minecraft's Java is at work
+/// in each. And the game of Steam's it is part of, if Steam started it.
+fn played(instances: &Path) -> Vec<(String, Option<String>)> {
+    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let folders = processes.filter_map(|entry| {
         let process = entry.path();
         // Only this user's can be read.
         let java = fs::read_to_string(process.join("comm")).is_ok_and(|name| name.trim() == "java");
-        folder(&instances, &fs::read_link(process.join("cwd")).ok().filter(|_| java)?)
+        let folder = folder(instances, &fs::read_link(process.join("cwd")).ok().filter(|_| java)?)?;
+        Some((folder, fs::read(process.join("environ")).ok().and_then(|environ| crate::windows::game_id(&environ))))
     });
-    folders.filter_map(|folder| Some((folder.clone(), read(&instances, &root.join("icons"), &folder)?))).max_by_key(|(_, instance)| instance.last_played)
+    folders.collect()
+}
+
+/// The instance being played, and its folder. The newest, should there be
+/// two.
+pub fn playing() -> Option<(String, Instance)> {
+    let root = root()?;
+    let instances = instances(&root);
+    let known = played(&instances).into_iter().filter_map(|(folder, _)| Some((folder.clone(), read(&instances, &root.join("icons"), &folder)?)));
+    known.max_by_key(|(_, instance)| instance.last_played)
+}
+
+/// What the Minecraft being played goes by (`id`), if Prism Launcher started
+/// it, and not by way of Steam.
+pub fn playing_id() -> Option<String> {
+    let (folder, _) = playing()?;
+    let steams = |(played, game): (String, Option<String>)| played == folder && game.is_some();
+    let by_steam = played(&instances(&root()?)).into_iter().any(steams);
+    (!by_steam).then(|| id(&folder))
+}
+
+/// Whether the instance `id` stands for is being played, or loading.
+pub fn up(id: &str) -> bool {
+    root().is_some_and(|root| played(&instances(&root)).iter().any(|(folder, _)| self::id(folder) == id))
+}
+
+/// Whether Prism Launcher is running: between its "Please wait..." and the
+/// game's Java it checks the mods, for a while, with no window at all.
+pub fn running() -> bool {
+    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+    // Its program goes by ".prismlauncher-wrapped" on NixOS.
+    processes.filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok()).any(|name| name.trim_start_matches('.').starts_with("prismlauncher"))
 }
 
 /// The folder, of those in `instances`, that `dir` is in.
@@ -214,6 +277,13 @@ mod tests {
         assert_eq!(layout(&LAYOUT.replace("show_background = true", "show_background = false")), None);
         assert_eq!(layout(&LAYOUT.replace("[source:local]/config/fancymenu/assets/bg", "[source:web]https://x/bg")), None);
         assert_eq!(layout("}{}}{ element {"), None);
+    }
+
+    #[test]
+    fn an_instance_has_an_id_and_a_command() {
+        assert_eq!(id("Better Create/1"), "prism-Better_Create_1");
+        assert!(is(&id("Vanilla")) && !is("steam_app_440"));
+        assert!(command("Tom's Pack").ends_with(r"--launch 'Tom'\''s Pack'"), "{}", command("Tom's Pack"));
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub struct Shortcut {
     pub logo: Option<PathBuf>,
     /// The Prism Launcher instance it starts, by its folder.
     minecraft: Option<String>,
+    /// What starts it, for one that is not Steam's at all: a Prism Launcher
+    /// instance nobody added.
+    pub command: Option<String>,
 }
 
 impl Shortcut {
@@ -51,8 +54,30 @@ impl Shortcut {
     }
 }
 
-/// The games the signed-in user added to Steam, hidden ones left out.
+/// The games that are not from Steam's store: those added to Steam, and
+/// Prism Launcher's instances that were not.
 pub fn shortcuts() -> Vec<Shortcut> {
+    let mut found = added();
+    let not_added = instances(&found, crate::prism::all());
+    found.extend(not_added);
+    found
+}
+
+/// The `known` instances of Prism Launcher's that none of `added` starts.
+fn instances(added: &[Shortcut], known: Vec<(String, crate::prism::Instance)>) -> Vec<Shortcut> {
+    let new = known.into_iter().filter(|(folder, _)| !added.iter().any(|shortcut| shortcut.minecraft.as_ref() == Some(folder)));
+    new.map(|(folder, instance)| {
+        let game = Game { id: crate::prism::id(&folder), name: instance.name.clone(), installed: true, last_played: 0, minutes: 0, download: Download::None };
+        let command = Some(crate::prism::command(&folder));
+        let mut shortcut = Shortcut { game, icon: None, hero: None, logo: None, minecraft: Some(folder), command };
+        shortcut.add_prism(instance);
+        shortcut
+    })
+    .collect()
+}
+
+/// The games the signed-in user added to Steam, hidden ones left out.
+fn added() -> Vec<Shortcut> {
     let Some(path) = root().as_deref().and_then(newest_local_config).map(|path| path.with_file_name("shortcuts.vdf")) else {
         return Vec::new();
     };
@@ -114,6 +139,7 @@ fn shortcut(entry: &[(String, Value)]) -> Option<Shortcut> {
         icon,
         hero: None,
         logo: None,
+        command: None,
         minecraft: text("Exe").filter(|exe| exe.to_lowercase().contains("prismlauncher")).and(text("LaunchOptions")).and_then(crate::prism::launched),
     })
 }
@@ -250,6 +276,17 @@ mod tests {
         by_hand.hero = Some("mine.png".into());
         by_hand.add_prism(known);
         assert_eq!((by_hand.hero, by_hand.logo), (Some("mine.png".into()), None));
+    }
+
+    #[test]
+    fn an_instance_nobody_added_is_started_by_prism_launcher() {
+        let options = [("appid", Ok(3706030524)), ("AppName", Err("My Pack")), ("Exe", Err("prismlauncher")), ("LaunchOptions", Err("--launch MyPack"))];
+        let added = parse(&file(&[entry("0", &options)]));
+        let known = |name: &str| crate::prism::Instance { name: name.into(), last_played: 5, ..Default::default() };
+        let new = instances(&added, vec![("MyPack".into(), known("My Pack")), ("Other".into(), known("Another"))]);
+        assert_eq!(new.len(), 1);
+        assert_eq!((new[0].game.id.as_str(), new[0].game.name.as_str(), new[0].game.last_played), ("prism-Other", "Another", 5));
+        assert!(new[0].command.as_ref().is_some_and(|command| command.ends_with("--launch 'Other'")));
     }
 
     #[test]
