@@ -137,15 +137,30 @@ fn put_back_words(entry: &Entry, result: Result<trash::Restored, String>) -> (St
     match result {
         Ok(restored) if restored.left == 0 => (format!("Put back: {}", entry.name()), false),
         Ok(restored) => (format!("Put back, but {} already there again stayed in the trash", plural(restored.left, "file", "files")), false),
-        Err(error) => (error, true),
+        Err(error) => (in_short(&error), true),
     }
+}
+
+/// An error of the trash's as a TV says it: a file by its name rather than
+/// the whole way to it, and without the system's number for what went wrong.
+fn in_short(error: &str) -> String {
+    let (what, why) = error.split_once(": ").unwrap_or((error, ""));
+    let what = match what.split_once(" /") {
+        Some((said, path)) => format!("{said} {}", path.rsplit('/').next().unwrap_or(path)),
+        None => what.to_string(),
+    };
+    let why = match why.split_once(" (os error ") {
+        Some((why, rest)) => format!("{why}{}", rest.split_once(')').map_or("", |(_, rest)| rest)),
+        None => why.to_string(),
+    };
+    if why.is_empty() { what } else { format!("{what}: {why}") }
 }
 
 /// What deleting `entries` came to.
 fn delete_words(entries: &[Entry], results: Vec<Result<(), String>>) -> (String, bool) {
     let freed: u64 = entries.iter().zip(&results).filter(|(_, result)| result.is_ok()).map(|(entry, _)| entry.bytes).sum();
     match (entries, results.iter().find_map(|result| result.as_ref().err())) {
-        (_, Some(error)) => (error.clone(), true),
+        (_, Some(error)) => (in_short(error), true),
         ([one], None) => (format!("Deleted {}  ·  {} freed", one.name(), downloads::size_words(freed)), false),
         (all, None) => (format!("Deleted {}  ·  {} freed", plural(all.len(), "thing", "things"), downloads::size_words(freed)), false),
     }
@@ -158,6 +173,14 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_says_which_file_and_why_in_short() {
+        let long = "Could not move /srv/media/library/tv/Show/Season 1/Show - S01E01.mkv: Permission denied (os error 13). Part of it is in the trash; put it back from there";
+        assert_eq!(in_short(long), "Could not move Show - S01E01.mkv: Permission denied. Part of it is in the trash; put it back from there");
+        assert_eq!(in_short("Could not delete Breaking Bad  ·  S1:E7: Permission denied (os error 13)"), "Could not delete Breaking Bad  ·  S1:E7: Permission denied");
+        assert_eq!(in_short("Already gone"), "Already gone");
+    }
 
     fn entry(name: &str, bytes: u64) -> Entry {
         Entry {

@@ -481,6 +481,8 @@ impl Requests {
             Nav::Back => {
                 sound::play(Sound::Back);
                 page.closing = Some(Instant::now());
+                // What was said of it goes with it; what went wrong stays.
+                self.note.take_if(|(_, error, _)| !*error);
                 return Outcome::Stay;
             }
             Nav::Up => match place.filter(|place| *place > 0) {
@@ -613,7 +615,8 @@ impl Requests {
                     }
                 } else {
                     let words = match season.state {
-                        State::Available | State::Partial => "is in Jellyfin already",
+                        State::Available => "is in Jellyfin already",
+                        State::Partial => "is partly in Jellyfin already",
                         State::Processing => "is on its way",
                         State::Pending => "has been asked for",
                         _ => "cannot be asked for",
@@ -731,7 +734,7 @@ mod tests {
         let id = page.pages[0].id;
         page.update(Update::Requested(Some(id), (MediaType::Movie, 909), "Salt Road".into(), false, Ok(())));
         assert!(!page.pages[0].busy);
-        assert!(page.note.as_ref().is_some_and(|(text, error, _)| text == "Asked for Salt Road" && !error));
+        assert_eq!(page.notices(), [("Salt Road".to_string(), "Asked for".to_string(), false)]);
         // B closes the title's page, not the Requests page.
         assert_eq!(page.nav(Nav::Back, false), Outcome::Stay);
         assert!(page.title().is_none() && page.closing.is_none());

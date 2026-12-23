@@ -504,7 +504,7 @@ its tabs down the left, starting in **Downloads** (below), or on the tabs
 themselves while nothing is downloading:
 
 - **Requests:** everything asked for, each with its poster, who asked and
-  when, and where it stands: Pending, Processing, Available, Partly available
+  when, and where it stands: Pending, On its way, Available, Partly available
   or Declined, or its download's bar with how far, how fast and how long to
   go. Left and right on the first row filter the list. It is read again
   every five seconds while the page is open, and a request that becomes

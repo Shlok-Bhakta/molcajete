@@ -149,8 +149,8 @@ impl Home {
         let Some(page) = self.requests.as_mut().filter(|page| page.id == id) else { return };
         let outcome = page.update(update);
         let notices = page.notices();
-        for (title, detail) in notices {
-            self.notify(title, detail, GREEN);
+        for (title, detail, wrong) in notices {
+            self.notify(title, detail, if wrong { RED } else { GREEN });
         }
         self.requests_outcome(outcome, cx);
     }

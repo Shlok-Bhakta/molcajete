@@ -13,7 +13,11 @@ impl Update {
             Update::Requested(_, _, title, false, result) => ("Asked for", "Could not ask for it", title, result),
             Update::Decided(_, _, title, true, result) => ("Approved", "Could not approve it", title, result),
             Update::Decided(_, _, title, false, result) => ("Declined", "Could not decline it", title, result),
-            Update::TrashDone(text, error) => return Some((text.clone(), String::new(), *error)),
+            Update::TrashDone(text, true) => {
+                let (title, detail) = text.split_once(": ").unwrap_or((text, ""));
+                return Some((title.to_string(), detail.to_string(), true));
+            }
+            Update::TrashDone(text, false) => return Some((text.clone(), String::new(), false)),
             _ => return None,
         };
         Some(match result {
@@ -25,6 +29,16 @@ impl Update {
 
 impl Requests {
     pub fn update(&mut self, update: Update) -> Outcome {
+        // How what was asked for turned out is a notice here too, like
+        // everything else that happened.
+        if matches!(update, Update::Requested(..) | Update::Decided(..))
+            && let Some(told) = update.told()
+        {
+            sound::play(if told.2 { Sound::Error } else { Sound::Select });
+            self.notices.push(told);
+            // No longer "Asking…".
+            self.note = None;
+        }
         match update {
             Update::Picture(key, file) => {
                 // A title's page fades its wide picture in as it arrives.
@@ -51,33 +65,16 @@ impl Requests {
                     page.settle();
                 }
             }
-            Update::Requested(from, key, title, stream, result) => {
+            Update::Requested(from, key, _, _, result) | Update::Decided(from, key, _, _, result) => {
                 // The page asked from, not the first of its title: with a
                 // title open twice (A, then one like it, then A again) that
                 // was the other one, and this one stayed "Asking…" for good.
                 self.done_asking(from);
-                match result {
-                    Ok(()) => {
-                        sound::play(Sound::Select);
-                        self.say(if stream { format!("{title} will be ready to play in a minute or so") } else { format!("Asked for {title}") }, false);
-                        self.poll_now.store(true, Ordering::Relaxed);
-                        // It shows as asked for straight away; its page reads
-                        // what became of it.
-                        self.refresh_title(key);
-                    }
-                    Err(error) => self.say(format!("Could not ask for {title}: {error}"), true),
-                }
-            }
-            Update::Decided(from, key, title, approved, result) => {
-                self.done_asking(from);
-                match result {
-                    Ok(()) => {
-                        sound::play(Sound::Select);
-                        self.say(if approved { format!("Approved {title}") } else { format!("Declined {title}") }, false);
-                        self.poll_now.store(true, Ordering::Relaxed);
-                        self.refresh_title(key);
-                    }
-                    Err(error) => self.say(format!("Could not {} {title}: {error}", if approved { "approve" } else { "decline" }), true),
+                if result.is_ok() {
+                    self.poll_now.store(true, Ordering::Relaxed);
+                    // It shows as asked for straight away; its page reads
+                    // what became of it.
+                    self.refresh_title(key);
                 }
             }
             Update::Tracked(filter, result) => {
@@ -98,7 +95,7 @@ impl Requests {
                 for id in api::newly_available(self.seen.as_deref(), &all) {
                     if let Some(request) = all.iter().find(|request| request.id == id) {
                         let title = self.title_of(request.kind, request.tmdb_id).unwrap_or_else(|| request.kind.word().to_string());
-                        self.notices.push((format!("{title} is ready"), "Downloaded and in Jellyfin".into()));
+                        self.notices.push((format!("{title} is ready"), "Downloaded and in Jellyfin".into(), false));
                     }
                 }
                 self.seen = Some(all);
