@@ -881,11 +881,11 @@ a dry one, so none of them can act on the TV's own copy.
 | Select + d-pad up / down | The volume, anywhere |
 | Select + Y | Open the on-screen keyboard over any app or game (not in Big Picture, which has its own) |
 | Select + B | The controller becomes a mouse over anything on screen, Big Picture included (see below) |
-| Left stick, in the browser, Discord or a launcher | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
+| Left stick, in the browser, Discord, a launcher or another app in a window | Move the pointer (faster the further it is pushed, and faster still when held all the way) |
 | A, there | Click (held, it drags) |
 | X, there | Right click |
 | Right stick, there | Scroll |
-| B, there | Back a page; in a launcher, Escape (out of a dialog) |
+| B, there | Back a page; in a launcher or another app, Escape (out of a dialog) |
 | LB / RB, there | Previous / next tab |
 | Y, in the browser | Show or hide the tabs and the address bar |
 | Ctrl+Q | Quit |
@@ -937,7 +937,10 @@ would. Big Picture keeps its own keyboard.
 Game launchers made for a mouse (Prism Launcher, Modrinth, MultiMC, Lutris,
 Heroic, Bottles: `MOUSE_APPS` in `src/windows.rs`) open full screen with the
 browser's pointer already on, and it goes as the game's own window comes
-forward, whose game reads the controller itself.
+forward, whose game reads the controller itself. The pointer is on over any
+other ordinary app too (a file manager, a drawing program): one whose desktop
+file does not call it a game, while its window is not full screen. A full
+screen one (Kodi) was made for a TV, or is showing a video.
 
 Select + B makes the controller a mouse over whatever else is on screen, for
 the odd window that only takes one. The pointer is the browser's, with its cursor

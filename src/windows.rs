@@ -47,6 +47,10 @@ pub struct Snapshot {
     /// list shows (`Stacking`); `None` when that is not known (the list read
     /// with `wlrctl`).
     pub top: Option<Window>,
+    /// The active window is an app's that was made for a mouse, by its
+    /// desktop file (`apps::for_a_mouse`), and not full screen: one that is
+    /// (Kodi) was made for a TV, or shows a video.
+    pub by_mouse: bool,
     /// A picture in picture is up (`is_small`): not one of `windows`, and
     /// never the active one, as it is over the others and takes no presses.
     pub small: bool,
@@ -114,8 +118,8 @@ impl Snapshot {
     }
 
     /// True when something made for a mouse has the focus: the web browser,
-    /// Discord, or an app like Prism Launcher (`MOUSE_APPS`). The controllers
-    /// then drive a pointer.
+    /// Discord, a launcher like Prism Launcher (`MOUSE_APPS`), or an ordinary
+    /// app in a window (`by_mouse`). The controllers then drive a pointer.
     pub fn pointer_in_front(&self) -> bool {
         // On the desktop over anything but a game, or a video of the home
         // screen's, which is as it is on the TV: whole screen, and driven by
@@ -124,7 +128,7 @@ impl Snapshot {
             let video = self.player_in_front() && crate::jellyfin::player_open();
             return !video && self.active.as_ref().is_none_or(|window| window.steam_game().is_none() && !is_minecraft(window));
         }
-        self.browser_in_front() || self.discord_in_front() || self.active.as_ref().is_some_and(made_for_mouse)
+        self.browser_in_front() || self.discord_in_front() || self.by_mouse || self.active.as_ref().is_some_and(made_for_mouse)
     }
 
     /// True when YouTube's TV interface has the focus: the controllers
@@ -399,7 +403,7 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
     if let Err(error) = std::thread::Builder::new()
         .name("windows".into())
         .spawn(move || {
-            let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default(), filled: Vec::new() };
+            let mut watcher = Watcher { send, last: None, bare: 0, games: Games::default(), filled: Vec::new(), for_a_mouse: Default::default() };
             let mut stacking = Stacking::default();
             let mut under = Under::default();
             // Told by the compositor the moment anything changes, so coming
@@ -426,7 +430,8 @@ pub fn watch() -> UnboundedReceiver<Snapshot> {
                 let windowed: Vec<Window> =
                     windows.iter().filter(|toplevel| !toplevel.minimized && !toplevel.fullscreen).map(window).collect();
                 let [small, small_video] = small;
-                let Some(snapshot) = watcher.see(Snapshot { windows: all, ids, active, active_id, top, small, small_video }) else { return false };
+                let by_mouse = windows.iter().any(|toplevel| toplevel.active && !toplevel.fullscreen);
+                let Some(snapshot) = watcher.see(Snapshot { windows: all, ids, active, active_id, top, by_mouse, small, small_video }) else { return false };
                 let fill = watcher.fill(&snapshot, &windowed);
                 tidy(Some(&visible), Some(&windowed), &fill, true);
                 watcher.check_bare(&snapshot, || Some(visible), tick);
@@ -514,6 +519,9 @@ struct Watcher {
     games: Games,
     /// Games' windows already put full screen once (see `fill`).
     filled: Vec<String>,
+    /// The apps whose desktop files have been read, and whether each is made
+    /// for a mouse.
+    for_a_mouse: std::collections::HashMap<String, bool>,
 }
 
 impl Watcher {
@@ -536,6 +544,10 @@ impl Watcher {
     /// stopped listening.
     fn see(&mut self, mut snapshot: Snapshot) -> Option<Snapshot> {
         self.games.name(&mut snapshot);
+        snapshot.by_mouse = snapshot.by_mouse
+            && snapshot.active.as_ref().is_some_and(|window| {
+                someones_app(window) && !is_game(window) && *self.for_a_mouse.entry(window.app_id.clone()).or_insert_with(|| crate::apps::for_a_mouse(&window.app_id))
+            });
         {
             // Held while noting, so a hand-off starting meanwhile cannot be
             // written over.
@@ -1437,6 +1449,9 @@ mod tests {
         assert!(front("org.prismlauncher.PrismLauncher").pointer_in_front());
         assert!(front("prismlauncher").pointer_in_front());
         assert!(!front("Minecraft* 1.21.1").pointer_in_front());
+        // An ordinary app in a window (the watcher says so).
+        assert!(!front("thunar").pointer_in_front());
+        assert!(Snapshot { by_mouse: true, ..front("thunar") }.pointer_in_front());
         // YouTube is driven as a remote, not a pointer.
         assert!(!front(crate::youtube::APP_ID).pointer_in_front());
         // Discord's Chrome as an app window would be named after the site:

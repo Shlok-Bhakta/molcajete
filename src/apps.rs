@@ -96,6 +96,19 @@ pub fn installed_with(dirs: &[PathBuf], desktop: bool) -> Vec<App> {
     apps
 }
 
+/// Whether the app whose windows are `app_id`'s is an ordinary one, made for
+/// a mouse: its desktop file is here, says what kind of app it is, and does
+/// not call it a game, which may read the controller itself. (Wine's files,
+/// for its games too, say nothing.)
+pub fn for_a_mouse(app_id: &str) -> bool {
+    ordinary(&installed_with(&data_dirs(), true), app_id)
+}
+
+fn ordinary(apps: &[App], app_id: &str) -> bool {
+    let mut its = apps.iter().filter(|app| app.app_id.eq_ignore_ascii_case(app_id) || app.id.eq_ignore_ascii_case(app_id)).peekable();
+    its.peek().is_some() && its.all(|app| !app.categories.is_empty() && !app.categories.iter().any(|category| category == "Game"))
+}
+
 /// The desktop files under `root`, with their ids.
 fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
@@ -337,6 +350,22 @@ mod tests {
         assert_eq!(app.icon.as_deref(), Some("kodi"));
         assert_eq!(app.app_id, "Kodi");
         assert_eq!(app.categories, ["AudioVideo", "Video", "TV"]);
+    }
+
+    #[test]
+    fn an_ordinary_app_is_made_for_a_mouse() {
+        let app = |id: &str, app_id: &str, categories: &[&str]| App {
+            id: id.into(),
+            app_id: app_id.into(),
+            categories: categories.iter().map(|name| name.to_string()).collect(),
+            ..read(&entry("")).unwrap()
+        };
+        let apps = [app("thunar", "thunar", &["Utility", "FileManager"]), app("org.libretro.RetroArch", "retroarch", &["Game", "Emulator"])];
+        assert!(ordinary(&apps, "Thunar"));
+        assert!(!ordinary(&apps, "retroarch") && !ordinary(&apps, "org.libretro.RetroArch"));
+        assert!(!ordinary(&[app("wine-Programs-Game", "game.exe", &[])], "game.exe"));
+        // A window no desktop file is known for may be a game.
+        assert!(!ordinary(&apps, "celeste.bin.x86_64"));
     }
 
     #[test]
