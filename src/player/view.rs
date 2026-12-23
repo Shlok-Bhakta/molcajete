@@ -130,7 +130,9 @@ impl PlayerView {
                         .overflow_hidden()
                         .child(img(path).size_full().rounded(u(12.)).object_fit(ObjectFit::Cover))
                 }))
-                .child(div().text_size(u(34.)).text_color(rgb(TEXT)).child(clock(at)))
+                // Up where the shade behind the controls has faded out: on a
+                // dark patch of its own, to read over a bright picture.
+                .child(div().px(u(16.)).rounded_full().bg(black.opacity(0.65)).text_size(u(34.)).text_color(rgb(TEXT)).child(clock(at)))
         });
 
         // A and B answer a pop-up first (see `Home::player_nav`).
@@ -143,9 +145,19 @@ impl PlayerView {
         } else {
             vec![(&[Button::A][..], if self.paused { "play" } else { "pause" })]
         };
-        items.extend([(&[Button::LeftRight][..], "scrub"), (&[Button::UpDown], if self.media.chapters.is_empty() { "a minute" } else { "chapters" }), (&[Button::X], "audio and subtitles")]);
-        if self.shrinks {
-            items.push((&[Button::Y][..], "in the corner"));
+        let chapters = !self.media.chapters.is_empty();
+        items.push((&[Button::LeftRight][..], "scrub"));
+        if self.scrub.is_some() {
+            // What else moves it, and not the rest: the row has no room.
+            items.push((&[Button::LB, Button::RB], "a minute"));
+            if chapters {
+                items.push((&[Button::UpDown], "chapters"));
+            }
+        } else {
+            items.extend([(&[Button::UpDown][..], if chapters { "chapters" } else { "a minute" }), (&[Button::X], "audio and subtitles")]);
+            if self.shrinks {
+                items.push((&[Button::Y], "in the corner"));
+            }
         }
         let hint = icons::hints(items, u(22.), rgb(SUBTEXT));
         // Nothing, not "−0:00", until the video has said how long it is.
