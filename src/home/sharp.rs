@@ -148,7 +148,9 @@ impl Home {
         }
         let ours = self.screen.home_in_front() || self.screen.player_in_front();
         let front = self.screen.active.as_ref().filter(|_| !ours);
-        let starting = self.opening.iter().any(|(find, _, at)| at.elapsed() < OPENING_WAIT && self.sharp.games.contains(&find.app_id));
+        // One of Prism Launcher's is remembered as the Minecraft it will be.
+        let key = |find: &windows::Match| if crate::prism::is(&find.app_id) { "Minecraft".to_string() } else { find.app_id.clone() };
+        let starting = self.opening.iter().any(|(find, _, at)| at.elapsed() < OPENING_WAIT && self.sharp.games.contains(&key(find)));
         let now = self.sharp.before.is_some();
         let on = wanted(now, front, &self.screen.windows, starting, &self.sharp.games);
         if on == now {

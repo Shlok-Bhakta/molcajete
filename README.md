@@ -38,8 +38,11 @@ machine.
   "Add a Non-Steam Game") are there too, and start through Steam, so
   Steam's controller layout for them applies. Their tile is made of the
   background and logo given to them in Steam ("Set custom artwork"), or is
-  a banner with their icon. A Minecraft from Prism Launcher (added with
-  `--launch <instance>`) has what Prism Launcher knows of it: when it was
+  a banner with their icon. Every Minecraft in Prism Launcher is there as
+  well, as soon as Prism Launcher has it: A starts that one, without Prism
+  Launcher's own window in between. (One added to Steam, with
+  `--launch <instance>`, starts through Steam, and is there once.) They have
+  what Prism Launcher knows of them: when each was
   last played and for how long, which puts it in Jump back in, its icon, and
   the background and logo of its modpack's own title screen where it has one
   (made with FancyMenu), or else its newest screenshot (F2) behind it. A
