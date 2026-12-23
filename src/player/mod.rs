@@ -554,12 +554,22 @@ impl PlayerView {
         };
         self.scrub_hold = Some((began, direction));
         let step = SCRUB_STEPS.iter().find(|(after, _)| now - began >= *after).map_or(10., |(_, step)| *step);
+        self.scrub_to(direction * step)
+    }
+
+    /// LB and RB: a minute at a time.
+    pub fn scrub_minute(&mut self, on: bool) -> f64 {
+        self.scrub_hold = None;
+        self.scrub_to(if on { 60. } else { -60. })
+    }
+
+    fn scrub_to(&mut self, by: f64) -> f64 {
         let from = self.scrub.unwrap_or(self.position);
         let limit = if self.length() > 0. { (self.length() - 1.).max(0.) } else { f64::MAX };
-        let to = (from + direction * step).clamp(0., limit);
+        let to = (from + by).clamp(0., limit);
         self.scrub = Some(to);
         self.last_scrub = to;
-        self.scrubbed_at = now;
+        self.scrubbed_at = Instant::now();
         to
     }
 

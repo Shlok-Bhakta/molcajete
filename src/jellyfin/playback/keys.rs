@@ -17,11 +17,13 @@ pub enum VideoKey {
 }
 
 /// By mpv's names, and whether it is said again while held.
-const KEYS: [(&str, VideoKey, bool); 11] = [
+const KEYS: [(&str, VideoKey, bool); 13] = [
     ("LEFT", VideoKey::Press(Nav::Left), true),
     ("RIGHT", VideoKey::Press(Nav::Right), true),
     ("UP", VideoKey::Press(Nav::Up), true),
     ("DOWN", VideoKey::Press(Nav::Down), true),
+    ("PGUP", VideoKey::Press(Nav::Jump { on: false }), false),
+    ("PGDWN", VideoKey::Press(Nav::Jump { on: true }), false),
     ("ENTER", VideoKey::Press(Nav::Select), false),
     ("KP_ENTER", VideoKey::Press(Nav::Select), false),
     ("ESC", VideoKey::Press(Nav::Back), false),

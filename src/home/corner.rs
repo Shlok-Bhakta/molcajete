@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use gpui::{BoxShadow, Div, div, hsla, prelude::*, px, rgb};
 
-use super::{GREEN, Home, OVERLAY, RED, SUBTEXT, YELLOW, sleep};
+use super::{GREEN, Home, RED, SUBTEXT, YELLOW, sleep};
 use crate::{
     clock,
     status::{self, Link, PadBattery},
@@ -74,7 +74,7 @@ pub(super) fn link_view(link: &Link, k: f32, with_name: bool) -> Div {
                 .children(with_name.then(|| words(ssid.clone(), SUBTEXT).min_w_0().truncate()))
         }
         Link::Wired => div().child(words("Wired".into(), SUBTEXT)),
-        Link::Offline => div().child(words("Offline".into(), OVERLAY)),
+        Link::Offline => div().child(words("Offline".into(), SUBTEXT)),
     }
 }
 
@@ -116,13 +116,14 @@ impl Home {
 }
 
 /// Soft shade behind the top right corner, so the clock reads over a bright
-/// picture: a blurred shadow of an empty box has no edges. The shadow only
-/// reaches full strength where its box is wider than the blur, so `width` is
-/// well past what is in the corner.
+/// picture: a blurred shadow of an empty box has no edges. The box goes far
+/// past the corner of the screen, so that it only fades to the left and
+/// down; `width` is how much of it is on the screen, which is well past what
+/// is in the corner.
 pub(super) fn shade(width: f32, k: f32, dx: f32, dy: f32) -> Div {
     let u = |x: f32| px(x * k);
-    let shadow = BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.85)).blur_radius(u(80.));
-    div().absolute().top(u(-60. + dy)).right(u(-80. - dx)).w(u(width)).h(u(240.)).shadow(vec![shadow])
+    let shadow = BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.8)).blur_radius(u(90.));
+    div().absolute().top(u(-200. + dy)).right(u(-200. - dx)).w(u(width + 200.)).h(u(390.)).shadow(vec![shadow])
 }
 
 /// How far down the clock is: in the same place on every page, so that it

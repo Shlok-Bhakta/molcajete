@@ -450,6 +450,11 @@ impl Home {
                     sound::play(Sound::Move);
                     past = Some((view.media.clone(), at));
                 }
+                Nav::Jump { on } => {
+                    let at = view.scrub_minute(on);
+                    sound::play(Sound::Move);
+                    past = Some((view.media.clone(), at));
+                }
                 Nav::Up => {
                     view.scrub = None;
                     let to = view.next_chapter().unwrap_or(view.position + 60.);

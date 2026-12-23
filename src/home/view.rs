@@ -430,6 +430,8 @@ impl Home {
             .on_action(cx.listener(|this, _: &Right, _, cx| this.key_nav(Nav::Right, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.key_nav(Nav::Up, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.key_nav(Nav::Down, cx)))
+            .on_action(cx.listener(|this, _: &JumpBack, _, cx| this.key_nav(Nav::Jump { on: false }, cx)))
+            .on_action(cx.listener(|this, _: &JumpOn, _, cx| this.key_nav(Nav::Jump { on: true }, cx)))
             .on_action(cx.listener(|this, _: &Select, _, cx| this.key_nav(Nav::Select, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.key_nav(Nav::Back, cx)))
             .on_action(cx.listener(|this, _: &Find, _, cx| {
@@ -465,8 +467,13 @@ impl Home {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if !this.settings_key(event, cx) && !this.requests_key(event, cx) {
-                    this.search_key(event, cx);
+                if this.settings_key(event, cx) || this.requests_key(event, cx) || this.search_key(event, cx) {
+                    return;
+                }
+                // Backspace with nothing to rub out is Escape, as over a
+                // video. Held, it does not close page after page.
+                if event.keystroke.key == "backspace" && !event.is_held {
+                    this.key_nav(Nav::Back, cx);
                 }
             }))
             .size_full()

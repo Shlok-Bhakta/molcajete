@@ -1164,25 +1164,26 @@ impl Home {
 
     /// Typed text: letters, space and Backspace from a real keyboard.
     /// Arrows, Enter and Escape arrive as the usual actions and go through
-    /// `search_nav`.
-    pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// `search_nav`. True when a search page is in front, whose key it was.
+    pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         // A details page opened from the results is on top and takes the
         // keys, also while it fades away.
         if self.detail.is_some() || self.tile_menu.is_some() || self.search.is_none() {
-            return;
+            return false;
         }
         let stroke = &event.keystroke;
         if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
-            return;
+            return true;
         }
         match (stroke.key.as_str(), &stroke.key_char) {
             ("backspace", _) => self.edit_query(|query| query.pop().is_some()),
             (_, Some(text)) if !text.is_empty() && !text.chars().any(char::is_control) => {
                 self.edit_query(|query| append(query, text))
             }
-            _ => return,
+            _ => return true,
         }
         cx.notify();
+        true
     }
 
     /// Changes the text; when `change` says it changed, focus goes to the

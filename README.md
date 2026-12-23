@@ -372,7 +372,8 @@ Selecting an episode, or a movie you were watching, plays it full screen in
 mpv, straight from the file when it is on the same machine, and reports the
 position back so Jellyfin's own apps stay in step. Series and other movies
 open their details page. While it plays: A pauses, left and right scrub (10
-second steps, growing to 30 and then 60 seconds while held), up and down go to
+second steps, growing to 30 and then 60 seconds while held), LB and RB scrub a
+minute at a time, up and down go to
 the next or previous chapter, X opens the audio and subtitle tracks, B hides
 the controls and then stops: the home screen is back at once, while the player
 closes behind it (more B presses in that second do nothing). The home button
@@ -870,14 +871,14 @@ a dry one, so none of them can act on the TV's own copy.
 |---|---|
 | D-pad, left stick, arrow keys | Move |
 | A, Enter | Open |
-| B, Escape | Back |
+| B, Escape, Backspace | Back |
 | Home button | Back here, except while Steam is in front: then it is Steam's. Here, quick settings |
 | Select + Start together | Back here from anywhere, Steam included; things keep running, and a video waits, paused. Here already: out of any page, to the start of the Home row |
 | X on a running tile | Close that game, app or video |
 | X on an app that is not open | Its place on the Home row: first, off it, or on it (from All apps) |
 | X on a show, movie or episode | Mark it watched or not, or start it over next time |
 | Y on a show or movie | Its details page: overview, play or resume, seasons and episodes |
-| LB / RB | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads |
+| LB / RB, Page Up / Page Down | A bigger step: five tiles along a shelf, a screenful of a search page, the season before or after on a show's page, the section or tab in Settings and Downloads, a minute in a video |
 | B on the shelves | The start of the shelf, then the first shelf |
 | Start (menu button), / | Search the shelf you are on: Search Games on the game shelves, Search Shows on Shows, all of Jellyfin on its short lists, All apps on the Home row. On a search page: type |
 | Select + home button | Quick settings over anything: a game, Big Picture, a video |
@@ -989,7 +990,8 @@ them has no pointer there.
 ### A keyboard
 
 A keyboard plugged in works everywhere a controller does: arrows, Enter as A,
-Escape as B, `X` and `Y` as themselves. Over a video Space pauses, and mpv
+Escape or Backspace as B, `X` and `Y` as themselves, `/` as Start, Page Up and
+Page Down as LB and RB. Over a video Space pauses, and mpv
 keeps no keys of its own.
 
 These keys mean the same whatever is in front, a game included, since the home
