@@ -456,14 +456,14 @@ impl Home {
                     past = Some((view.media.clone(), at));
                 }
                 Nav::Up => {
-                    view.scrub = None;
-                    let to = view.next_chapter().unwrap_or(view.position + 60.);
+                    let from = view.scrub.take().unwrap_or(view.position);
+                    let to = view.next_chapter(from).unwrap_or(from + 60.);
                     seek(view, to);
                     sound::play(Sound::Shelf);
                 }
                 Nav::Down => {
-                    view.scrub = None;
-                    let to = view.previous_chapter().unwrap_or((view.position - 60.).max(0.));
+                    let from = view.scrub.take().unwrap_or(view.position);
+                    let to = view.previous_chapter(from).unwrap_or((from - 60.).max(0.));
                     seek(view, to);
                     sound::play(Sound::Shelf);
                 }

@@ -21,6 +21,9 @@ pub struct Files {
     /// The show's own folder, for a season (whose folder may be the show's).
     pub series_path: Option<PathBuf>,
     pub episodes: Vec<PathBuf>,
+    /// For a season: episodes listed with it, or in its folder, that are
+    /// another season's, or specials. They stay when it goes.
+    pub strays: Vec<PathBuf>,
     /// The folders each library reads from (an administrator's sign-in
     /// only; empty otherwise).
     pub libraries: Vec<PathBuf>,
@@ -82,8 +85,10 @@ pub fn files(session: &Session, id: &str) -> Result<Files> {
         // Episodes the server only knows of (not yet out, or missing) have no file.
         // Nor is a special shown among a season's episodes, or a stray of
         // another season's, part of it.
-        let own = |episode: &&Value| files.season.is_none() || episode["ParentIndexNumber"].as_u64().is_none_or(|number| Some(number) == files.season);
-        files.episodes = list(&episodes["Items"]).iter().filter(own).flat_map(versions).collect();
+        let own = |episode: &Value| files.season.is_none() || episode["ParentIndexNumber"].as_u64().is_none_or(|number| Some(number) == files.season);
+        let (ours, strays): (Vec<Value>, Vec<Value>) = list(&episodes["Items"]).into_iter().partition(own);
+        files.episodes = ours.iter().flat_map(versions).collect();
+        files.strays = strays.iter().flat_map(versions).collect();
     }
     if files.kind == "Season"
         && let Some(series) = item["SeriesId"].as_str().filter(|series| safe_id(series))

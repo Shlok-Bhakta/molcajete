@@ -998,10 +998,11 @@ impl Home {
         }));
     }
 
-    /// Whether the search page is what is on screen (no details page or
-    /// menu over it).
+    /// Whether the search page is what is on screen: no other page, menu or
+    /// panel over it, to which the presses and what is typed go.
     fn search_in_front(&self) -> bool {
-        self.search.is_some() && self.detail.is_none() && self.tile_menu.is_none()
+        let covered = self.settings_in_front() || self.requests_in_front() || self.quick_in_front();
+        self.search.is_some() && self.detail.is_none() && self.tile_menu.is_none() && !covered
     }
 
 }

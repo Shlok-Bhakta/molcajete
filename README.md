@@ -674,6 +674,8 @@ seconds; Downloads > Trash puts it back exactly where it was (watch history
 and all: Jellyfin knows it by its path) for 30 days, after which it is
 deleted for good. Delete now, or Empty the trash, frees the space at once.
 
+- A season goes by its own files: when its folder also has another season's
+  episode or a special in it, those stay, and so does the folder.
 - Nothing is copied: the files are moved into a hidden `.trash` folder in
   the library folder they were in, on the same drive, so a whole show goes
   in instantly. A `.ignore` file in it keeps Jellyfin out. Each thing has a

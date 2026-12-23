@@ -71,7 +71,7 @@ pub fn put_away(session: &Session, ask: &Ask, hold: bool, files: Option<jellyfin
         Some(files) => files,
         None => jellyfin::files(session, &ask.id)?,
     };
-    let (library, paths) = pick::pick(ask.kind, files.path.as_deref(), &files.versions, &files.episodes, files.series_path.as_deref(), &files.libraries)?;
+    let (library, paths) = pick::pick(ask.kind, files.path.as_deref(), &files.versions, [&files.episodes, &files.strays], files.series_path.as_deref(), &files.libraries)?;
     let target = Target {
         kind: ask.kind,
         title: ask.title.clone(),

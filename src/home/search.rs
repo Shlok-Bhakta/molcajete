@@ -1167,8 +1167,8 @@ impl Home {
     /// `search_nav`. True when a search page is in front, whose key it was.
     pub(super) fn search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         // A details page opened from the results is on top and takes the
-        // keys, also while it fades away.
-        if self.detail.is_some() || self.tile_menu.is_some() || self.search.is_none() {
+        // keys, also while it fades away, and so does a video starting.
+        if !self.search_in_front() || self.video_takes_presses(cx) {
             return false;
         }
         let stroke = &event.keystroke;
