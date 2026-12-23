@@ -95,10 +95,14 @@ impl Home {
     pub(super) fn corner_view(&self, k: f32) -> Div {
         let u = |x: f32| px(x * k);
         let now = Instant::now();
-        let timer = self.sleep.left(now).map(|left| {
-            let tone = if self.sleep.warning() { YELLOW } else { SUBTEXT };
-            div().text_size(u(28.)).text_color(rgb(tone)).child(format!("{} in {}", if self.timer_ends() == sleep::Ends::TvOff { "TV off" } else { "Sleep" }, sleep::left_words(left)))
-        });
+        let what = if self.timer_ends() == sleep::Ends::TvOff { "TV off" } else { "Sleep" };
+        let when = match self.sleep.left(now) {
+            Some(left) => Some(format!("in {}", sleep::left_words(left))),
+            // "Sleep after this episode"
+            None => self.sleep.after_video().then(|| self.sleep.words().replace("After", "after")),
+        };
+        let tone = if self.sleep.warning() { YELLOW } else { SUBTEXT };
+        let timer = when.map(|when| div().text_size(u(28.)).text_color(rgb(tone)).child(format!("{what} {when}")));
         div()
             .flex()
             .justify_end()

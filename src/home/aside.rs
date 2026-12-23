@@ -172,6 +172,14 @@ impl Home {
         windows::bring_forward(windows::Match::app(jellyfin::PLAYER_APP_ID));
     }
 
+    /// To the video that waits, if one does.
+    pub(super) fn go_back_to_video(&mut self, cx: &mut Context<Self>) {
+        let video = self.aside.as_ref().map(|aside| aside.media.clone());
+        if let (Some(session), Some(media)) = (self.jellyfin.clone(), video) {
+            self.play_or_go_back(session, media, cx);
+        }
+    }
+
     /// X on its tile, or it waited long enough. What is in front stays.
     pub(super) fn close_aside(&mut self, cx: &mut Context<Self>) {
         jellyfin::stop_player();

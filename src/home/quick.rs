@@ -449,6 +449,8 @@ impl Home {
             raised: self.screen.small || self.screen.small_video,
             over: self.what_is_under(),
         });
+        // Its presses are its own.
+        self.sync_browser(cx);
         // Frames while it slides in; the half-second repaint does the rest.
         cx.notify();
     }
@@ -460,6 +462,7 @@ impl Home {
             quick.alive.store(false, Ordering::Relaxed);
             // A test going on stops with the panel.
             quick.test = None;
+            self.tell_points();
         }
     }
 
@@ -809,11 +812,9 @@ impl Home {
                         self.grow_youtube();
                         sound::play(Sound::Move);
                     }
+                    // The panel goes: it would be over the corner.
                     Row::Small => {
-                        // The panel over YouTube itself goes with it.
-                        if self.screen.youtube_in_front() {
-                            self.put_quick_away();
-                        }
+                        self.put_quick_away();
                         self.shrink_youtube(cx);
                     }
                     Row::SmallVideo if self.corner.is_some_and(super::small_video::Corner::small) => {
@@ -821,10 +822,7 @@ impl Home {
                         sound::play(Sound::Move);
                     }
                     Row::SmallVideo => {
-                        // The panel over the video itself goes with it.
-                        if self.screen.player_in_front() {
-                            self.put_quick_away();
-                        }
+                        self.put_quick_away();
                         self.shrink_video(cx);
                     }
                     Row::Keyboard if nav == Nav::Select => {
@@ -853,7 +851,10 @@ impl Home {
                         }
                     }
                     Row::Settings if nav == Nav::Select => {
+                        let under = quick.over.as_ref().map(|over| (over.video, over.app.clone()));
                         let over = self.quick_over();
+                        // The desktop is left for good.
+                        let under = under.filter(|_| over && !self.on_desktop());
                         self.close_quick();
                         // Settings is a page of the home screen's.
                         if over {
@@ -861,6 +862,7 @@ impl Home {
                         }
                         if self.settings.is_none() {
                             self.open_settings(cx);
+                            self.settings_over(under);
                         }
                     }
                     Row::TurnOffTv if nav == Nav::Select => {

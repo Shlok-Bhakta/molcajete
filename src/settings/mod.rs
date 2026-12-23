@@ -139,6 +139,9 @@ pub struct Settings {
     /// The press being handled is a held direction repeating (set by the
     /// home screen): a choice stops at its end instead of going round.
     pub repeating: bool,
+    /// What restarting the home screen would put an end to: asked about
+    /// first, if anything.
+    pub ends_with_home: Vec<String>,
 }
 
 impl Settings {
@@ -175,6 +178,7 @@ impl Settings {
             picture_read_after: None,
             id: PAGES.fetch_add(1, Ordering::Relaxed),
             repeating: false,
+            ends_with_home: Vec::new(),
         }
     }
 

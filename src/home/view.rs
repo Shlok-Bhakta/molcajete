@@ -248,7 +248,7 @@ impl Render for Home {
         // Soft shade behind the clock and behind the title, so they read over
         // bright pictures. Wider when the clock has the network and
         // controllers beside it.
-        let corner_w = 560. + 150. * self.status.pads.len() as f32 + if self.sleep.left(Instant::now()).is_some() { 240. } else { 0. };
+        let corner_w = 560. + 150. * self.status.pads.len() as f32 + if self.sleep.left(Instant::now()).is_some() || self.sleep.after_video() { 300. } else { 0. };
         let readable = div()
             .absolute()
             .top_0()

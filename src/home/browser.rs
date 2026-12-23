@@ -10,7 +10,7 @@ impl Home {
     /// comes forward, so the pointer never fights Steam or the home screen.
     /// As the mouse (Select + B) it is on, and drawn, over anything.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        let front = self.screen.pointer_in_front();
+        let front = self.points();
         if !self.screen.browser_in_front() {
             // Full screen again when it next comes forward (windows.rs).
             windows::BROWSER_BARS.store(false, Ordering::Relaxed);
@@ -50,6 +50,19 @@ impl Home {
             // Lets the pointer fade once it rests.
             let _ = handle.update(cx, |_, _, cx| cx.notify());
         }
+    }
+
+    /// Whether the controllers drive the pointer of what is in front. Not
+    /// under quick settings: A on a row there would click what is under the
+    /// pointer too, and B go back a page besides closing the panel.
+    fn points(&self) -> bool {
+        self.screen.pointer_in_front() && !self.quick_in_front()
+    }
+
+    /// `points`, told to the thread that reads the controllers at once
+    /// rather than at the next look.
+    pub(super) fn tell_points(&self) {
+        self.browser.store(self.points(), Ordering::Relaxed);
     }
 
     /// The controller becomes a mouse over anything on screen (Select + B),

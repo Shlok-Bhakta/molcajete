@@ -27,7 +27,8 @@ machine.
   the Home row or takes it off, and closes it if it is open, and X on an app on that row that is not open
   puts it first or takes it off (All apps still has it). The row is kept that
   way in `~/.config/molcajete/settings.json`. An app whose program is not
-  installed (a stale `.desktop` file) says it did not start, and why.
+  installed (a stale `.desktop` file) says it did not start, and why; All
+  apps stays open until the app's window is there, so the place in it is kept.
   **Desktop**, where the session has one, switches to windows and a pointer
   (see [The desktop](#the-desktop)).
 - Shows the installed Steam games, read from Steam's own files: **Jump
@@ -211,7 +212,7 @@ drawn on a see-through layer that is only open meanwhile.
 - **Sleep timer:** off, 15, 30, 45 minutes, 1, 1½ or 2 hours, and while a
   show or movie plays also **After this episode** (or movie): nothing plays
   after it, and its last minute, below, starts when it is over. The video's
-  controls say so beside when it ends. The row says
+  controls say so beside when it ends, and the home screen by the clock. The row says
   when it will sleep. A minute before, a notice says so (over a playing
   video too), and the left stick, the d-pad, A, B, X or Y then gives it 15
   more minutes, also in a game or another app (where the press goes to the game
@@ -222,8 +223,8 @@ drawn on a see-through layer that is only open meanwhile.
   the timer turns the TV off instead, once one is connected.
 - **Turn off TV**, once a TV is connected (Settings > TV): the TV goes off
   and this machine stays on. Any button on a controller turns it back on.
-- **All settings** opens the Settings page, and **Sleep now** sleeps after a
-  second A. Where the machine's configuration forbids sleep (logind's
+- **All settings** opens the Settings page (over an app or a video, B on it
+  goes back there), and **Sleep now** sleeps after a second A. Where the machine's configuration forbids sleep (logind's
   `CanSuspend` is "no" or "na"), there is no Sleep now, and no sleep timer
   either without a TV to turn off; one set before that was known is called
   off with a notice rather than stopping the video at its end. When Sleep now or the
@@ -1122,7 +1123,7 @@ open the on-screen keyboard with Select + Y. Y leaves full screen to show
 Chrome's tabs and address bar (click the address bar, then Select + Y to type
 an address), and Y again goes back. The first time the browser opens, a card
 lists these controls. Anything else that comes forward (the home screen,
-Steam, a video) turns the pointer off. `MOLCAJETE_DEBUG=1` logs where the
+Steam, a video, or quick settings over the page) turns the pointer off. `MOLCAJETE_DEBUG=1` logs where the
 pointer goes and every click, and in a test copy `MOLCAJETE_PREVIEW_PAD`
 names a pipe that takes made-up pad events (`axis LeftStickX 0.8`,
 `press South`, `release South`) in place of the real controllers.

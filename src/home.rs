@@ -267,6 +267,12 @@ pub struct Home {
     /// X was pressed on the tile of this open game, and when: pressed again
     /// it closes it.
     closing_asked: Option<(String, Instant)>,
+    /// The app launch (`launches`) made from a search page that waits for its
+    /// window: the page goes once that is in front.
+    search_waits: Option<u64>,
+    /// The Settings page (its id) opened over something with quick settings,
+    /// and what: an app's tile, or none for the video.
+    settings_from: Option<(u64, Option<Item>)>,
     /// The game last started or returned to from here, and whether its
     /// window has been seen yet. When it closes, the home screen comes back.
     game_from_home: Option<apps::FromHome>,
@@ -683,6 +689,8 @@ impl Home {
             stay_home,
             leave_steam: None,
             closing_asked: None,
+            search_waits: None,
+            settings_from: None,
             game_from_home: None,
             left: None,
             open_tiles: Vec::new(),
