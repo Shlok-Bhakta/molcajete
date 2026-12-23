@@ -59,13 +59,15 @@ const ROWS_HEIGHT: f32 = 684.;
 const ROW_GAP: f32 = 10.;
 /// How tall the fade is where rows are scrolled out.
 const FADE: f32 = 56.;
-/// The panel untouched for this long has been left open, not left in use.
+/// The panel, or a page, untouched for this long has been left open, not
+/// left in use.
 const LEFT_OPEN: Duration = Duration::from_secs(10 * 60);
 
-/// Whether the panel should hold back an update's restart: only while
-/// someone may still be using it. It keeps nothing a restart would lose,
-/// so one left open on an idle TV does not hold; left open for days, it
-/// once kept every update from the TV for as long.
+/// Whether the panel, or a page of the home screen's, should hold back an
+/// update's restart: only while someone may still be using it. It keeps
+/// little a restart would lose, so one left open on an idle TV does not hold;
+/// left open for days, the panel once kept every update from the TV for as
+/// long.
 pub(super) fn holds_restart(open: bool, idle: Duration) -> bool {
     open && idle < LEFT_OPEN
 }
@@ -304,7 +306,7 @@ impl Home {
     /// The home button on the home screen: opens the panel, or closes it.
     pub(super) fn toggle_quick(&mut self, cx: &mut Context<Self>) {
         if self.quick_in_front() {
-            self.close_quick();
+            self.close_quick(cx);
         } else {
             // The panel, the mouse and the keyboard each want the pads to
             // themselves, and the keyboard would be drawn over it.
@@ -456,21 +458,22 @@ impl Home {
     }
 
     /// Closes the panel without a sound: nobody pressed anything.
-    pub(super) fn put_quick_away(&mut self) {
+    pub(super) fn put_quick_away(&mut self, cx: &mut Context<Self>) {
         if let Some(quick) = self.quick.as_mut().filter(|quick| quick.is_up()) {
             quick.shown.hide_at(Instant::now());
             quick.alive.store(false, Ordering::Relaxed);
             // A test going on stops with the panel.
             quick.test = None;
-            self.tell_points();
+            // The pointer that was on under it is back, drawn too.
+            self.sync_browser(cx);
         }
     }
 
-    pub(super) fn close_quick(&mut self) {
+    pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
         if self.quick.as_ref().is_some_and(|quick| quick.is_up()) {
             sound::play(Sound::Back);
         }
-        self.put_quick_away();
+        self.put_quick_away(cx);
     }
 
     /// For screenshots (`MOLCAJETE_PREVIEW_QUICK`): the panel open at a row
@@ -646,7 +649,7 @@ impl Home {
                     None => sound::play(Sound::Bump),
                 }
             }
-            Nav::Back | Nav::HomeButton => self.close_quick(),
+            Nav::Back | Nav::HomeButton => self.close_quick(cx),
             Nav::Left | Nav::Right | Nav::Select => {
                 let row = quick.row;
                 match row {
@@ -814,7 +817,7 @@ impl Home {
                     }
                     // The panel goes: it would be over the corner.
                     Row::Small => {
-                        self.put_quick_away();
+                        self.put_quick_away(cx);
                         self.shrink_youtube(cx);
                     }
                     Row::SmallVideo if self.corner.is_some_and(super::small_video::Corner::small) => {
@@ -822,26 +825,26 @@ impl Home {
                         sound::play(Sound::Move);
                     }
                     Row::SmallVideo => {
-                        self.put_quick_away();
+                        self.put_quick_away(cx);
                         self.shrink_video(cx);
                     }
                     Row::Keyboard if nav == Nav::Select => {
-                        self.put_quick_away();
+                        self.put_quick_away(cx);
                         self.open_keyboard(cx);
                     }
                     Row::Mouse if nav == Nav::Select => {
-                        self.put_quick_away();
+                        self.put_quick_away(cx);
                         self.set_mouse(true, cx);
                     }
                     Row::GoHome if nav == Nav::Select => {
-                        self.close_quick();
+                        self.close_quick(cx);
                         self.come_home(cx);
                     }
                     Row::CloseApp if nav == Nav::Select => {
                         // Twice: a game may not have saved.
                         if quick.confirming(Row::CloseApp) {
                             let app = quick.over.as_mut().and_then(|over| over.app.take());
-                            self.close_quick();
+                            self.close_quick(cx);
                             if let Some(app) = app {
                                 self.stop_item(&app);
                             }
@@ -855,7 +858,7 @@ impl Home {
                         let over = self.quick_over();
                         // The desktop is left for good.
                         let under = under.filter(|_| over && !self.on_desktop());
-                        self.close_quick();
+                        self.close_quick(cx);
                         // Settings is a page of the home screen's.
                         if over {
                             self.come_home(cx);
@@ -867,7 +870,7 @@ impl Home {
                     }
                     Row::TurnOffTv if nav == Nav::Select => {
                         sound::play(Sound::Select);
-                        self.put_quick_away();
+                        self.put_quick_away(cx);
                         crate::tv::ask(crate::tv::Ask::TurnOff(None));
                     }
                     Row::SleepNow if nav == Nav::Select => {
@@ -877,7 +880,7 @@ impl Home {
                         if sleep == SLEEP_OFF || (sleep == SLEEP_ASKING && quick.confirming(Row::SleepNow)) {
                             sound::play(Sound::Bump);
                         } else if quick.confirming(Row::SleepNow) {
-                            self.close_quick();
+                            self.close_quick(cx);
                             self.go_to_sleep(cx);
                         } else {
                             quick.confirm = Some((Row::SleepNow, now));

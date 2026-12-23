@@ -402,7 +402,12 @@ impl Detail {
     /// where the page is once the video is left. Nobody sees it move.
     pub fn follow(&mut self, media: &Media) {
         let Some(details) = self.details.as_ref().filter(|_| media.series_id.is_some() && media.series_id == self.series_id()) else { return };
-        let Some(season) = details.seasons.iter().position(|season| media.season_id.as_deref().is_some_and(|id| season.is(id))) else { return };
+        // By the lists it is in, the one shown first: a folder's episodes can
+        // be of several seasons.
+        let listed = |season: &jellyfin::Season| self.episodes.get(&season.id).is_some_and(|list| list.iter().any(|episode| episode.media.id == media.id));
+        let shown = details.seasons.get(self.season).filter(|season| listed(season)).map(|_| self.season);
+        let found = shown.or_else(|| details.seasons.iter().position(listed));
+        let Some(season) = found.or_else(|| details.seasons.iter().position(|season| media.season_id.as_deref().is_some_and(|id| season.is(id)))) else { return };
         if season != self.season {
             self.season = season;
             (self.episode, self.placed, self.leaving_row) = (0, false, None);

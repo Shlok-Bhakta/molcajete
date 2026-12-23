@@ -38,7 +38,7 @@ impl Home {
         // One opened over a game is there to stay: only what it was opened
         // over may be gone (its row to close it goes with it).
         if !self.screen.home_in_front() && !self.quick_over() {
-            self.put_quick_away();
+            self.put_quick_away(cx);
         }
         let small = self.screen.small || self.screen.small_video;
         windows::take_corner(small);
@@ -139,7 +139,7 @@ impl Home {
             Nav::Quick => return self.toggle_quick(cx),
             // The panel over a game takes the rest, but for what puts
             // something else in its place.
-            Nav::Home | Nav::Keyboard if self.quick_over() => self.put_quick_away(),
+            Nav::Home | Nav::Keyboard if self.quick_over() => self.put_quick_away(cx),
             _ if self.quick_over() && self.quick_in_front() => return self.quick_nav(nav, cx),
             _ => {}
         }
@@ -214,7 +214,7 @@ impl Home {
         }
         let open = self.quick_in_front() || self.settings.is_some() || self.requests.is_some() || self.detail.is_some() || self.search.is_some();
         if self.quick_in_front() {
-            self.put_quick_away();
+            self.put_quick_away(cx);
         }
         if let Some(page) = self.settings.as_mut() {
             page.leave();
@@ -316,23 +316,19 @@ impl Home {
             self.close_keyboard(cx);
         }
         let restart = self.restart_pending
-            // Not with Settings open: a picture being tried
-            // would lose its way back.
-            && self.settings.is_none()
-            // Nor with the Requests page open: a search or a server's key
-            // being typed would be lost.
-            && self.requests.is_none()
-            // Quick settings only while it may still be in use (quick.rs).
-            && !quick::holds_restart(self.quick.is_some(), self.last_input.elapsed())
-            // Nor over a page someone is reading or typing into, nor while a
-            // Jellyfin code is up to be typed on a phone: the new copy would
-            // open on the shelves and lose it.
-            && self.detail.is_none()
-            && self.search.is_none()
+            // Not over a page someone is reading or typing into, nor one
+            // where a picture is being tried: the new copy would open on the
+            // shelves and lose it. Only while it may still be in use
+            // (quick.rs): one left open does not keep an update away.
+            && !quick::holds_restart(
+                self.quick.is_some() || self.settings.is_some() || self.requests.is_some() || self.detail.is_some() || self.search.is_some(),
+                self.last_input.elapsed(),
+            )
             && self.keyboard.is_none()
             // Nor with the controller a mouse over an app, part way through
             // whatever it was clicking.
             && !self.mouse_on()
+            // Nor while a Jellyfin code is up to be typed on a phone.
             && self.connect_code.is_none()
             // Nor with the sleep timer running, or its sleep waiting for a
             // video to stop: neither is kept across a restart, so the

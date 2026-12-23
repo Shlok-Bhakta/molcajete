@@ -37,9 +37,16 @@ pub struct Season {
 }
 
 impl Season {
-    /// Whether an episode's `SeasonId` means this one.
+    /// Whether an episode's `SeasonId` can mean this one.
     pub fn is(&self, id: &str) -> bool {
         self.id == id || self.folders.iter().any(|folder| folder == id)
+    }
+
+    /// Whether this one lists `episode`: a folder can have episodes of
+    /// several seasons.
+    pub fn holds(&self, episode: &Episode) -> bool {
+        let id = episode.media.season_id.as_deref();
+        id.is_some_and(|id| self.id == id || self.is(id) && self.number == episode.season_number)
     }
 }
 
@@ -197,7 +204,18 @@ pub(super) fn read_seasons(asked: mpsc::Receiver<Result<Value>>, session: &Sessi
     };
     let episodes = list(&reply["Items"]);
     let held: Vec<(Option<u64>, &str)> = episodes.iter().filter_map(|episode| Some((episode["ParentIndexNumber"].as_u64(), episode["SeasonId"].as_str()?))).collect();
-    Ok(without_folders(seasons, &held))
+    let tidy = without_folders(seasons.clone(), &held);
+    // The server lists a folder's episodes under their season unless it is
+    // set to keep specials out of the seasons they aired in. Then the folder
+    // is the only place they are.
+    if let Some(season) = tidy.iter().find(|season| !season.folders.is_empty()) {
+        let there = get(&format!("/Shows/{root}/Episodes?userId={user}&seasonId={}&isMissing=false&enableUserData=false&enableImages=false", season.id), Some(&session.token));
+        let there = there.is_ok_and(|reply| list(&reply["Items"]).iter().any(|episode| episode["SeasonId"].as_str().is_some_and(|id| season.folders.iter().any(|folder| folder == id))));
+        if !there {
+            return Ok(seasons);
+        }
+    }
+    Ok(tidy)
 }
 
 /// The seasons without those that are only a folder of another's episodes:
@@ -214,9 +232,8 @@ fn without_folders(seasons: Vec<Season>, held: &[(Option<u64>, &str)]) -> Vec<Se
     };
     let (folders, mut kept): (Vec<Season>, Vec<Season>) = seasons.iter().cloned().partition(folder);
     for folder in folders {
-        let number = held.iter().find(|(_, id)| *id == folder.id).and_then(|(number, _)| *number);
-        if let Some(season) = kept.iter_mut().find(|season| season.number == number) {
-            season.folders.push(folder.id);
+        for season in kept.iter_mut().filter(|season| held.iter().any(|(number, id)| *id == folder.id && *number == season.number)) {
+            season.folders.push(folder.id.clone());
         }
     }
     kept
@@ -236,11 +253,14 @@ pub(super) fn first_episode(asks: Vec<(mpsc::Receiver<Result<Value>>, bool)>, to
 /// The season a show's page shows first: the one opened, else the one with
 /// what Play starts, else the first.
 pub(super) fn season_to_show(opened: &Media, seasons: &[Season], up_next: Option<&Episode>) -> Option<String> {
-    let named = |id: &str| seasons.iter().find(|season| season.is(id)).map_or_else(|| id.to_string(), |season| season.id.clone());
+    let id = |season: &Season| season.id.clone();
     if opened.kind == "Season" {
-        return Some(named(&opened.id));
+        // A folder of several seasons, specials among them: the first season.
+        let its = || seasons.iter().filter(|season| season.is(&opened.id));
+        return its().find(|season| season.number != Some(0)).or_else(|| its().next()).map(id).or_else(|| Some(opened.id.clone()));
     }
-    up_next.and_then(|next| next.media.season_id.as_deref()).map(named).or_else(|| seasons.first().map(|season| season.id.clone()))
+    let next = up_next.and_then(|next| seasons.iter().find(|season| season.holds(next)).map(id).or_else(|| next.media.season_id.clone()));
+    next.or_else(|| seasons.first().map(id))
 }
 
 /// The requests for what Play starts on a show's page, best first, each
@@ -704,8 +724,16 @@ mod tests {
         assert!(tidy[0].is("two") && tidy[0].is("one"));
         // What Play starts is filed under the folder: its season is shown.
         let opened = from_tile(json!({ "Id": "show", "Type": "Series" }));
-        let next = episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": "two" }), None);
-        assert_eq!(season_to_show(&opened, &tidy, next.as_ref()).as_deref(), Some("one"));
+        let next = |season: u64, id: &str| episode(&json!({ "Id": "e", "Type": "Episode", "SeriesId": "show", "SeasonId": id, "ParentIndexNumber": season }), None);
+        assert_eq!(season_to_show(&opened, &tidy, next(1, "two").as_ref()).as_deref(), Some("one"));
+
+        // One folder with every season and a special in it.
+        let seasons = vec![season("sp", Some(0)), season("one", Some(1)), season("two", Some(2)), season("S01-S02", None)];
+        let tidy = without_folders(seasons, &[(Some(0), "S01-S02"), (Some(1), "S01-S02"), (Some(2), "S01-S02")]);
+        assert_eq!(ids(&tidy), ["sp", "one", "two"]);
+        assert_eq!(season_to_show(&opened, &tidy, next(2, "S01-S02").as_ref()).as_deref(), Some("two"));
+        let folder = from_tile(json!({ "Id": "S01-S02", "Type": "Season", "SeriesId": "show" }));
+        assert_eq!(season_to_show(&folder, &tidy, None).as_deref(), Some("one"));
 
         // Two halves of a season in folders of their own names, and specials
         // numbered in a season.

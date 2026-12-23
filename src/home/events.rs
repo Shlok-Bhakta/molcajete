@@ -248,6 +248,7 @@ impl Home {
                 // since, nothing is on its way either; otherwise the newer
                 // handoff is left alone.
                 self.opening.retain(|(_, started, _)| *started != command);
+                self.search_waits.take_if(|launch| *launch == number);
                 if number == self.launches {
                     windows::handed_over_nothing();
                     self.handed_over = None;
@@ -272,6 +273,7 @@ impl Home {
                             home.opening.retain(|(find, started, _)| !(*started == command && Some(find) == window.as_ref()));
                             windows::handed_over_nothing();
                             home.handed_over = None;
+                            home.search_waits = None;
                             home.notify(format!("{title} did not start"), "It closed before it opened", RED);
                             cx.notify();
                         }

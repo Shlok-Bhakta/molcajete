@@ -34,7 +34,6 @@ impl Requests {
         if matches!(update, Update::Requested(..) | Update::Decided(..))
             && let Some(told) = update.told()
         {
-            sound::play(if told.2 { Sound::Error } else { Sound::Select });
             self.notices.push(told);
             // No longer "Asking…".
             self.note = None;

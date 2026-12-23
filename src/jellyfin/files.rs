@@ -80,7 +80,10 @@ pub fn files(session: &Session, id: &str) -> Result<Files> {
             LIBRARY,
         )?;
         // Episodes the server only knows of (not yet out, or missing) have no file.
-        files.episodes = list(&episodes["Items"]).iter().flat_map(versions).collect();
+        // Nor is a special shown among a season's episodes, or a stray of
+        // another season's, part of it.
+        let own = |episode: &&Value| files.season.is_none() || episode["ParentIndexNumber"].as_u64().is_none_or(|number| Some(number) == files.season);
+        files.episodes = list(&episodes["Items"]).iter().filter(own).flat_map(versions).collect();
     }
     if files.kind == "Season"
         && let Some(series) = item["SeriesId"].as_str().filter(|series| safe_id(series))
