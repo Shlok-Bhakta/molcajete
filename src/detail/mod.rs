@@ -77,7 +77,7 @@ const TILE_STEP: f32 = STILL_W + 20. + TILE_GAP;
 const TAB_W: f32 = 184.;
 const TAB_STEP: f32 = TAB_W + 12.;
 /// Tabs shown in full; the next one is dimmed to say there are more.
-const TABS_SHOWN: usize = 7;
+const TABS_SHOWN: usize = 8;
 
 /// How long after a read that failed the page reads again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -402,7 +402,7 @@ impl Detail {
     /// where the page is once the video is left. Nobody sees it move.
     pub fn follow(&mut self, media: &Media) {
         let Some(details) = self.details.as_ref().filter(|_| media.series_id.is_some() && media.series_id == self.series_id()) else { return };
-        let Some(season) = details.seasons.iter().position(|season| Some(&season.id) == media.season_id.as_ref()) else { return };
+        let Some(season) = details.seasons.iter().position(|season| media.season_id.as_deref().is_some_and(|id| season.is(id))) else { return };
         if season != self.season {
             self.season = season;
             (self.episode, self.placed, self.leaving_row) = (0, false, None);
@@ -615,7 +615,7 @@ impl Detail {
             }
             Update::Episodes(page, season, mut list) if page == self.page => {
                 self.keep_coming(&season, &mut list);
-                self.fill_in(&mut list);
+                self.fill_in(&season, &mut list);
                 // Keep pictures already fetched for these episodes.
                 if let Some(old) = self.episodes.get(&season) {
                     for episode in &mut list {
@@ -1131,7 +1131,7 @@ mod tests {
     fn the_page_goes_along_as_the_next_episode_starts_by_itself() {
         let session = Session { token: String::new(), user_id: String::new() };
         let mut page = Detail::open(session, media("Series", "show", None), |_| {});
-        let season = |id: &str| crate::jellyfin::Season { id: id.into(), name: id.into() };
+        let season = |id: &str| crate::jellyfin::Season { id: id.into(), name: id.into(), ..Default::default() };
         let mut shown = details(Some(episode("e1", false)));
         shown.seasons = vec![season("s1"), season("s2")];
         let number = page.page;
