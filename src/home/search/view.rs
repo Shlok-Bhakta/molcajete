@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    home::GREEN,
     spot::{self, Spot},
     text::Tails,
 };
@@ -85,7 +86,13 @@ impl Home {
                         div().text_color(rgb(OVERLAY)).truncate().child(search.scope.placeholder())
                     })),
             )
-            .child(div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status))
+            .child(match search.focus {
+                // On an app: its menu, which nothing else tells of.
+                Some(_) if search.scope == Scope::Apps && !search.results.is_empty() => {
+                    icons::line(vec![Button::X.into(), "for the Home row".into()], u(28.), rgb(SUBTEXT)).flex_none()
+                }
+                _ => div().flex_none().text_size(u(28.)).text_color(rgb(SUBTEXT)).child(status),
+            })
             .child(spot::over(Spot::Field, u(22.)));
 
         // The Add page's filters: the kinds, a thin line, then the orders.
@@ -136,6 +143,8 @@ impl Home {
         let h = (w - 20.) * 9. / 16. + 20.;
         let tile = |index: usize, item: &Item| {
             let focus = focus_of(Some(index));
+            // One that is open is marked as on the Home row.
+            let open = self.running(item);
             // The name in place of a picture, kept inside the tile however
             // long.
             let name = || div().min_w_0().text_center().line_clamp(2).text_ellipsis().line_height(gpui::relative(1.15)).text_size(u(30.)).tails(u(30.)).text_color(rgb(SUBTEXT)).child(item.title.clone());
@@ -180,14 +189,16 @@ impl Home {
                 .gap(u(6.))
                 .child(
                     div()
-                        .opacity(0.55 + 0.45 * focus)
+                        .relative()
+                        .opacity(if open { 1. } else { 0.55 + 0.45 * focus })
                         .w(u(w))
                         .h(u(h))
                         .p(u(6.))
                         .rounded(u(20.))
                         .border_4()
-                        .border_color(ring(focus))
-                        .child(face),
+                        .border_color(if open && focus <= 0.01 { rgb(GREEN).into() } else { ring(focus) })
+                        .child(face)
+                        .children(open.then(|| super::super::ribbon::open_dot(k))),
                 )
                 .child(
                     div()

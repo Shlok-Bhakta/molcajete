@@ -493,7 +493,7 @@ const GUIDE: [(&[Button], &str); 11] = [
     (&[Button::Select, Button::UpDown], "The volume, anywhere"),
     (&[Button::Select, Button::Y], "The on-screen keyboard"),
     (&[Button::Select, Button::B], "The controller as a mouse"),
-    (&[Button::X], "Close the focused game"),
+    (&[Button::X], "Close what is open, or more to do with a tile"),
     (&[Button::Y], "A show's or movie's details"),
     (&[Button::LB, Button::RB], "Sections, seasons, or five tiles at once"),
     (&[Button::Start], "Search"),

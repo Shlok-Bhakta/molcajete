@@ -928,7 +928,10 @@ impl Home {
             // Downloads for its results stop.
             search.asked.fetch_add(1, Ordering::Relaxed);
             let results = matches!(search.looking, Looking::Found | Looking::Idle).then(|| search.results.clone());
-            if let Ok(mut last) = LAST.lock() {
+            // Not All apps, which would open with most of them missing.
+            if search.scope != Scope::Apps
+                && let Ok(mut last) = LAST.lock()
+            {
                 last.insert(search.scope.key(), (search.query.clone(), results));
             }
             if search.scope == Scope::Add
@@ -985,6 +988,13 @@ impl Home {
         let keyboard = self.keyboard.is_some();
         let Some(search) = self.search.as_mut() else { return };
         let count = search.results.len();
+        // Start: typing, from anywhere on the page. (The keyboard has its own
+        // Start, which goes to the results.)
+        if nav == Nav::Search && !keyboard {
+            search.move_to(None);
+            self.open_keyboard(cx);
+            return cx.notify();
+        }
         // The Add page's filters take the presses while focus is on them.
         if let Some(chip) = search.chip {
             let chips = chip_words().len();
@@ -1072,7 +1082,8 @@ impl Home {
                 }
             }
             // X on a result still opening gives up on it, so A can retry; on
-            // a show, movie or episode it has a menu, as on the shelves.
+            // a show, movie or episode, or an app, it has a menu, as on the
+            // shelves.
             (Some(index), Nav::Secondary) => {
                 let item = search.results.get(index).cloned();
                 if let Some(media) = item.as_ref().and_then(|item| item.media.clone()) {
@@ -1080,10 +1091,12 @@ impl Home {
                     return cx.notify();
                 }
                 self.cancel_pending_steam();
-                if let Some(item) = item
-                    && self.give_up_opening(&item)
-                {
-                    sound::play(Sound::Back);
+                if let Some(item) = item {
+                    if self.give_up_opening(&item) {
+                        sound::play(Sound::Back);
+                    } else {
+                        self.open_app_menu(item);
+                    }
                 }
             }
             (Some(index), Nav::Select) => {

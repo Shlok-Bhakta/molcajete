@@ -188,6 +188,9 @@ impl Home {
                 self.cancel_pending_steam();
                 if self.give_up_opening(&focused) {
                     sound::play(Sound::Back);
+                } else if !self.running(&focused) && self.open_app_menu(focused.clone()) {
+                    // On an app that is not open: a menu, for its place here.
+                    return cx.notify();
                 }
                 if !self.may_close(&focused) {
                     sound::play(Sound::Select);
