@@ -105,8 +105,13 @@ impl Requests {
         const BACK: (&[Pad], &str) = (&[Pad::B], "back");
         let hint: Vec<(&[Pad], &str)> = match (front, page.row) {
             (false, _) => Vec::new(),
-            (true, Row::Seasons) if page.stream.is_some() => vec![(&[Pad::A], "tick to download"), (&[Pad::UpDown], "episodes"), BACK],
-            (true, Row::Seasons) => vec![(&[Pad::A], "tick or untick"), BACK],
+            (true, Row::Seasons) => {
+                // One that is here or on its way is not asked for again.
+                let asked = page.seasons().get(page.season).is_some_and(|season| season.state.requestable());
+                let tick = asked.then_some((&[Pad::A][..], if page.stream.is_some() { "tick to download" } else { "tick or untick" }));
+                let episodes = page.stream.is_some().then_some((&[Pad::UpDown][..], "episodes"));
+                tick.into_iter().chain(episodes).chain([BACK]).collect()
+            }
             (true, Row::Episodes) => {
                 // One that is not out yet cannot be watched.
                 let out = page.episode_list().get(page.episode).is_some_and(|episode| episode.out(&discover::today()));
@@ -118,17 +123,7 @@ impl Requests {
             (true, Row::Buttons) if buttons.is_empty() => vec![BACK],
             (true, Row::Buttons) => vec![(&[Pad::A], "choose"), BACK],
         };
-        let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(30.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
-        let foot = div()
-            .absolute()
-            .left(u(LEFT + dx))
-            .top(u(1012. + dy))
-            .w(u(1920. - 2. * LEFT))
-            .flex()
-            .justify_between()
-            .items_center()
-            .child(note.unwrap_or_else(div))
-            .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)));
+        let foot = super::view::foot(self.note.as_ref(), hint, 30., k).left(u(LEFT + dx)).bottom(u(28. - dy)).w(u(1920. - 2. * LEFT));
         let clock = crate::home::clock_over_art(k, dx, dy);
 
         div()

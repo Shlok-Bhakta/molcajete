@@ -670,22 +670,22 @@ fn ask_add(query: String, filters: (usize, usize), page: u32, typed: bool, asked
     });
 }
 
-/// Under an Add page tile: the kind, year and score, and where it stands
-/// unless it is simply not here yet (everything on the page can be asked for).
+/// Under an Add page tile: the kind, year and score. Where it stands takes
+/// the kind's place unless it is simply not here yet (everything on the page
+/// can be asked for): last, it was cut to "In y…" on every one.
 fn add_line(found: &crate::requests::api::Found) -> String {
     use crate::requests::api::State;
-    let mut line = vec![found.kind.word().to_string()];
-    line.extend(found.year.clone());
-    line.extend(found.rating.map(|rating| format!("★ {rating:.1}")));
     let state = match found.state {
         State::New | State::Declined | State::Failed | State::Gone => None,
         State::Pending => Some("Asked for"),
         State::Processing => Some("On its way"),
         State::Partial => Some("Partly here"),
-        State::Available => Some("In your library"),
+        State::Available => Some("In library"),
         State::Blocked => Some("Can't be asked for"),
     };
-    line.extend(state.map(String::from));
+    let mut line = vec![state.unwrap_or(found.kind.word()).to_string()];
+    line.extend(found.year.clone());
+    line.extend(found.rating.map(|rating| format!("★ {rating:.1}")));
     line.join("  ·  ")
 }
 

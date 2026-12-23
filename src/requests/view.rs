@@ -18,6 +18,7 @@ use crate::{
     motion::{Curve, ease},
     schedule,
     spot::{self, Spot},
+    text::Tails,
 };
 
 pub(super) const TEXT: u32 = 0xcdd6f4;
@@ -180,7 +181,7 @@ impl Requests {
         let filter = self.filter.load(std::sync::atomic::Ordering::Relaxed);
         let mut rows = div().flex().flex_col().gap(u(6.));
         let counts = self.counts.map(|counts| {
-            let some = [(counts.pending, "pending"), (counts.processing, "processing"), (counts.available, "available"), (counts.total, "in all")];
+            let some = [(counts.pending, "pending"), (counts.processing, "in progress"), (counts.available, "available"), (counts.total, "in all")];
             some.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect::<Vec<_>>().join("  ·  ")
         });
         rows = rows.child(row(
@@ -374,8 +375,8 @@ impl Requests {
         const OPEN: (&[Button], &str) = (&[Button::A], "open");
         const CHANGE: (&[Button], &str) = (&[Button::LeftRight], "change");
         let hint: Vec<(&[Button], &str)> = match (&self.popup, self.in_tab, self.tab()) {
-            (Some(Popup::Text { .. }), _, _) => vec![(&[Button::A], "save"), (&[Button::B], "cancel")],
-            (Some(Popup::Trash { .. } | Popup::Download { .. } | Popup::Quality { .. }), _, _) => vec![(&[Button::A], "choose"), (&[Button::B], "cancel")],
+            // A question says what the buttons do itself: this is under it.
+            (Some(_), _, _) => Vec::new(),
             (None, false, _) if self.nothing_listed() => vec![(&[Button::B], "close")],
             (None, false, _) => vec![OPEN, (&[Button::B], "close")],
             (None, true, Tab::Requests) if self.request_row == 0 => vec![CHANGE, BACK],
@@ -386,17 +387,7 @@ impl Requests {
             (None, true, Tab::Trash) => vec![(&[Button::A], "choose"), BACK],
             (None, true, Tab::Servers) => vec![(&[Button::A], "change"), BACK],
         };
-        let note = self.note.as_ref().map(|(text, error, _)| div().text_size(u(32.)).text_color(if *error { rgb(RED) } else { rgb(TEXT) }).child(text.clone()));
-        div()
-            .absolute()
-            .left(u(PANEL_LEFT + dx))
-            .top(u(968. + dy))
-            .w(u(panel_right() - PANEL_LEFT))
-            .flex()
-            .justify_between()
-            .items_center()
-            .child(note.unwrap_or_else(div))
-            .child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT)))
+        foot(self.note.as_ref(), hint, 32., k).left(u(PANEL_LEFT + dx)).bottom(u(60. - dy)).w(u(panel_right() - PANEL_LEFT))
     }
 
     fn popup_view(&self, k: f32, dx: f32, dy: f32, hue: u32) -> Option<AnyElement> {
@@ -420,20 +411,24 @@ impl Requests {
             .flex()
             .flex_col()
             .gap(u(14.));
+        let hints = || {
+            use crate::icons::Button;
+            div().pt(u(18.)).flex().justify_end().child(crate::icons::hints(vec![(&[Button::A][..], "choose"), (&[Button::B][..], "cancel")], u(26.), rgb(SUBTEXT)))
+        };
         let title = |text: String| div().text_size(u(52.)).line_height(relative(1.1)).text_color(rgb(TEXT)).child(text);
         let line = |text: String, tone: u32| div().text_size(u(30.)).text_color(rgb(tone)).child(text);
         let (purpose, text) = match popup {
             Popup::Text { purpose, text } => (purpose, text),
             Popup::Trash { what, choice } => {
-                let card = self.trash_card(card, what, *choice, k);
+                let card = self.trash_card(card, what, *choice, k).child(hints());
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Quality { details, stream, choice } => {
-                let card = self.quality_card(card, details, *stream, *choice, k);
+                let card = self.quality_card(card, details, *stream, *choice, k).child(hints());
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
             Popup::Download { id, choice } => {
-                let card = self.download_card(card, id, *choice, k);
+                let card = self.download_card(card, id, *choice, k).child(hints());
                 return Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element());
             }
         };
@@ -472,6 +467,31 @@ impl Requests {
             .child(line(help, OVERLAY));
         Some(div().absolute().top_0().left_0().size_full().child(backdrop).child(card).into_any_element())
     }
+}
+
+/// The bottom of a page: what was just said on the left, on two lines at
+/// most, and always the buttons beside it.
+pub(super) fn foot(note: Option<&(String, bool, std::time::Instant)>, hint: Vec<(&[crate::icons::Button], &str)>, size: f32, k: f32) -> Div {
+    let u = |x: f32| px(x * k);
+    let note = note.map(|(text, error, _)| {
+        div()
+            .max_w(u(960.))
+            .text_size(u(size))
+            .line_height(relative(1.25))
+            .text_color(if *error { rgb(RED) } else { rgb(TEXT) })
+            .line_clamp(2)
+            .text_ellipsis()
+            .tails(u(size))
+            .child(text.clone())
+    });
+    div()
+        .absolute()
+        .flex()
+        .justify_between()
+        .items_end()
+        .gap(u(48.))
+        .child(div().min_w_0().flex_1().children(note))
+        .child(div().flex_none().child(crate::icons::hints(hint, u(26.), rgb(SUBTEXT))))
 }
 
 pub(super) fn message(text: &str, k: f32) -> AnyElement {

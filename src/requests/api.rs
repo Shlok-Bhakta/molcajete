@@ -69,7 +69,7 @@ impl State {
         match self {
             State::New => "Request",
             State::Pending => "Pending",
-            State::Processing => "Processing",
+            State::Processing => "On its way",
             State::Partial => "Partly available",
             State::Available => "Available",
             State::Declined => "Declined",
@@ -229,7 +229,7 @@ pub fn request_body(details: &Details, tag: Option<u64>) -> Value {
 }
 
 /// The Requests tab's filter, as Jellyseerr names it.
-pub const FILTERS: [(&str, &str); 4] = [("All", "all"), ("Pending", "pending"), ("Processing", "processing"), ("Available", "available")];
+pub const FILTERS: [(&str, &str); 4] = [("All", "all"), ("Pending", "pending"), ("In progress", "processing"), ("Available", "available")];
 
 /// A request made earlier.
 #[derive(Clone, Debug, PartialEq)]

@@ -234,7 +234,7 @@ pub struct Requests {
     popup_at: Instant,
     note: Option<(String, bool, Instant)>,
     /// What a notice should say on the home screen (taken by `notice`).
-    notices: Vec<(String, String)>,
+    notices: Vec<(String, String, bool)>,
     opened: Instant,
     closing: Option<Instant>,
     moved_at: Instant,
@@ -387,8 +387,9 @@ impl Requests {
         changed || self.animating()
     }
 
-    /// Notices for the home screen to show, taken once.
-    pub fn notices(&mut self) -> Vec<(String, String)> {
+    /// Notices for the home screen to show, and whether each is of something
+    /// that went wrong; taken once.
+    pub fn notices(&mut self) -> Vec<(String, String, bool)> {
         std::mem::take(&mut self.notices)
     }
 

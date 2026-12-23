@@ -80,7 +80,7 @@ fn ready_requests_raise_one_notice() {
     let mut later = list.clone();
     later[0].state = State::Available;
     page.update(Update::Snapshot(later.clone()));
-    assert_eq!(page.notices(), [("Night Ferry is ready".to_string(), "Downloaded and in Jellyfin".to_string())]);
+    assert_eq!(page.notices(), [("Night Ferry is ready".to_string(), "Downloaded and in Jellyfin".to_string(), false)]);
     page.update(Update::Snapshot(later.clone()));
     assert!(page.notices().is_empty());
     // An answer for a filter no longer chosen is dropped.
