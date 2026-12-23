@@ -554,7 +554,16 @@ fn read_loop(send: Arc<dyn Fn(Update) + Send + Sync>, alive: Arc<AtomicBool>, re
             }
         }
         if wanted & part::NETWORK != 0 && live() {
-            send(Update::Network(network::read(first && !run::dry(), &mut ssids)));
+            send(Update::Network(network::read(&mut ssids)));
+            // The Wi-Fi looks around again, which takes seconds: what it knew
+            // shows meanwhile, and nothing else waits for it.
+            if first && !run::dry() {
+                let refresh = refresh.clone();
+                std::thread::spawn(move || {
+                    network::look_again();
+                    refresh.fetch_or(part::NETWORK, Ordering::Relaxed);
+                });
+            }
         }
         if wanted & part::AUDIO != 0 && live() {
             send(Update::Audio(audio::read()));
