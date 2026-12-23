@@ -105,8 +105,9 @@ fn with_sidecars(files: &[PathBuf]) -> Vec<PathBuf> {
 /// What to move for this thing, and the library folder it is in. `path` is
 /// the item's own (a movie's or episode's file, a season's or show's
 /// folder), `versions` every file of a movie or episode, `episodes` every
-/// episode file of a season or show, `series` a season's show folder.
-pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], episodes: &[PathBuf], series: Option<&Path>, libraries: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+/// episode file of a season or show and then those of other seasons beside a
+/// season's, `series` a season's show folder.
+pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], [episodes, strays]: [&[PathBuf]; 2], series: Option<&Path>, libraries: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let first = path.map(Path::to_path_buf).or_else(|| versions.first().cloned()).or_else(|| episodes.first().cloned()).ok_or("Jellyfin does not say where its files are")?;
     let library = library_of(&first, libraries).ok_or("Its files are not in one of the library folders")?.clone();
     let folder_to_itself = |folder: &Path| folder != library.as_path() && folder.starts_with(&library);
@@ -117,8 +118,15 @@ pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], episodes: &[P
         },
         Kind::Season => match (path, series) {
             // A season folder of its own; not the show's folder, which a
-            // show with no season folders gives as each season's.
-            (Some(folder), Some(series)) if folder.is_dir() && folder != series && folder.starts_with(series) && folder_to_itself(folder) => {
+            // show with no season folders gives as each season's, nor one
+            // with another season's episodes or a special in it.
+            (Some(folder), Some(series))
+                if folder.is_dir()
+                    && folder != series
+                    && folder.starts_with(series)
+                    && folder_to_itself(folder)
+                    && !strays.iter().any(|stray| stray.starts_with(folder)) =>
+            {
                 // And its episodes that are in another folder.
                 let others: Vec<PathBuf> = episodes.iter().filter(|episode| !episode.starts_with(folder)).cloned().collect();
                 std::iter::once(folder.to_path_buf()).chain(with_sidecars(&others)).collect()
@@ -186,7 +194,7 @@ mod tests {
         touch(&film);
         touch(&lib.join("Brave (2012)/Brave.en.srt"));
         touch(&lib.join("Brave (2012)/Brave-trailer.mp4"));
-        let (library, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (library, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(library, lib);
         assert_eq!(chosen, vec![lib.join("Brave (2012)")]);
         let _ = std::fs::remove_dir_all(lib);
@@ -200,19 +208,19 @@ mod tests {
         touch(&lib.join("Pixar/Brave.nfo"));
         touch(&lib.join("Pixar/Bolt.mkv"));
         touch(&lib.join("Pixar/Brave-Other Story.mkv"));
-        let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![lib.join("Pixar/Brave.mkv"), lib.join("Pixar/Brave.nfo")]);
         // Loose in the library folder: never the library folder itself.
         let loose = lib.join("Loose.mkv");
         touch(&loose);
-        let (_, chosen) = pick(Kind::Movie, Some(&loose), std::slice::from_ref(&loose), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Movie, Some(&loose), std::slice::from_ref(&loose), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![loose]);
         // A film whose folder has another film further in goes alone.
         let deep = lib.join("Deep/Deep.mkv");
         touch(&deep);
         touch(&lib.join("Deep/Extras/Deep-making of.mkv"));
         touch(&lib.join("Deep/Sequel/Sequel.mkv"));
-        let (_, chosen) = pick(Kind::Movie, Some(&deep), std::slice::from_ref(&deep), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Movie, Some(&deep), std::slice::from_ref(&deep), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![deep]);
         let _ = std::fs::remove_dir_all(lib);
     }
@@ -224,7 +232,7 @@ mod tests {
         touch(&film);
         touch(&lib.join("Film (2001)/Film-trailer.mp4"));
         touch(&lib.join("Film (2001)/Extras/Making of.mkv"));
-        let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Movie, Some(&film), std::slice::from_ref(&film), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![lib.join("Film (2001)")]);
         assert!(own_rest("-trailer.mp4", true) && own_rest(".en.srt", false) && own_rest("-thumb.jpg", false));
         assert!(own_rest(".trailer.mp4", true) && own_rest("_sample.mkv", true) && own_rest(" trailer.mkv", true));
@@ -239,7 +247,7 @@ mod tests {
         touch(&one);
         touch(&lib.join("Show/Season 1/Show S01E1-thumb.jpg"));
         touch(&lib.join("Show/Season 1/Show S01E10.mkv"));
-        let (_, chosen) = pick(Kind::Episode, Some(&one), std::slice::from_ref(&one), &[], None, std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Episode, Some(&one), std::slice::from_ref(&one), [&[], &[]], None, std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![one.clone(), lib.join("Show/Season 1/Show S01E1-thumb.jpg")]);
         let _ = std::fs::remove_dir_all(lib);
     }
@@ -251,20 +259,26 @@ mod tests {
         let season = show.join("Season 2");
         let episode = season.join("S02E01.mkv");
         touch(&episode);
-        let (_, chosen) = pick(Kind::Season, Some(&season), &[], std::slice::from_ref(&episode), Some(&show), std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Season, Some(&season), &[], [std::slice::from_ref(&episode), &[]], Some(&show), std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![season.clone()]);
         // Its other half in a folder of another name.
         let half = show.join("Show S02P02 1080p").join("S02E02.mkv");
         touch(&half);
-        let (_, chosen) = pick(Kind::Season, Some(&season), &[], &[episode, half.clone()], Some(&show), std::slice::from_ref(&lib)).unwrap();
-        assert_eq!(chosen, vec![season, half]);
+        let (_, chosen) = pick(Kind::Season, Some(&season), &[], [&[episode.clone(), half.clone()], &[]], Some(&show), std::slice::from_ref(&lib)).unwrap();
+        assert_eq!(chosen, vec![season.clone(), half.clone()]);
+        // Another season's episode is in its folder: it stays, and so does
+        // the folder.
+        let stray = season.join("S01E01.mkv");
+        touch(&stray);
+        let (_, chosen) = pick(Kind::Season, Some(&season), &[], [&[episode.clone(), half.clone()], &[stray]], Some(&show), std::slice::from_ref(&lib)).unwrap();
+        assert_eq!(chosen, vec![episode, half]);
         // Every episode loose in the show's folder: just that season's files.
         let flat = lib.join("Flat");
         let (a, b) = (flat.join("Flat 1x01.mkv"), flat.join("Flat 2x01.mkv"));
         touch(&a);
         touch(&b);
         touch(&flat.join("Flat 1x01.srt"));
-        let (_, chosen) = pick(Kind::Season, Some(&flat), &[], std::slice::from_ref(&a), Some(&flat), std::slice::from_ref(&lib)).unwrap();
+        let (_, chosen) = pick(Kind::Season, Some(&flat), &[], [std::slice::from_ref(&a), &[]], Some(&flat), std::slice::from_ref(&lib)).unwrap();
         assert_eq!(chosen, vec![a, flat.join("Flat 1x01.srt")]);
         let _ = std::fs::remove_dir_all(lib);
     }
@@ -274,14 +288,14 @@ mod tests {
         let lib = place("outside");
         touch(&lib.join("Show/S01E01.mkv"));
         // A show given as the library folder itself.
-        assert!(pick(Kind::Show, Some(&lib), &[], &[], None, std::slice::from_ref(&lib)).is_err());
-        assert!(pick(Kind::Movie, Some(Path::new("/etc/passwd")), &[], &[], None, std::slice::from_ref(&lib)).is_err());
-        assert!(pick(Kind::Episode, None, &[], &[], None, std::slice::from_ref(&lib)).is_err());
+        assert!(pick(Kind::Show, Some(&lib), &[], [&[], &[]], None, std::slice::from_ref(&lib)).is_err());
+        assert!(pick(Kind::Movie, Some(Path::new("/etc/passwd")), &[], [&[], &[]], None, std::slice::from_ref(&lib)).is_err());
+        assert!(pick(Kind::Episode, None, &[], [&[], &[]], None, std::slice::from_ref(&lib)).is_err());
         let show = lib.join("Show");
-        assert_eq!(pick(Kind::Show, Some(&show), &[], &[], None, std::slice::from_ref(&lib)).unwrap().1, vec![show.clone()]);
+        assert_eq!(pick(Kind::Show, Some(&show), &[], [&[], &[]], None, std::slice::from_ref(&lib)).unwrap().1, vec![show.clone()]);
         // A library inside another: neither it nor a folder holding it goes.
         let nested = [lib.clone(), show.clone()];
-        assert!(pick(Kind::Show, Some(&show), &[], &[], None, &nested).is_err());
+        assert!(pick(Kind::Show, Some(&show), &[], [&[], &[]], None, &nested).is_err());
         let _ = std::fs::remove_dir_all(lib);
     }
 

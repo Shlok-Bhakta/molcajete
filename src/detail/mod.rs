@@ -407,7 +407,12 @@ impl Detail {
         let listed = |season: &jellyfin::Season| self.episodes.get(&season.id).is_some_and(|list| list.iter().any(|episode| episode.media.id == media.id));
         let shown = details.seasons.get(self.season).filter(|season| listed(season)).map(|_| self.season);
         let found = shown.or_else(|| details.seasons.iter().position(listed));
-        let Some(season) = found.or_else(|| details.seasons.iter().position(|season| media.season_id.as_deref().is_some_and(|id| season.is(id)))) else { return };
+        // A list not read yet: by its season's folder, and of several in one
+        // folder by the number.
+        let number = season_in(media.which());
+        let of = |season: &&jellyfin::Season| media.season_id.as_deref().is_some_and(|id| season.is(id));
+        let numbered = || details.seasons.iter().position(|season| of(&season) && season.number == number);
+        let Some(season) = found.or_else(numbered).or_else(|| details.seasons.iter().position(|season| of(&season))) else { return };
         if season != self.season {
             self.season = season;
             (self.episode, self.placed, self.leaving_row) = (0, false, None);
@@ -1015,6 +1020,11 @@ fn row_note(details: bool, details_failed: bool, season_failed: bool, read: Opti
     }
 }
 
+/// The season in an episode's line, "S2:E1  ·  Its Name".
+fn season_in(line: &str) -> Option<u64> {
+    line.strip_prefix('S')?.split_once(":E")?.0.parse().ok()
+}
+
 /// The show a tile belongs to, or the show itself.
 fn series_of(media: &Media) -> Option<String> {
     match media.kind.as_str() {
@@ -1157,6 +1167,15 @@ mod tests {
         // Another show's changes nothing here.
         page.follow(&plays("e2", "s1", "other"));
         assert_eq!((page.season, page.episode), (1, 0));
+        // Two seasons in one folder, neither read yet: by the number.
+        let mut shown = details(Some(episode("e1", false)));
+        shown.seasons = [1, 2].map(|number| jellyfin::Season { number: Some(number), folders: vec!["both".into()], ..season(&format!("n{number}")) }).into();
+        page.update(Update::Details(number, Box::new(shown)));
+        page.season = 0;
+        let mut next = plays("g1", "both", "show");
+        next.line = "S2:E1  ·  Again".into();
+        page.follow(&next);
+        assert_eq!(page.season, 1);
     }
 
     #[test]

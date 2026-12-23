@@ -579,15 +579,15 @@ impl PlayerView {
         self.settled_at.take().is_some_and(|at| at.elapsed() < SCRUB_LATE)
     }
 
-    pub fn next_chapter(&self) -> Option<f64> {
-        self.media.chapters.iter().map(|(start, _)| *start).find(|start| *start > self.position + 1.)
+    pub fn next_chapter(&self, from: f64) -> Option<f64> {
+        self.media.chapters.iter().map(|(start, _)| *start).find(|start| *start > from + 1.)
     }
 
-    pub fn previous_chapter(&self) -> Option<f64> {
-        let current = self.chapter_at(self.position)?;
+    pub fn previous_chapter(&self, from: f64) -> Option<f64> {
+        let current = self.chapter_at(from)?;
         let start = self.media.chapters[current].0;
         // Within the first few seconds of a chapter, go to the one before.
-        if self.position - start > 4. || current == 0 {
+        if from - start > 4. || current == 0 {
             Some(start)
         } else {
             Some(self.media.chapters[current - 1].0)
