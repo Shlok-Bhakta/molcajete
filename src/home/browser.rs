@@ -29,7 +29,7 @@ impl Home {
             // The card of controls is the browser's (Y shows its bars), so
             // it waits for the browser rather than come up over Discord.
             let hint = self.screen.browser_in_front() && cursor::take_hint();
-            let (x, y) = (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.);
+            let (x, y) = self.cursor_at;
             let options = cursor::window_options(self.screen(cx));
             match cx.open_window(options, |window, cx| {
                 cursor::click_through(window);
@@ -57,12 +57,6 @@ impl Home {
     /// pointer too, and B go back a page besides closing the panel.
     fn points(&self) -> bool {
         self.screen.pointer_in_front() && !self.quick_in_front()
-    }
-
-    /// `points`, told to the thread that reads the controllers at once
-    /// rather than at the next look.
-    pub(super) fn tell_points(&self) {
-        self.browser.store(self.points(), Ordering::Relaxed);
     }
 
     /// The controller becomes a mouse over anything on screen (Select + B),
@@ -180,6 +174,10 @@ impl Home {
     /// The pointer moved, or a browser button was pressed (input.rs).
     pub(super) fn on_browse(&mut self, news: Browse, cx: &mut Context<Self>) {
         use evdev::KeyCode as K;
+        // Kept for a cursor not made yet.
+        if let Browse::Cursor { x, y, .. } = news {
+            self.cursor_at = (x, y);
+        }
         // News from just before something else came forward.
         if !self.screen.pointer_in_front() && !self.mouse_on() {
             return;

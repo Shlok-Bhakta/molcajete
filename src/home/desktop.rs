@@ -203,7 +203,7 @@ impl Home {
         self.stay_home = None;
         self.leave_steam = None;
         self.cancel_pending_steam();
-        self.put_quick_away();
+        self.put_quick_away(cx);
         self.desktop = Some(Desktop { apps: Arc::default(), opening: None, icons: (library::play_icon(), library::headset_icon()), behind: None, bar: None, menu: None, sound: None, sound_at: None });
         windows::DESKTOP.store(true, Ordering::Relaxed);
         let events = self.events.clone();

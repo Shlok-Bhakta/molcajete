@@ -119,7 +119,9 @@ pub fn pick(kind: Kind, path: Option<&Path>, versions: &[PathBuf], episodes: &[P
             // A season folder of its own; not the show's folder, which a
             // show with no season folders gives as each season's.
             (Some(folder), Some(series)) if folder.is_dir() && folder != series && folder.starts_with(series) && folder_to_itself(folder) => {
-                vec![folder.to_path_buf()]
+                // And its episodes that are in another folder.
+                let others: Vec<PathBuf> = episodes.iter().filter(|episode| !episode.starts_with(folder)).cloned().collect();
+                std::iter::once(folder.to_path_buf()).chain(with_sidecars(&others)).collect()
             }
             _ => with_sidecars(episodes),
         },
@@ -250,7 +252,12 @@ mod tests {
         let episode = season.join("S02E01.mkv");
         touch(&episode);
         let (_, chosen) = pick(Kind::Season, Some(&season), &[], std::slice::from_ref(&episode), Some(&show), std::slice::from_ref(&lib)).unwrap();
-        assert_eq!(chosen, vec![season]);
+        assert_eq!(chosen, vec![season.clone()]);
+        // Its other half in a folder of another name.
+        let half = show.join("Show S02P02 1080p").join("S02E02.mkv");
+        touch(&half);
+        let (_, chosen) = pick(Kind::Season, Some(&season), &[], &[episode, half.clone()], Some(&show), std::slice::from_ref(&lib)).unwrap();
+        assert_eq!(chosen, vec![season, half]);
         // Every episode loose in the show's folder: just that season's files.
         let flat = lib.join("Flat");
         let (a, b) = (flat.join("Flat 1x01.mkv"), flat.join("Flat 2x01.mkv"));

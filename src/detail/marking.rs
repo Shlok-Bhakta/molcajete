@@ -40,7 +40,7 @@ impl Detail {
             if show {
                 details.seen = if mark.watched { Seen::Yes } else { Seen::No };
             }
-            if let Some(next) = details.up_next.as_mut().filter(|next| show || next.media.id == mark.id || next.media.season_id.as_deref().is_some_and(|id| season.is(id))) {
+            if let Some(next) = details.up_next.as_mut().filter(|next| show || next.media.id == mark.id || season.holds(next)) {
                 set(next);
             }
         }

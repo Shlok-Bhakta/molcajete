@@ -311,6 +311,9 @@ impl Home {
     /// it again. Whether it was opening.
     pub(super) fn give_up_opening(&mut self, item: &Item) -> bool {
         let opening = self.opening_now(item);
+        if opening {
+            self.search_waits = None;
+        }
         self.opening.retain(|(find, command, _)| Some(find) != item.window.as_ref() || *command != item.command);
         opening
     }

@@ -270,6 +270,8 @@ pub struct Home {
     /// The app launch (`launches`) made from a search page that waits for its
     /// window: the page goes once that is in front.
     search_waits: Option<u64>,
+    /// Where the controllers' pointer is.
+    cursor_at: (f32, f32),
     /// The Settings page (its id) opened over something with quick settings,
     /// and what: an app's tile, or none for the video.
     settings_from: Option<(u64, Option<Item>)>,
@@ -690,6 +692,7 @@ impl Home {
             leave_steam: None,
             closing_asked: None,
             search_waits: None,
+            cursor_at: (crate::pointer::WIDTH / 2., crate::pointer::HEIGHT / 2.),
             settings_from: None,
             game_from_home: None,
             left: None,

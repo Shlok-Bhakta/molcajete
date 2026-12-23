@@ -924,6 +924,7 @@ impl Home {
     /// Closes the search page without a sound of its own, for when something
     /// else (a notice) says why.
     pub(super) fn put_search_away(&mut self, cx: &mut Context<Self>) {
+        self.search_waits = None;
         if let Some(mut search) = self.search.take() {
             // Downloads for its results stop.
             search.asked.fetch_add(1, Ordering::Relaxed);

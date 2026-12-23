@@ -66,10 +66,12 @@ impl Home {
         if self.settings.as_ref().is_none_or(|open| open.id != page) {
             return;
         }
+        // One put in the corner since stays there.
+        let small = |app: &Item| self.screen.small && app.window.as_ref().is_some_and(|find| find.app_id == crate::youtube::APP_ID);
         match under {
-            Some(app) if self.running(&app) => self.open_item(&app),
-            Some(_) => {}
-            None => self.go_back_to_video(cx),
+            Some(app) if self.running(&app) && !small(&app) => self.open_item(&app),
+            None if self.corner.is_none() => self.go_back_to_video(cx),
+            _ => {}
         }
     }
 

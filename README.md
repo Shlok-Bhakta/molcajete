@@ -1214,16 +1214,15 @@ timer checks GitHub once a minute, downloads a new build as soon as CI has
 published it, and the home screen restarts into it the next time it is in
 front and idle: once four seconds have passed since it was last used (a
 held direction counts) or came back to the front, not while something it
-launched is still coming up (for up to a minute), and not while Settings,
-the Downloads page, a details page, a search, the on-screen keyboard or a
-Jellyfin sign-in code is up, nor while a video is open or its last position
+launched is still coming up (for up to a minute), and not while the
+on-screen keyboard or a Jellyfin sign-in code is up, nor while a video is open or its last position
 is still being reported, nor while the sleep timer runs or waits for a
 video to stop, nor while work started here is still under way after its
 page closed (another version being swapped in, files going in or out of
 the trash, a download being stopped, something streamed starting; up to
-ten minutes each). Quick settings holds it back too, but only for ten minutes
-after the panel was last touched: left open on an idle TV, it does not keep
-updates away. A notice in the top right says what is happening; the
+ten minutes each). Quick settings, Settings, the Downloads page, a details page
+and a search hold it back too, but only for ten minutes after they were last
+touched: left open on an idle TV, they do not keep updates away. A notice in the top right says what is happening; the
 restart lets any notice stay up three seconds first. The NixOS
 side is in
 [`system/features/molcajete-update`](https://github.com/Shlok-Bhakta/nixos-config/tree/main/system/features/molcajete-update).
