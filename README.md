@@ -43,8 +43,10 @@ machine.
   background and logo given to them in Steam ("Set custom artwork"), or is
   a banner with their icon. Every Minecraft in Prism Launcher is there as
   well, as soon as Prism Launcher has it: A starts that one, without Prism
-  Launcher's own window in between. (One added to Steam, with
-  `--launch <instance>`, starts through Steam, and is there once.) They have
+  Launcher's own window in between. The modpack then needs a mod that reads
+  the controller (Controlify, say): Steam's layouts are only for one added to
+  Steam, with `--launch <instance>`, which starts through Steam and is there
+  once. They have
   what Prism Launcher knows of them: when each was
   last played and for how long, which puts it in Jump back in, its icon, and
   the background and logo of its modpack's own title screen where it has one

@@ -78,7 +78,18 @@ pub fn test_copy() -> bool {
     dry_launch() || std::env::var_os("MOLCAJETE_NO_CONTROLLERS").is_some()
 }
 
+/// Keeps what was freed from piling up: the allocator gives the dozens of
+/// threads that come and go pools of their own, up to eight for each core,
+/// and each keeps holes that no other fills. After eight minutes of pressing
+/// everything that was 100 MB of 240. (Its threshold for giving a large block
+/// back whole is left alone: lower, frames with a new picture took longer.)
+fn tidy_memory() {
+    // SAFETY: only a setting of the allocator, before any other thread.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 4) };
+}
+
 fn main() {
+    tidy_memory();
     // The packaging points LD_LIBRARY_PATH at the libraries this app opens at
     // run time (Vulkan, Wayland). The loader has already read it by now, so
     // drop it: everything launched from here (mpv, Steam, Chrome) must use
